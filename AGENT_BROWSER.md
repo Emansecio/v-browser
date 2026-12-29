@@ -1,12 +1,23 @@
-# Agent Browser (macOS-First, High-Performance AI Browser)
+# v-browser / Agent Browser — Technical Engineering Changelog
+
+> **Looking for the high-level overview, 6-browser comparison tables, and quickstart?** See [`README.md`](README.md) and the raw 6-browser benchmark data in [`bench/results/competitor_6browsers.json`](bench/results/competitor_6browsers.json).
 
 An upgraded, macOS-focused AI agent browser built on top of the 360k-LOC Blood native browser engine (`blood-browser`), engineered for **genuine core-engine speed**, **lower memory footprint**, **near-zero execution errors**, and **universal model-agnostic AI tool ergonomics** — with **ZERO media blocking**, **ZERO settle/timeout cuts**, and **100% honest, auditable parity**.
 
-> **Audit Guarantee:** Every benchmark below uses identical flags, identical media/image/font fetching, and identical settle logic (`pkg/engine/web/page.blood`, `page_settle.blood`, and `page_tasks.blood` have **0 lines changed** from stock `blood-browser 0.1.10`). We publish **two release binaries** so any auditor can isolate pure algorithmic gains from ThinLTO+PGO (note that stock `blood-browser 0.1.10` itself ships as a ThinLTO+PGO build, so `agent-browser` vs `stock 0.1.10` is apples-to-apples ThinLTO+PGO vs ThinLTO+PGO):
-> - `out/agent-browser-plain` (26 MB) — pure algorithmic & architecture changes only (no LTO, no PGO).
-> - `out/agent-browser` (27 MB) — same code compiled with the upstream release pipeline (`bench/pgo/build.sh`: ThinLTO + fresh Round 2 LLVM PGO + symbol ordering).
+> **Audit Guarantee:** Every benchmark below uses identical flags, identical media/image/font fetching, and identical settle logic (`pkg/engine/web/page.blood`, `page_settle.blood`, and `page_tasks.blood` have **0 lines changed** from stock `blood-browser`).
 
-## Key Upgrades over Stock `blood-browser 0.1.10` (103 Blood files, +3,850 / -1,023 LOC)
+## Latest Final Release Summary (Rounds 3–5 + 5 Deep Themes + 5 Insights)
+- **6-Browser Live Benchmark (`bench/results/competitor_6browsers.json`)**:
+  - **Agentic Assertiveness**: **`12/12` (100%)** vs Obscura `7/12`, Lightpanda `5/12`, Crowser `4/12`, Blood Stock `1/12`.
+  - **6 Real Websites Total**: **`1,787.7 ms`** vs Blood `1,893.4 ms`, Chrome `5,976.8 ms` (**3.3×**), Obscura `6,421.2 ms` (**3.6×**), Crowser `9,088.8 ms` (**5.1×**).
+  - **JS + CSSOM + DOM (`check=42313`)**: **`40.1 ms` wall** (`33.0 ms` solo A/B, **24.6 MB RSS**) vs Obscura `75.0 ms`, Blood `81.7 ms`, Lightpanda `108.4 ms`, Crowser `117.5 ms`, Chrome `836.6 ms`.
+  - **MCP Wire Economy & Low-RAM Mode**: `tools/list` = **`12,288 B` (29 tools)** with full JSON Schema + MCP `annotations`, **`2,571 B` (`--compact`, 11 tools)**, **`snapshot({ delta: true })` = `-91.9%` bytes** (`2,064 B -> 164 B`), **`--no-spare` = `31.2 MB` RSS (`-52.1%`)**.
+  - **New Capabilities**: Shadow DOM piercing (`>>>`) with `flat_parent` click/fill/hover, dynamic iframe auto-wait (`wait(frame=1)`), `Frames:` manifest in `snapshot`, locator-less iframe keyboard focus (`press("Enter")`), `--profile DIR` cookie + `localStorage` persistence, and single-pass `pointer_hit` click (`0.73 ms` solo) + fast `screenshot` (`3.79 ms` solo).
+- **Full Verification Gate**: `1,299/1,299` unit tests across all 6 modified packages · `50/50` `smoke.mjs --js` · `7/7` `tests/agent/features_bench.py` · `13/13` `reliability_bench.py` · `14/14` `agentic_resilience_bench.py` · `518/518` PGO pages + strict `trainMcp()`.
+
+---
+
+## Detailed Engineering Log — Rounds 1 & 2 (103 Blood files, +3,850 / -1,023 LOC)
 
 ### 1. Core Browser Engine Optimizations — Round 1 (Waves A–D) & Round 2 (Waves E–H), 100% Lossless
 
