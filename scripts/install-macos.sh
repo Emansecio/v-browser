@@ -1,12 +1,14 @@
 #!/bin/sh
 # Build (or download), ad-hoc sign, verify, and install agent-browser natively on macOS / Linux.
 # Usage:
-#   ./scripts/install-macos.sh [--prefix ~/.local] [--download | --fast-build | --dev | --pgo | --plain] [--register-mcp]
+#   ./scripts/install-macos.sh [--prefix ~/.local] [--download | --fast-build | --dev | --pgo | --plain] [--recheck] [--register-mcp]
 set -eu
 
 prefix="${PREFIX:-$HOME/.local}"
 repo="${VBROWSER_REPO:-Emansecio/v-browser}"
 register_mcp=0
+recheck=0
+use_daemon=0
 build_mode="thinlto"
 while test $# -gt 0; do
     case "$1" in
@@ -16,18 +18,22 @@ while test $# -gt 0; do
         --dev) build_mode="dev" ;;
         --pgo) build_mode="pgo" ;;
         --plain) build_mode="plain" ;;
+        --daemon) use_daemon=1 ;;
+        --recheck) recheck=1 ;;
         --register-mcp) register_mcp=1 ;;
         -h|--help)
             cat <<'EOF'
 Usage: ./scripts/install-macos.sh [OPTIONS]
-  --download      Download latest prebuilt release binary (~3s, falls back to local build if none published)
-  --fast-build    Fast local release build (--release --opt 2, no ThinLTO double-link; ~45-90s on Apple Silicon)
-  --dev           Fastest local dev build (--dev --opt 0 via blood daemon; ~10-22s incremental)
-  --pgo           Maximum speed ThinLTO + PGO build (reuses persistent caches & .profdata)
-  --plain         Standard --release --opt 3 build without ThinLTO
+  --download      Download latest prebuilt release binary (~3s, falls back to fast local build if none published)
+  --fast-build    Fast release build (--release --opt 2, direct lld/ld64 + persistent cache)
+  --dev           Fastest dev build (--dev --opt 0 via blood daemon; ~22s incremental)
+  --pgo           Maximum speed ThinLTO + PGO build (reuses workspace store, ThinLTO cache & .profdata)
+  --plain         Standard --release --opt 3 build with direct lld/ld64 (no ThinLTO)
+  --daemon        Keep blood daemon warm for release builds (recommended on 32+ GB RAM hosts)
+  --recheck       Force re-running ./install.sh doctor and toolchain verification
   --prefix DIR    Install destination prefix (default: ~/.local)
   --register-mcp  Register v-browser in Claude Code / Codex MCP config
-Default mode: incremental ThinLTO with persistent .blood cache + ThinLTO cache.
+Default mode: incremental ThinLTO with persistent .blood & ThinLTO caches.
 EOF
             exit 0 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
@@ -37,6 +43,7 @@ done
 
 os=$(uname -s)
 arch=$(uname -m)
+cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 mkdir -p out "$prefix/bin"
@@ -90,34 +97,48 @@ if test "$build_mode" = "download"; then
 fi
 
 if test "$downloaded" = 0; then
-    if test "$os" != "Darwin" || test "$arch" != "arm64"; then
-        echo "Note: detected $os $arch; building natively for this host." >&2
+    need_setup=0
+    if test "$recheck" = 1 || ! command -v blood >/dev/null 2>&1 || test ! -d .blood/pkgs; then
+        need_setup=1
     fi
-    echo "[1/5] Checking prerequisites..."
-    ./install.sh doctor || true
+    if test "$need_setup" = 1; then
+        echo "[1/5] Checking prerequisites..."
+        ./install.sh doctor || true
+        echo "[2/5] Installing pinned Blood 0.0.21 toolchain and fetching verified packages..."
+        ./install.sh toolchain
+    else
+        echo "[1-2/5] Blood toolchain & packages already verified (use --recheck to re-verify)."
+    fi
 
-    echo "[2/5] Installing pinned Blood 0.0.21 toolchain and fetching verified packages..."
-    ./install.sh toolchain
-
-    echo "[3/5] Building binary (agent-browser, mode=$build_mode, persistent incremental cache)..."
-    export BLOOD_CPU="${BLOOD_CPU:-native}"
+    echo "[3/5] Building binary (agent-browser, mode=$build_mode, cpus=$cpus, persistent cache)..."
+    export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
+    export BLOOD_JOBS="${BLOOD_JOBS:-$cpus}"
     export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
     mkdir -p "$THINLTO_CACHE_DIR"
-    if test "$build_mode" = "pgo"; then
-        ./bench/pgo/build.sh out/agent-browser
-    elif test "$build_mode" = "thinlto"; then
-        BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
-            blood build pkg/app --release --opt 3 -o out/agent-browser
-    elif test "$build_mode" = "fast"; then
-        blood build pkg/app --release --opt 2 -o out/agent-browser
-    elif test "$build_mode" = "dev"; then
+
+    if test "$build_mode" = "dev" || test "$use_daemon" = 1; then
         if ! blood daemon status >/dev/null 2>&1; then
             blood daemon start >/dev/null 2>&1 || true
             sleep 1
         fi
-        blood build pkg/app --dev --opt 0 -o out/agent-browser
+    fi
+
+    if test "$build_mode" = "pgo"; then
+        export BLOOD_CPU="${BLOOD_CPU:-native}"
+        ./bench/pgo/build.sh out/agent-browser
+    elif test "$build_mode" = "thinlto"; then
+        export BLOOD_CPU="${BLOOD_CPU:-native}"
+        BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
+            blood build pkg/app --release --opt 3 -o out/agent-browser
+    elif test "$build_mode" = "fast"; then
+        export BLOOD_CPU="${BLOOD_CPU:-native}"
+        BLOOD_DIRECT_LD=1 blood build pkg/app --release --opt 2 -o out/agent-browser
+    elif test "$build_mode" = "dev"; then
+        # Omit BLOOD_CPU=native in --dev so Blood uses its fast dev backend instead of LLVM.
+        BLOOD_DIRECT_LD=1 blood build pkg/app --dev --opt 0 -o out/agent-browser
     else
-        blood build pkg/app --release --opt 3 -o out/agent-browser
+        export BLOOD_CPU="${BLOOD_CPU:-native}"
+        BLOOD_DIRECT_LD=1 blood build pkg/app --release --opt 3 -o out/agent-browser
     fi
 fi
 

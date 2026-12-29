@@ -1,8 +1,8 @@
 #!/bin/bash
-# The fastest release build: ThinLTO + PGO, reusing persistent incremental & ThinLTO caches.
+# The fastest release build: ThinLTO + PGO, reusing the workspace incremental store, blood daemon & ThinLTO cache.
 #   bench/pgo/build.sh OUT [PROFILE]
 #     - Reuses existing OUT.profdata automatically unless PGO_RETRAIN=1 is set.
-#     - Uses persistent .blood/pgo-db and .blood/thinlto-cache (set BLOOD_COLD=1 for a clean cold rebuild).
+#     - Shares the workspace store & blood daemon for fast incremental rebuilds (set BLOOD_COLD=1 for a clean cold rebuild).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 abs_path() {
@@ -16,9 +16,6 @@ export ORDER_CLANG=${BLOOD_CC:-clang} BLOOD_CC=$PWD/tools/order/clang BLOOD_DIRE
 export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
 export BLOOD_CPU=${BLOOD_CPU:-native}
 export BLOOD_THREADS=${BLOOD_THREADS:-$cpus} BLOOD_JOBS=${BLOOD_JOBS:-$cpus}
-if [[ "${BLOOD_COLD:-0}" == "1" ]]; then
-  export BLOOD_QUERY_V2_COLD=1
-fi
 find_profdata() {
   if [[ -n "${LLVM_PROFDATA:-}" ]]; then echo "$LLVM_PROFDATA"; return; fi
   local maj
@@ -36,15 +33,19 @@ run_timed() {
   else "$@"; fi
 }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-db_dir="${BLOOD_DB:-$PWD/.blood/pgo-db}"
+mkdir -p "$THINLTO_CACHE_DIR"
 if [[ "${BLOOD_COLD:-0}" == "1" ]]; then
-  db_dir=$(mktemp -d "$tmp/db.XXXXXX")
+  export BLOOD_QUERY_V2_COLD=1
+  cold_db=$(mktemp -d "$tmp/db.XXXXXX")
+  build() {
+    BLOOD_DB="$cold_db" run_timed "${BUILD_LIMIT:-1800}" blood build pkg/app --release --opt 3 -o "$1"
+  }
 else
-  mkdir -p "$db_dir" "$THINLTO_CACHE_DIR"
+  # Share the workspace incremental store & persistent ThinLTO cache without holding a 13 GB daemon resident.
+  build() {
+    run_timed "${BUILD_LIMIT:-1800}" blood build pkg/app --release --opt 3 -o "$1"
+  }
 fi
-build() {
-  BLOOD_DB="$db_dir" run_timed "${BUILD_LIMIT:-1800}" blood build pkg/app --release --opt 3 -o "$1"
-}
 if [[ -z $profile ]] && [[ "${PGO_RETRAIN:-0}" != "1" ]] && [[ -s "$out.profdata" ]]; then
   profile="$out.profdata"
 fi

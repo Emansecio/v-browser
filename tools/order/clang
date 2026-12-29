@@ -64,7 +64,7 @@ esac
 # before. So link once to read the names, and once more in the right order (reusing the persistent ThinLTO cache).
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,--thinlto-cache-dir=$cache_dir";; *) cache=;; esac
+case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=all";; *) cache=;; esac
 "$real" "$@" $cache "-Wl,-Map=$tmp/map" || exit
 awk '
   function bare(s) {
