@@ -24,19 +24,29 @@
 
 ---
 
-## Apresentação Visual (2.5D Parallax)
+## Apresentação Visual & Gráficos Comparativos (2.5D Parallax)
 
-> Construída seguindo o fluxo [`nano-banana-parallax`](https://github.com/google-gemini/demolab/tree/main/skills/nano-banana-parallax) (3 planos reais de profundidade `z-scene` + `z-mid` + `z-near`, transições físicas de 1 via e QA automatizado de contraste WCAG 2.1). Para abrir a versão interativa com scroll 2.5D, sirva [`showcase/v-browser-parallax/`](showcase/v-browser-parallax/) (`npx serve showcase/v-browser-parallax`).
+> Construída com o pipeline [`nano-banana-parallax`](https://github.com/google-gemini/demolab/tree/main/skills/nano-banana-parallax) (3 planos reais `z-scene` + `z-mid` + `z-near`, transições físicas de 1 via e QA WCAG 2.1 **12/12 aprovado**). Para abrir a versão interativa com scroll 2.5D e modais de tabela/instalação: `npx serve showcase/v-browser-parallax` (arquivos em [`showcase/v-browser-parallax/`](showcase/v-browser-parallax/)).
 
 <p align="center">
-  <img src="showcase/v-browser-parallax/slides/01-capa.webp" alt="v-browser — Navegador nativo de 26 MB para agentes de IA, sem Chromium" width="100%" />
+  <img src="showcase/v-browser-parallax/slides/01-capa.webp" alt="v-browser — 26,6 MB nativo, 12/12 assertividade agêntica, 5,1x mais rápido na web real" width="100%" />
 </p>
 
-| Velocidade na Web Real | Assertividade Agêntica (12/12) |
-| :---: | :---: |
-| <img src="showcase/v-browser-parallax/slides/02-velocidade.webp" alt="5,1x mais rápido na web real: 1,79 s em 6 sites, 33 ms JS + DOM, 26,6 MB" width="100%" /> | <img src="showcase/v-browser-parallax/slides/03-assertividade.webp" alt="12/12 em assertividade agêntica contra 7/12 Obscura, 5/12 Lightpanda e 4/12 Crowser" width="100%" /> |
-| **Memória & Economia de Tokens** | **macOS Apple Silicon & Código Auditável** |
-| <img src="showcase/v-browser-parallax/slides/04-memoria-tokens.webp" alt="31,2 MB RAM com --no-spare, -91,9% snapshot delta, 2,6 KB MCP compact" width="100%" /> | <img src="showcase/v-browser-parallax/slides/05-macos-apple-silicon.webp" alt="Feito para Apple Silicon, 1.299 testes verdes, zero bloqueio de mídia" width="100%" /> |
+<p align="center">
+  <img src="showcase/v-browser-parallax/slides/02-velocidade.webp" alt="Comparativo de velocidade: 6 sites reais (1,79 s vs Crowser 9,09 s, Obscura 6,42 s, Chrome 5,98 s) e motor JS+CSSOM+DOM (33 ms)" width="100%" />
+</p>
+
+<p align="center">
+  <img src="showcase/v-browser-parallax/slides/03-assertividade.webp" alt="Comparativo de assertividade agêntica: v-browser 12/12 (100%) vs Obscura 7/12, Lightpanda 5/12, Crowser 4/12 e Blood stock 1/12" width="100%" />
+</p>
+
+<p align="center">
+  <img src="showcase/v-browser-parallax/slides/04-memoria-tokens.webp" alt="Comparativo de binário no disco (26,6 MB), RAM em sessão MCP (31,2 MB --no-spare) e catálogo MCP (2,6 KB --compact / -91,9% snapshot delta)" width="100%" />
+</p>
+
+<p align="center">
+  <img src="showcase/v-browser-parallax/slides/05-macos-apple-silicon.webp" alt="Acelerações reais sobre o Blood stock: Paint dash20 9,61x, grid1500 5,80x, MCP tab churn 2,96x, DOM 5k 2,46x, Serve PNG 1,40x e -9,1 MB RAM" width="100%" />
+</p>
 
 ---
 

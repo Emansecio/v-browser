@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>v-browser - Navegador Nativo de 26 MB para Agentes de IA</title>
+  <title>v-browser - Comparativo Visual 2.5D (6 Browsers)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -17,18 +17,18 @@
   <header id="corner-header" aria-label="Ações principais" inert>
     <a href="#top" id="wordmark-btn" class="wordmark">v-browser</a>
     <div class="header-actions">
-      <button type="button" class="hdr-btn hdr-btn-ghost" data-open-modal="modal-compare">Comparativo</button>
+      <button type="button" class="hdr-btn hdr-btn-ghost" data-open-modal="modal-compare">Tabela Completa</button>
       <button type="button" class="hdr-btn hdr-btn-solid" data-open-modal="modal-install">Instalar no macOS</button>
     </div>
   </header>
 
-  <main id="stage" aria-label="Apresentação visual do v-browser">
-    <!-- Chapter 1: Full-bleed Opening Cover with Monumental Z-Sandwiched Title -->
+  <main id="stage" aria-label="Apresentação comparativa do v-browser">
+    <!-- Chapter 1: Opening Cover with Monumental Z-Sandwiched Title -->
     <section id="scene-1" class="scene" aria-label="Capa v-browser">
       <div class="frame-16-9">
         <img id="s1-scene" class="layer z-scene" src="assets/layers/s1-scene.webp" alt="Câmara arquitetônica escura com feixe de luz âmbar no horizonte" />
         <div id="cover-title-wrap" class="cover-title-layer">
-          <p id="cover-sub" class="cover-sub">Navegador nativo de 26 MB para agentes de IA, sem Chromium.</p>
+          <p id="cover-sub" class="cover-sub">26,6 MB nativo · 12/12 assertividade agêntica · 5,1x mais rápido na web real</p>
           <h1 id="cover-title" class="cover-title">V-BROWSER</h1>
         </div>
         <img id="s1-mid" class="layer z-mid" src="assets/layers/s1-mid.webp" alt="Monólito hexagonal de titânio escuro e vidro fumê em primeiro plano" />
@@ -36,72 +36,208 @@
       </div>
     </section>
 
-    <!-- Chapter 2: Real-Web Speed -->
-    <section id="scene-2" class="scene" aria-label="Velocidade na web real">
+    <!-- Chapter 2: Real-Web Speed & JS+DOM Comparative Bar Chart -->
+    <section id="scene-2" class="scene" aria-label="Comparativo de velocidade na web real">
       <div class="frame-16-9">
         <img id="s2-scene" class="layer z-scene" src="assets/layers/s2-scene.webp" alt="Lâminas de vidro óptico com feixes de luz âmbar e prata" />
         <img id="s2-mid" class="layer z-mid" src="assets/layers/s2-mid.webp" alt="Trilho óptico usinado em alumínio escuro no canto inferior direito" />
         <img id="s2-near" class="layer z-near" src="assets/layers/near-right.webp" alt="Moldura arquitetônica escura junto à lente na borda direita" />
       </div>
-      <div id="copy-2" class="copy-block copy-left">
+      <div id="copy-2" class="copy-block copy-left copy-chart-left">
         <h2>Cinco vezes mais rápido na web real</h2>
-        <p>Nos mesmos 6 sites ao vivo, com mídia e JavaScript completos, o <span class="nowrap">v-browser</span> termina em 1,79 s. Crowser leva 9,09 s, Obscura 6,42 s e Chrome 5,98 s.</p>
-        <div class="metric-row" aria-label="Métricas principais de velocidade">
-          <span class="metric-pill">1,79 s em 6 sites</span>
-          <span class="metric-pill">33 ms JS + DOM</span>
-          <span class="metric-pill">26,6 MB no disco</span>
+        <p>Total nos mesmos 6 sites ao vivo com mídia e JS completos (menor é melhor).</p>
+
+        <div class="chart-panel" role="group" aria-label="Gráfico comparativo de tempo em 6 sites reais e JS mais DOM">
+          <div class="bar-chart">
+            <div class="bar-row is-winner">
+              <span class="bar-label">v-browser</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 19.7%"></span></span>
+              <span class="bar-val">1,79 s · 1,0x</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Blood stock</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 20.8%"></span></span>
+              <span class="bar-val">1,89 s · 1,1x</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Chrome 158</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 65.8%"></span></span>
+              <span class="bar-val">5,98 s · 3,3x</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Obscura</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 70.7%"></span></span>
+              <span class="bar-val">6,42 s · 3,6x</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Crowser</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 100%"></span></span>
+              <span class="bar-val">9,09 s · 5,1x</span>
+            </div>
+          </div>
+
+          <div class="chart-divider"></div>
+
+          <div class="sub-compare">
+            <span class="sub-title">Motor JS + CSSOM + DOM (check=42313):</span>
+            <div class="mini-grid-3">
+              <div class="mini-stat is-winner"><span class="ms-name">v-browser</span><span class="ms-val">33 ms</span></div>
+              <div class="mini-stat"><span class="ms-name">Obscura</span><span class="ms-val">75 ms</span></div>
+              <div class="mini-stat"><span class="ms-name">Blood stock</span><span class="ms-val">82 ms</span></div>
+              <div class="mini-stat"><span class="ms-name">Lightpanda</span><span class="ms-val">108 ms</span></div>
+              <div class="mini-stat"><span class="ms-name">Crowser</span><span class="ms-val">118 ms</span></div>
+              <div class="mini-stat"><span class="ms-name">Chrome 158</span><span class="ms-val">837 ms</span></div>
+            </div>
+          </div>
+          <p class="chart-foot">Lightpanda* marca 1,79 s no dump de markdown sem baixar imagens, fontes ou layout.</p>
         </div>
       </div>
     </section>
 
-    <!-- Chapter 3: Agentic Assertiveness -->
-    <section id="scene-3" class="scene" aria-label="Assertividade agêntica">
+    <!-- Chapter 3: Agentic Assertiveness 12/12 Comparative Matrix -->
+    <section id="scene-3" class="scene" aria-label="Comparativo de assertividade agêntica">
       <div class="frame-16-9">
         <img id="s3-scene" class="layer z-scene" src="assets/layers/s3-scene.webp" alt="Giroscópio de precisão em titânio escuro com anéis de alinhamento âmbar" />
         <img id="s3-mid" class="layer z-mid" src="assets/layers/s3-mid.webp" alt="Moldura de instrumento de calibração em titânio no canto inferior esquerdo" />
         <img id="s3-near" class="layer z-near" src="assets/layers/near-left.webp" alt="Moldura arquitetônica escura junto à lente na borda esquerda" />
       </div>
-      <div id="copy-3" class="copy-block copy-right">
+      <div id="copy-3" class="copy-block copy-right copy-chart-right">
         <h2>Doze de doze onde outros agentes travam</h2>
-        <p>Auto-wait em SPAs, Shadow DOM, iframes dinâmicos, escape de beforeunload e quebra de loops de redirect. Enquanto o Blood stock faz 1/12 e o Crowser 4/12, o <span class="nowrap">v-browser</span> gabarita 12/12.</p>
-        <div class="metric-row" aria-label="Placar de assertividade">
-          <span class="metric-pill metric-accent">12/12 v-browser</span>
-          <span class="metric-pill">7/12 Obscura</span>
-          <span class="metric-pill">5/12 Lightpanda</span>
-          <span class="metric-pill">4/12 Crowser</span>
+        <p>Placar real em 12 armadilhas web via MCP: auto-wait SPA, botões 0x0, redirect loop, popup e batch atômico.</p>
+
+        <div class="chart-panel" role="group" aria-label="Gráfico comparativo de assertividade agêntica em 12 cenários">
+          <div class="bar-chart">
+            <div class="bar-row is-winner">
+              <span class="bar-label">v-browser</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 100%"></span></span>
+              <span class="bar-val">12 / 12 · 100%</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Obscura</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 58.3%"></span></span>
+              <span class="bar-val">7 / 12 · 58%</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Lightpanda</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 41.7%"></span></span>
+              <span class="bar-val">5 / 12 · 42%</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Crowser</span>
+              <span class="bar-track"><span class="bar-fill fill-slate" style="width: 33.3%"></span></span>
+              <span class="bar-val">4 / 12 · 33%</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-label">Blood stock</span>
+              <span class="bar-track"><span class="bar-fill fill-dim" style="width: 8.3%"></span></span>
+              <span class="bar-val">1 / 12 · 8%</span>
+            </div>
+          </div>
+
+          <div class="chart-divider"></div>
+
+          <div class="trap-grid" aria-label="Proteções exclusivas aprovadas">
+            <span class="trap-chip">Auto-wait SPA</span>
+            <span class="trap-chip">Ignora 0x0 / disabled</span>
+            <span class="trap-chip">Quebra redirect loop</span>
+            <span class="trap-chip">Alerta clique morto</span>
+            <span class="trap-chip">Shadow DOM &gt;&gt;&gt;</span>
+            <span class="trap-chip">Iframes + act batch</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Chapter 4: Memory & Token Economy -->
-    <section id="scene-4" class="scene" aria-label="Memória e economia de tokens">
+    <!-- Chapter 4: Disk, RAM & MCP Token Economy Triple Compact Chart -->
+    <section id="scene-4" class="scene" aria-label="Comparativo de peso, memória e tokens MCP">
       <div class="frame-16-9">
         <img id="s4-scene" class="layer z-scene" src="assets/layers/s4-scene.webp" alt="Wafer de silício escuro em base de alumínio anodizado prata" />
         <img id="s4-mid" class="layer z-mid" src="assets/layers/s4-mid.webp" alt="Aletas de dissipação em alumínio anodizado nos cantos inferiores" />
         <img id="s4-near-l" class="layer z-near" src="assets/layers/near-left.webp" alt="Borda esquerda próxima à lente" />
         <img id="s4-near-r" class="layer z-near" src="assets/layers/near-right.webp" alt="Borda direita próxima à lente" />
       </div>
-      <div id="copy-4" class="copy-block copy-top-center">
-        <h2>Trinta e um megabytes e quase zero desperdício</h2>
-        <p>Com <span class="nowrap">--no-spare</span> a sessão MCP roda em 31,2 MB de RAM contra 850 MB do Chrome. O snapshot delta corta 91,9% dos bytes enviados ao modelo e <span class="nowrap">--compact</span> reduz o catálogo para 2,6 KB.</p>
-        <div class="metric-row metric-row-center" aria-label="Economia de memória e tokens">
-          <span class="metric-pill metric-accent">31,2 MB RAM</span>
-          <span class="metric-pill">-91,9% snapshot delta</span>
-          <span class="metric-pill">2,6 KB MCP compact</span>
+      <div id="copy-4" class="copy-block copy-top-center copy-chart-top">
+        <h2>Menos disco, menos RAM e 92% menos tokens</h2>
+
+        <div class="triple-chart" role="group" aria-label="Comparativo de tamanho do binário, RAM e catálogo MCP">
+          <div class="chart-card">
+            <div class="cc-head">Binário no Disco</div>
+            <div class="bar-chart bar-compact">
+              <div class="bar-row is-winner"><span class="bar-label">v-browser</span><span class="bar-track"><span class="bar-fill fill-amber" style="width: 8%"></span></span><span class="bar-val">26,6 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Crowser</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 16%"></span></span><span class="bar-val">65,2 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Lightpanda</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 19%"></span></span><span class="bar-val">74,5 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Obscura</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 36%"></span></span><span class="bar-val">151 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Chrome</span><span class="bar-track"><span class="bar-fill fill-dim" style="width: 100%"></span></span><span class="bar-val">458 MB</span></div>
+            </div>
+          </div>
+
+          <div class="chart-card">
+            <div class="cc-head">RAM Sessão MCP</div>
+            <div class="bar-chart bar-compact">
+              <div class="bar-row is-winner"><span class="bar-label">v-browser*</span><span class="bar-track"><span class="bar-fill fill-amber" style="width: 22%"></span></span><span class="bar-val">31,2 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Blood</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 30%"></span></span><span class="bar-val">40,7 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Crowser</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 42%"></span></span><span class="bar-val">55,5 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Obscura</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 58%"></span></span><span class="bar-val">73,2 MB</span></div>
+              <div class="bar-row"><span class="bar-label">Chrome</span><span class="bar-track"><span class="bar-fill fill-dim" style="width: 100%"></span></span><span class="bar-val">~850 MB</span></div>
+            </div>
+          </div>
+
+          <div class="chart-card">
+            <div class="cc-head">Catálogo MCP (tools/list)</div>
+            <div class="bar-chart bar-compact">
+              <div class="bar-row is-winner"><span class="bar-label">--compact</span><span class="bar-track"><span class="bar-fill fill-amber" style="width: 7%"></span></span><span class="bar-val">2,6 KB</span></div>
+              <div class="bar-row is-winner"><span class="bar-label">v-browser</span><span class="bar-track"><span class="bar-fill fill-amber" style="width: 25%"></span></span><span class="bar-val">12,3 KB</span></div>
+              <div class="bar-row"><span class="bar-label">Obscura</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 27%"></span></span><span class="bar-val">13,3 KB</span></div>
+              <div class="bar-row"><span class="bar-label">Crowser</span><span class="bar-track"><span class="bar-fill fill-slate" style="width: 40%"></span></span><span class="bar-val">19,6 KB</span></div>
+              <div class="bar-row"><span class="bar-label">Lightpanda</span><span class="bar-track"><span class="bar-fill fill-dim" style="width: 100%"></span></span><span class="bar-val">48,9 KB</span></div>
+            </div>
+          </div>
         </div>
+        <p class="top-footnote">*v-browser com <span class="nowrap">--no-spare</span> (61,4 MB com worker reserva). Snapshot delta reduz 2.064 B para 164 B (-91,9%).</p>
       </div>
     </section>
 
-    <!-- Chapter 5: macOS Apple Silicon Finale -->
-    <section id="scene-5" class="scene" aria-label="Pronto para macOS Apple Silicon">
+    <!-- Chapter 5: Engine Speedups vs Blood Stock + macOS Apple Silicon Finale -->
+    <section id="scene-5" class="scene" aria-label="Ganhos de engenharia e macOS Apple Silicon">
       <div class="frame-16-9">
         <img id="s5-scene" class="layer z-scene" src="assets/layers/s5-scene.webp" alt="Estação de trabalho minimalista em alumínio escovado prata com luz âmbar" />
         <img id="s5-mid" class="layer z-mid" src="assets/layers/s5-mid.webp" alt="Quina de mesa em alumínio escovado e basalto no canto inferior direito" />
         <img id="s5-near" class="layer z-near" src="assets/layers/near-right.webp" alt="Moldura arquitetônica escura na borda direita" />
       </div>
       <div id="copy-5" class="copy-block copy-left copy-finale">
-        <h2>Feito para Apple Silicon, auditável linha por linha</h2>
-        <p>Zero bloqueio de mídia, zero atalhos de settle e 1.299 testes unitários verdes. Compile nativo no seu Mac com um comando e conecte no Claude Code, Codex ou Cursor.</p>
+        <h2>Ganhos reais no motor, sem atalhos</h2>
+        <p>Evolução auditável sobre o Blood stock: 0 linhas alteradas no settle ou mídia e 1.299 testes unitários verdes.</p>
+
+        <div class="chart-panel" role="group" aria-label="Acelerações medidas sobre o Blood Browser stock">
+          <div class="bar-chart">
+            <div class="bar-row is-winner">
+              <span class="bar-label">Paint dash20</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 100%"></span></span>
+              <span class="bar-val">9,61x mais rápido</span>
+            </div>
+            <div class="bar-row is-winner">
+              <span class="bar-label">Paint grid1500</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 60.4%"></span></span>
+              <span class="bar-val">5,80x mais rápido</span>
+            </div>
+            <div class="bar-row is-winner">
+              <span class="bar-label">MCP tab churn</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 30.8%"></span></span>
+              <span class="bar-val">2,96x mais rápido</span>
+            </div>
+            <div class="bar-row is-winner">
+              <span class="bar-label">DOM 5k nodes</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 25.6%"></span></span>
+              <span class="bar-val">2,46x mais rápido</span>
+            </div>
+            <div class="bar-row is-winner">
+              <span class="bar-label">Serve PNG</span>
+              <span class="bar-track"><span class="bar-fill fill-amber" style="width: 14.6%"></span></span>
+              <span class="bar-val">1,40x · -9,1 MB RAM</span>
+            </div>
+          </div>
+        </div>
+
         <div class="finale-actions">
           <button type="button" class="cta-btn cta-primary" data-open-modal="modal-compare">Ver Tabela dos 6 Browsers</button>
           <button type="button" class="cta-btn cta-secondary" data-open-modal="modal-install">Instalar no macOS</button>
