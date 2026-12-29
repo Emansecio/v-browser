@@ -82,6 +82,67 @@ document.getElementById('pout').textContent = document.cookie + '|' + (localStor
 
 HTML_OTHER = b"<!doctype html><html><head><title>Other Page</title></head><body><h1>Other</h1></body></html>"
 
+HTML_CLOSED_SHADOW = b"""<!doctype html><html><head><title>Closed Shadow</title></head><body>
+<div id="status">init</div>
+<x-closed id="c1"></x-closed>
+<x-decl id="d1"><template shadowrootmode="closed"><button id="dbtn" onclick="document.getElementById('status').textContent='decl-ok'">DeclBtn</button></template></x-decl>
+<x-outer id="o1"></x-outer>
+<script>
+const c1 = document.getElementById('c1');
+const sr1 = c1.attachShadow({ mode: 'closed' });
+sr1.innerHTML = '<input id="cin" type="text" placeholder="Secret"><button id="cbtn" type="button">ClosedGo</button>';
+sr1.getElementById('cbtn').addEventListener('click', () => {
+  document.getElementById('status').textContent = 'closed:' + sr1.getElementById('cin').value;
+});
+sr1.getElementById('cbtn').addEventListener('mouseenter', () => {
+  document.getElementById('status').dataset.chover = 'yes';
+});
+const o1 = document.getElementById('o1');
+const osr = o1.attachShadow({ mode: 'closed' });
+osr.innerHTML = '<x-inner id="i1"></x-inner>';
+const i1 = osr.getElementById('i1');
+const isr = i1.attachShadow({ mode: 'closed' });
+isr.innerHTML = '<button id="nbtn" type="button">NestedGo</button>';
+isr.getElementById('nbtn').addEventListener('click', () => {
+  document.getElementById('status').textContent = 'nested-ok';
+});
+</script>
+</body></html>"""
+
+HTML_PRIVACY = b"""<!doctype html><html><head><title>Privacy Check</title></head><body>
+<div id="out">loading</div>
+<script>
+(async () => {
+  const r = await fetch('/echo-headers');
+  const hdrs = await r.json();
+  let trackerBlocked = false;
+  try {
+    await fetch('https://www.google-analytics.com/g/collect');
+  } catch (e) {
+    trackerBlocked = true;
+  }
+  const info = {
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    lang: navigator.language,
+    ua: navigator.userAgent,
+    hdr_ua: hdrs.ua,
+    hdr_lang: hdrs.lang,
+    hdr_ref: hdrs.ref,
+    trackerBlocked,
+  };
+  document.getElementById('out').textContent = JSON.stringify(info);
+})();
+</script>
+</body></html>"""
+
+HTML_PART_FRAME = b"""<!doctype html><html><head><title>PartFrame</title></head><body>
+<div id="pf"></div>
+<script>
+if (location.search.includes('write=1')) localStorage.setItem('pf_key', 'from-site-a');
+document.getElementById('pf').textContent = localStorage.getItem('pf_key') || 'empty';
+</script>
+</body></html>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -89,12 +150,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        body = (
-            HTML_FRAME if path == "/frame.html"
-            else HTML_PERSIST if path == "/persist"
-            else HTML_OTHER if path == "/other"
-            else HTML_MAIN
-        )
+        if path == "/echo-headers":
+            payload = json.dumps({
+                "ua": self.headers.get("User-Agent", ""),
+                "lang": self.headers.get("Accept-Language", ""),
+                "ref": self.headers.get("Referer", ""),
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if path == "/part-host":
+            port = self.server.server_address[1]
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            # Embed cross-origin iframe (localhost vs 127.0.0.1)
+            body = f'<!doctype html><html><body><iframe id="pfrm" src="http://localhost:{port}/part-frame?{q}"></iframe></body></html>'.encode()
+        else:
+            body = (
+                HTML_FRAME if path == "/frame.html"
+                else HTML_PERSIST if path == "/persist"
+                else HTML_CLOSED_SHADOW if path == "/closed-shadow"
+                else HTML_PRIVACY if path == "/privacy"
+                else HTML_PART_FRAME if path == "/part-frame"
+                else HTML_OTHER if path == "/other"
+                else HTML_MAIN
+            )
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -132,13 +214,17 @@ def tree_stats(root_pid: int):
 
 
 class Mcp:
-    def __init__(self, extra=()):
+    def __init__(self, extra=(), env_extra=None):
+        env = os.environ.copy()
+        if env_extra:
+            env.update(env_extra)
         self.p = subprocess.Popen(
             [BIN, "mcp", "--allow-private-networks", *extra],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=env,
         )
         self.id = 0
         self.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "feat", "version": "1"}})
@@ -175,7 +261,7 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     passed = 0
-    total = 7
+    total = 10
 
     def check(name, cond, detail=""):
         nonlocal passed
@@ -305,6 +391,99 @@ def main():
         "7_mcp_eval_and_click_latency",
         med_eval < 1.0 and med_click < 2.0,
         f"eval={med_eval}ms click={med_click}ms",
+    )
+
+    # 8. Closed Shadow DOM (attachShadow({mode:'closed'}), declarative closed, nested >>>, el.shadowRoot===null)
+    m_cs = Mcp()
+    m_cs.call("goto", {"url": f"{base}/closed-shadow"})
+    _, js_null, _ = m_cs.call("evaluate", {"expression": "JSON.stringify([document.getElementById('c1').shadowRoot===null, document.getElementById('d1').shadowRoot===null, document.getElementById('o1').shadowRoot===null])"})
+    _, snap_cs, _ = m_cs.call("snapshot", {})
+    ok_cf, _, _ = m_cs.call("fill", {"selector": "#c1 >>> #cin", "value": "v2closed"})
+    ok_ch, _, _ = m_cs.call("hover", {"selector": "#c1 >>> #cbtn"})
+    ok_cc, _, _ = m_cs.call("click", {"selector": "#c1 >>> #cbtn"})
+    _, st1, _ = m_cs.call("evaluate", {"expression": "document.getElementById('status').textContent + '|' + document.getElementById('status').dataset.chover"})
+    ok_dc, _, _ = m_cs.call("click", {"selector": "#d1 >>> #dbtn"})
+    _, st2, _ = m_cs.call("evaluate", {"expression": "document.getElementById('status').textContent"})
+    ok_nc, _, _ = m_cs.call("click", {"selector": "#o1 >>> #i1 >>> #nbtn"})
+    _, st3, _ = m_cs.call("evaluate", {"expression": "document.getElementById('status').textContent"})
+    m_cs.close()
+    check(
+        "8_closed_shadow_dom",
+        "[true,true,true]" in js_null and "ClosedGo" in snap_cs and "NestedGo" in snap_cs
+        and ok_cf and ok_ch and ok_cc and "closed:v2closed|yes" in st1
+        and ok_dc and "decl-ok" in st2 and ok_nc and "nested-ok" in st3,
+        f"null={js_null.strip()} c={st1.strip()} d={st2.strip()} n={st3.strip()}",
+    )
+
+    # 9. Encrypted VBP2 Profile (ChaCha20-Poly1305: ciphertext on disk, unlock with key, reject wrong key / tamper)
+    eprof = tempfile.mkdtemp(prefix="ab-enc-prof-")
+    try:
+        key_env = {"VBROWSER_PROFILE_KEY": "super-secret-v2-key"}
+        me1 = Mcp(("--profile", eprof, "--profile-encrypt"), env_extra=key_env)
+        me1.call("goto", {"url": f"{base}/persist?set=1"})
+        me1.close()
+        raw_path = os.path.join(eprof, "blood-storage.json")
+        raw_bytes = open(raw_path, "rb").read() if os.path.exists(raw_path) else b""
+        is_vbp2 = raw_bytes.startswith(b"VBP2") and b"persisted42" not in raw_bytes and b"saved99" not in raw_bytes
+
+        me2 = Mcp(("--profile", eprof, "--profile-encrypt"), env_extra=key_env)
+        me2.call("goto", {"url": f"{base}/persist"})
+        _, ev_ok, _ = me2.call("evaluate", {"expression": 'document.getElementById("pout").textContent'})
+        me2.close()
+
+        me_bad = Mcp(("--profile", eprof, "--profile-encrypt"), env_extra={"VBROWSER_PROFILE_KEY": "wrong-key"})
+        me_bad.call("goto", {"url": f"{base}/persist"})
+        _, ev_bad, _ = me_bad.call("evaluate", {"expression": 'document.getElementById("pout").textContent'})
+        me_bad.close()
+
+        check(
+            "9_encrypted_profile_vbp2",
+            is_vbp2 and "ab_tok=persisted42|saved99" in ev_ok and "persisted42" not in ev_bad and "saved99" not in ev_bad,
+            f"vbp2={is_vbp2} len={len(raw_bytes)}B ok={ev_ok.strip()[:30]} wrong_key={ev_bad.strip()[:20]}",
+        )
+    finally:
+        shutil.rmtree(eprof, ignore_errors=True)
+
+    # 10. Privacy & Identity Controls (--timezone, --locale, --user-agent, --referer-policy, --block-trackers, --partition-storage, --sandbox)
+    mp = Mcp((
+        "--timezone", "America/Sao_Paulo",
+        "--locale", "pt-BR",
+        "--user-agent", "VBrowserTest/2.0",
+        "--referer-policy", "no-referrer",
+        "--block-trackers",
+        "--partition-storage",
+        "--sandbox",
+    ))
+    mp.call("goto", {"url": f"{base}/privacy"})
+    mp.call("wait", {"selector": "#out", "text": "trackerBlocked", "timeoutMs": 3000})
+    _, pjson, _ = mp.call("evaluate", {"expression": 'document.getElementById("out").textContent'})
+    # Verify partitioned iframe storage: write inside cross-origin iframe (localhost under 127.0.0.1),
+    # then visit http://localhost:<port>/part-frame directly -> must NOT see 'from-site-a'!
+    mp.call("goto", {"url": f"{base}/part-host?write=1"})
+    mp.call("wait", {"frame": 1, "selector": "#pf", "timeoutMs": 2000})
+    _, pf_iframe, _ = mp.call("evaluate", {"frame": 1, "expression": 'document.getElementById("pf").textContent'})
+    mp.call("goto", {"url": f"http://localhost:{port}/part-frame"})
+    _, pf_top, _ = mp.call("evaluate", {"expression": 'document.getElementById("pf").textContent'})
+    mp.close()
+    try:
+        pinfo = json.loads(json.loads(pjson))
+    except Exception:
+        pinfo = {}
+    priv_ok = (
+        pinfo.get("tz") == "America/Sao_Paulo"
+        and pinfo.get("lang") == "pt-BR"
+        and pinfo.get("ua") == "VBrowserTest/2.0"
+        and pinfo.get("hdr_ua") == "VBrowserTest/2.0"
+        and "pt-BR" in pinfo.get("hdr_lang", "")
+        and pinfo.get("hdr_ref") == ""
+        and pinfo.get("trackerBlocked") is True
+        and "from-site-a" in pf_iframe
+        and "empty" in pf_top
+    )
+    check(
+        "10_privacy_and_identity",
+        priv_ok,
+        f"tz={pinfo.get('tz')} lang={pinfo.get('lang')} ref={pinfo.get('hdr_ref')!r} trk={pinfo.get('trackerBlocked')} part={pf_iframe.strip()}/{pf_top.strip()}",
     )
 
     srv.shutdown()

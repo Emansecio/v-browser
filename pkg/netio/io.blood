@@ -93,6 +93,7 @@ priv struct DnsWait { look: Lookup, fd: Vec<std.os.Fd>, live: bool, tx: std.byte
 
 pub linear struct Io {
     config: net.Config
+    block_filter: net.HostFilter = net.HostFilter.none()
     font_lock: Vec<std.os.Fd>
     font_owner: u64 = 0
     font_expiry: u64 = 0
@@ -258,6 +259,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
     }
     Io {
         font_lock: Vec.new_linear<std.os.Fd>()
+        block_filter: net.HostFilter.build(config.block_hosts)
         config: config.clone(), events: events.share(), bell: .None, poller: move opened
         jobs: [], free_jobs: [], ids: Map.new()
         groups: [], group_of: std.SecureMap.with_key(sip), dirty: []

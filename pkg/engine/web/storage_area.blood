@@ -13,6 +13,13 @@ priv struct StorageArea { origin: str, session: bool, data: StorageData, file: s
 priv fn storage_area(mut rt: js.Runtime, session: bool) -> Handle fails { js.Throw } {
     let origin = WindowOrWorkerGlobalScope_origin(rt)
     if origin == "null" { fail win_error(mut rt, "SecurityError", "Storage unavailable on opaque origin") }
+    if rt.host.o.partition_storage {
+        let top_doc = frame_top(rt.host, rt.host.at)
+        if top_doc != rt.host.at {
+            let top = frame_origin(rt.host, top_doc)
+            if top != "" && top != "null" && top != origin { origin = "$top|$origin" }
+        }
+    }
     let index = rt.host.platform.areas.len().to_u32()
     for i in 0u32..index {
         let area: view StorageArea = rt.host.platform.areas[i]

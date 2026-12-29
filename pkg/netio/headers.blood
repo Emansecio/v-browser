@@ -149,7 +149,15 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
         mine.push(net.Header { name: "sec-fetch-dest", value: fetch_dest(i.req.dest) })
     }
     if i.page is .Some(p) {
-        let r = request_referer(i.req,p,i.url)
+        let r = if !i.config.referer_policy.is_empty() {
+            if i.config.referer_policy == "no-referrer" { "" }
+            else {
+                let capped = Request { url: i.req.url.clone(), referer_policy: i.config.referer_policy.clone(), referer_source: i.req.referer_source.clone() }
+                request_referer(capped, p, i.url)
+            }
+        } else {
+            request_referer(i.req,p,i.url)
+        }
         if !r.is_empty() { mine.push(net.Header { name: "referer", value: move r }) }
     }
     // Brotli and Zstandard decode only at EOF today; request streaming gzip for any streaming

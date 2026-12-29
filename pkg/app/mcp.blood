@@ -8,10 +8,13 @@ priv const MCP_SIZE: u64 = 2097152
 priv const MCP_INFO: str = "{\"name\":\"agent-browser\",\"version\":\"0.2.0-agent\"}"
 priv const MCP_GUIDE: str = "Start with goto, then snapshot (use delta=true on follow-up turns for compact diffs). Use act to batch steps. Shared args: ref (e.g. e3), selector, role, name, text, frame (0=main), nth (0-based), offset/limit (UTF-8 bytes, default 8000), waitMs/timeoutMs (ms)."
 priv const MCP_HELP: str = """
-agent-browser mcp [--compact] [--profile DIR] [--no-spare] [--tools goto,snapshot,...] [--strict-security] [--secret NAME=https://site] [--download-dir DIR]
+agent-browser mcp [--compact] [--profile DIR] [--profile-encrypt] [--no-spare] [--tools goto,snapshot,...] [--strict-security] [--secret NAME=https://site] [--download-dir DIR]
   Newline-delimited MCP on stdin/stdout. --compact exposes the 11 core tools for smaller/faster models.
   --profile DIR (alias --user-data-dir) persists cookies and localStorage across MCP sessions.
+  --profile-encrypt encrypts profile storage with ChaCha20-Poly1305 (macOS Keychain or VBROWSER_PROFILE_KEY).
   --no-spare disables pre-warming a spare page process (lower RSS for many parallel agents).
+  Privacy & identity: --block-trackers; --partition-storage; --referer-policy POLICY;
+  --timezone TZ; --locale LOCALE; --user-agent UA; --sandbox / --no-sandbox.
 agent-browser serve --mcp [--host IP] [--port N] [--max-clients N] [--compact] [--no-spare] [--tools LIST] [--token TOKEN]
   Streamable HTTP at /mcp (127.0.0.1:9222, 256 connections). Alias: mcp --http.
   Prefer BLOOD_BROWSER_TOKEN for service authentication. Non-loopback requires a token.
@@ -33,6 +36,13 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     let private_networks = true
     let private_flag = false
     let explicit_size = false
+    let profile_encrypt = false
+    let block_trackers = false
+    let partition_storage = false
+    let sandbox_flag: Option<bool> = .None
+    let referer_policy = ""
+    let timezone = ""
+    let locale = ""
     let origins:Vec<str> = []
     let params: Vec<str> = ["serve"]
     let i: u64 = 1
@@ -51,9 +61,14 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
         }
         if a == "--fast" { opts.fast = true; continue }
         if a == "--no-spare" { opts.no_spare = true; continue }
+        if a == "--profile-encrypt" { profile_encrypt = true; continue }
+        if a == "--block-trackers" { block_trackers = true; continue }
+        if a == "--partition-storage" { partition_storage = true; continue }
+        if a == "--sandbox" { sandbox_flag = .Some(true); continue }
+        if a == "--no-sandbox" { sandbox_flag = .Some(false); continue }
         let eq = a.find("=") ?? a.len()
         let k = base.own(a[..eq])
-        if !(k is "--port" | "--host" | "--token" | "--max-clients" | "--tools" | "--secret" | "--secret-service" | "--allow-origin" | "--download-dir" | "--search-url" | "--window-size" | "--profile" | "--user-data-dir") { fail bad("unknown mcp flag; see mcp --help") }
+        if !(k is "--port" | "--host" | "--token" | "--max-clients" | "--tools" | "--secret" | "--secret-service" | "--allow-origin" | "--download-dir" | "--search-url" | "--window-size" | "--profile" | "--user-data-dir" | "--timezone" | "--locale" | "--lang" | "--user-agent" | "--referer-policy") { fail bad("unknown mcp flag; see mcp --help") }
         let v = ""
         if eq < a.len() { v = base.own(a[eq+1..]) }
         else if i < args.len() { v = args[i].clone(); i += 1 }
@@ -104,6 +119,19 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
                 params.push("--shared")
                 params.push("--user-data-dir=$v")
             }
+            "--timezone" => timezone = v
+            "--locale" | "--lang" => {
+                locale = js.canonical_locale(v)
+                if locale.is_empty() { fail bad("invalid locale: $v") }
+                params.push("--lang=$locale")
+            }
+            "--referer-policy" => {
+                let pol = lower_ascii(v)
+                if !(pol is "no-referrer" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "no-referrer-when-downgrade") {
+                    fail bad("invalid referer policy: $v")
+                }
+                referer_policy = pol
+            }
             _ => params.push("$k=$v")
         }
     }
@@ -120,10 +148,17 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     cfg.pipe = pipe
     cfg.devtools = false
     cfg.first_page = false
+    cfg.profile_encrypt = profile_encrypt
+    cfg.sandbox = sandbox_flag ?? (strict && std.os.target() is .MacOs)
     cfg.page.files = !strict
     cfg.page.fast_mode = fast
     cfg.page.private_networks = private_networks
     cfg.page.allow_origins = move origins
+    cfg.page.block_trackers = block_trackers
+    cfg.page.partition_storage = partition_storage
+    cfg.page.referer_policy = move referer_policy
+    cfg.page.timezone = move timezone
+    if !locale.is_empty() { cfg.page.language = move locale }
     if pipe { secret_service_startup(mut cfg.tool_policy) }
     cfg
 }

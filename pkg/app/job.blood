@@ -123,6 +123,9 @@ pub struct Job {
     /// Request types not to load: "image", "font", "style", "script", "media".
     pub block: Vec<str> = []
     pub block_hosts: Vec<str> = []
+    pub block_trackers: bool = false
+    pub referer_policy: str = ""
+    pub partition_storage: bool = false
 
     /// The page's date in Unix milliseconds and the seed of its randomness, for runs that must repeat.
     pub clock_ms: f64 = 0.0

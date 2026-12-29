@@ -49,6 +49,10 @@ pub shareable extern service Sys {
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut info: TaskInfo, size: i32) -> i32 = "proc_pidinfo";
     @target(os: "macos")
     fn mach_timebase_info(mut info: MachTimebase) -> i32 = "mach_timebase_info";
+    @target(os: "macos")
+    fn sandbox_init(profile: std.ffi.CStr, flags: u64, mut errorbuf: u64) -> i32 = "sandbox_init";
+    @target(os: "macos")
+    fn sandbox_free_error(errorbuf: u64) = "sandbox_free_error";
     @target(os: "linux")
     fn prctl(op: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
     fn getrlimit(what: i32, mut limit: Rlimit) -> i32 = "getrlimit";
@@ -237,9 +241,25 @@ priv fn page_loop(move pipe:net.Handle,max_output:u64,scripts:bool,replay:bool,t
     code
 }
 
+/// macOS Seatbelt (SBPL) deny-by-default profile for untrusted page workers:
+/// denies $HOME reads (SSH, Keychain, other browsers), all filesystem writes except /dev/null,
+/// and all child process exec/fork, while allowing read-only system fonts, DNS/TLS trust, and outbound sockets.
+priv fn macos_worker_seatbelt() -> std.ffi.CStr {
+    c"(version 1)\n(deny default)\n(allow process-info-pidinfo (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.SystemConfiguration.DNSConfiguration\") (global-name \"com.apple.SystemConfiguration.configd\") (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\") (global-name \"com.apple.CoreServices.coreservicesd\") (global-name \"com.apple.FontServer\") (global-name \"com.apple.fonts\"))\n(allow file-read-metadata)\n(allow file-read-data (subpath \"/System\") (subpath \"/Library/Fonts\") (subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/private/etc\") (subpath \"/private/var/db/timezone\") (subpath \"/dev\"))\n(allow file-write-data (literal \"/dev/null\"))\n(allow network-outbound)\n(allow network-inbound (local ip \"localhost:*\"))\n"
+}
+
+priv fn apply_worker_sandbox() needs { std.sys.Env, Sys } {
+    if std.sys.Env.var("VBROWSER_SANDBOX") != .Some("1") { return }
+    if std.os.target() is .MacOs {
+        let errbuf: u64 = 0
+        let rc = Sys.sandbox_init(macos_worker_seatbelt(), 0, mut errbuf)
+        if rc != 0 && errbuf != 0 { Sys.sandbox_free_error(errbuf) }
+    }
+}
+
 /// Darwin has no PR_SET_PDEATHSIG: a closed socket ends the worker
 /// between jobs. RSS enforcement stays in the supervisor on both OSes.
-priv fn worker_limits(hard: u64) needs { Sys } {
+priv fn worker_limits(hard: u64) needs { std.sys.Env, Sys } {
     let _ = Sys.setrlimit(RLIMIT_CORE, Rlimit { cur: 0, max: 0 })
     if std.os.target() is .Linux {
         // Die with the service even while a script runs, leave no core files with page contents in them,
@@ -250,4 +270,14 @@ priv fn worker_limits(hard: u64) needs { Sys } {
         // that grows faster than it looks.
         if hard > 0 { let _ = Sys.setrlimit(RLIMIT_DATA, Rlimit { cur: hard, max: hard }) }
     }
+    apply_worker_sandbox()
+}
+
+test "macOS Seatbelt worker profile enforces deny-default and isolates HOME writes" {
+    let prof = macos_worker_seatbelt().to_str() ?? ""
+    assert prof.contains("(deny default)")
+    assert prof.contains("(subpath \"/Library/Fonts\")")
+    assert prof.contains("(literal \"/dev/null\")")
+    assert !prof.contains("(allow file-write*)")
+    assert !prof.contains("(allow process-exec)")
 }

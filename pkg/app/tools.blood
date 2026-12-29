@@ -211,16 +211,19 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
     let has_primary_loc = j_has(args, "ref") || j_has(args, "selector") || j_has(args, "css") || j_has(args, "element") || j_has(args, "target") || j_has(args, "role") || j_has(args, "name")
     for raw_k in keys {
         let x = j_at(args, raw_k)
-        // Support scroll direction aliases ("up", "down", "top", "bottom", "left", "right")
+        // Support scroll direction aliases ("up", "down", "top", "bottom", "left", "right") with optional amount/pixels/distance/delta
         if t.name == "scroll" && (raw_k is "direction" | "dir" | "to") && !j_has(args, "x") && !j_has(args, "y") {
             let dir = lower_ascii((x.as_str() ?? "").trim())
+            let raw_mag = j_num(args, "amount", j_num(args, "pixels", j_num(args, "distance", j_num(args, "delta", 500.0)))).to_i64()
+            let abs_mag = if raw_mag < 0 { -raw_mag } else { raw_mag }
+            let mag = std.num.max(1i64, std.num.min(1000000i64, abs_mag))
             let (sx, sy) = match dir {
-                "up" => (0i64, -500i64)
-                "down" => (0i64, 500i64)
+                "up" => (0i64, -mag)
+                "down" => (0i64, mag)
                 "top" | "start" => (0i64, -1000000i64)
                 "bottom" | "end" => (0i64, 1000000i64)
-                "left" => (-500i64, 0i64)
-                "right" => (500i64, 0i64)
+                "left" => (-mag, 0i64)
+                "right" => (mag, 0i64)
                 _ => (0i64, 0i64)
             }
             if sx != 0 && !added.contains("x") {
@@ -230,6 +233,15 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
             if sy != 0 && !added.contains("y") {
                 let _ = added.insert("y")
                 out.push("y", std.json.Value.parse("$sy") ?? .Null)
+            }
+            continue
+        }
+        // Promote console({level: "error"|"errors"}) -> action: "errors"
+        if t.name == "console" && raw_k == "level" && !j_has(args, "action") && !added.contains("action") {
+            let lvl = lower_ascii((x.as_str() ?? "").trim())
+            if lvl is "error" | "errors" | "exception" | "exceptions" {
+                let _ = added.insert("action")
+                out.push("action", .Str("errors"))
             }
             continue
         }
@@ -259,7 +271,10 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
                 "index" | "matchIndex" => "nth"
                 "code" | "js" | "script" => "expression"
                 "val" | "input" => "value"
-                "q" => if t.name == "search" { "query" } else { "text" }
+                "label" | "option" => if t.name == "select" { "value" } else { "" }
+                "deltaX" | "dx" => if t.name == "scroll" { "x" } else { "" }
+                "deltaY" | "dy" => if t.name == "scroll" { "y" } else { "" }
+                "q" => if t.name == "search" { "query" } else { "" }
                 "dir" | "direction" => if t.name == "navigate" { "action" } else { "" }
                 "href" | "address" | "uri" | "link" => "url"
                 _ => ""
@@ -331,7 +346,7 @@ priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = fals
         let ok = match t.name {
             "tabs" => a is "list" | "open" | "switch" | "close"
             "navigate" => a is "back" | "forward" | "reload"
-            "network" => a is "list" | "errors" | "clear"
+            "network" | "console" => a is "list" | "errors" | "clear"
             _ => a is "list" | "clear"
         }
         if !ok { return "Unknown action: $a." }

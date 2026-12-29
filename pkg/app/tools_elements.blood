@@ -462,7 +462,7 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
         let by_text: Option<base.NodeId> = .None
         let by_ci: Option<base.NodeId> = .None
         for option in opts {
-            if attr_of(p.host.doc,option,"disabled").is_some() { continue }
+            if web.is_off(p.host.doc,option) { continue }
             if web.HTMLOptionElement_value(p.host.doc,option) == value {
                 if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option })? }
                 return

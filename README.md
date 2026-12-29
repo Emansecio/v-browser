@@ -270,9 +270,15 @@ agent-browser serve --mcp --port 9222
 | --- | --- | --- |
 | `--compact` | Reduz o catálogo de 29 para 11 tools (2,6 KB) | Modelos menores/locais ou economia máxima de tokens |
 | `--profile DIR` | Salva e restaura cookies e `localStorage` no disco | Uso diário mantendo logins entre sessões |
+| `--profile-encrypt` | Criptografa o perfil em repouso (`VBP2` ChaCha20-Poly1305 + Keychain no macOS ou `VBROWSER_PROFILE_KEY`) | Proteger sessões logadas sem texto claro em disco |
+| `--block-trackers` | Filtro `HostFilter` FNV-1a O(1) para 42 trackers comuns (0 ns desligado) | Privacidade e menos ruído de analytics em sites pesados |
+| `--partition-storage` | Particiona cookies cross-site e `localStorage` de iframes por top-site | Isolamento contra rastreamento cross-site |
+| `--referer-policy POL` | Limita o header `Referer` de saída (ex.: `no-referrer`, `strict-origin`) | Reduzir vazamento de URLs internas |
+| `--timezone` / `--locale` / `--user-agent` | Alinha identidade HTTP ↔ JS (`Intl`, `Accept-Language`/`navigator.language`, `User-Agent`/`navigator.userAgent`) | Sessões com identidade consistente |
+| `--sandbox` / `--no-sandbox` | Ativa Seatbelt `deny-default` nos workers no macOS (auto sob `--strict-security`) | Isolar leitura de `$HOME`, escrita em disco e `exec` |
 | `--no-spare` | Desativa o worker reserva aquecido (~31 MB RAM) | Pouca RAM ou vários agentes em paralelo |
 | `--fast` | *Opt-in explícito*: pula imagens/fontes/mídia | Scraping puro de texto onde layout visual não importa |
-| `--strict-security` | Bloqueia `localhost`, redes privadas e `file://` | Ambientes multi-tenant ou páginas não confiáveis |
+| `--strict-security` | Bloqueia `localhost`, redes privadas, `file://` e ativa `--sandbox` no macOS | Ambientes multi-tenant ou páginas não confiáveis |
 
 ---
 
@@ -303,11 +309,12 @@ agent-browser serve --mcp --port 9222
 }
 ```
 
-**Shadow DOM (`>>>`) e Iframes Dinâmicos (`frame`)**
+**Shadow DOM aberto e fechado (`>>>`) e Iframes Dinâmicos (`frame`)**
 ```json
-// Atravessar Shadow DOM aberto com >>>
+// Atravessar Shadow DOM (aberto ou mode:"closed" / shadowrootmode="closed", inclusive aninhado)
+// mantendo el.shadowRoot === null para o JS da página
 { "name": "fill", "arguments": { "selector": "x-card >>> input.search", "value": "rust" } }
-{ "name": "click", "arguments": { "selector": "x-card >>> button.go" } }
+{ "name": "click", "arguments": { "selector": "#outer >>> #inner >>> button.go" } }
 
 // Interagir dentro de um iframe (índice listado em "Frames:" no snapshot)
 { "name": "fill", "arguments": { "frame": 1, "selector": "#code", "value": "123456" } }
@@ -345,8 +352,9 @@ git diff --stat 5be02c6..HEAD -- \
 # 2. Suíte oficial de fumaça (50/50)
 node tests/smoke/smoke.mjs ./out/agent-browser --js
 
-# 3. Suítes permanentes de recursos, confiabilidade e resiliência agêntica
-python3 tests/agent/features_bench.py ./out/agent-browser          # 7/7
+# 3. Suítes permanentes de recursos, estresse web real, confiabilidade e resiliência agêntica
+python3 tests/agent/features_bench.py ./out/agent-browser                                # 10/10
+python3 tests/agent/real_web_stress_bench.py ./out/agent-browser                         # 26/26 (10 arquétipos + 16 sites reais)
 python3 tests/agent/reliability_bench.py ~/.local/bin/blood-browser ./out/agent-browser  # 13/13
 python3 tests/agent/agentic_resilience_bench.py ./out/agent-browser                      # 14/14
 

@@ -283,7 +283,7 @@ priv fn settle_until(mut c: Cdp, mut p: web.Page, leave: bool) {
 }
 
 priv fn page_options_of(c: CdpPageConfig) -> web.PageOptions {
-    web.PageOptions { memory_limit: c.memory_limit, native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true }
+    web.PageOptions { memory_limit: c.memory_limit, partition_storage: c.partition_storage, native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true }
 }
 
 /// Run a page for the front process at descriptor 0 until it goes away.
@@ -344,6 +344,9 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     page.sync_hook = .Some(web.SyncHook { run: sync_network })
     page.host.platform.pause_workers = true
     page.host.platform.model_context = config.model_context
+    if !config.user_agent.is_empty() { set_agent(mut page, config.user_agent, "", "") }
+    if !config.timezone.is_empty() { let _ = set_timezone(mut page, config.timezone) }
+    if !config.language.is_empty() { set_locale(mut page, config.language) }
     load_grants(mut page, open)
     // Navigation itself is driven by what the tap sees, whether or not a client watches the network.
     page.host.io.tap.mode = .Watch

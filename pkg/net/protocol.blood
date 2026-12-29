@@ -343,6 +343,10 @@ pub struct Config {
     pub http2: bool = true
     pub block: Vec<Dest> = []
     pub block_hosts: Vec<str> = []
+    /// Optional privacy cap on outgoing Referer header (e.g. "no-referrer", "same-origin").
+    pub referer_policy: str = ""
+    /// When true, partitions cross-site cookies by top-level schemeful site.
+    pub partition_storage: bool = false
     /// Exact, canonical origin grants. An empty set preserves unrestricted
     /// browser behavior. This never grants access to private addresses.
     pub allow_origins: Vec<str> = []

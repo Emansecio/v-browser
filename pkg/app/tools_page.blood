@@ -538,7 +538,8 @@ priv fn tool_console(mut c:Cdp,args:std.json.Value) -> str {
         c.past.clear()
         return "Console cleared."
     }
-    if c.past.is_empty() { return "No console messages." }
+    let errors_only = action == "errors"
+    if c.past.is_empty() { return if errors_only { "No console errors." } else { "No console messages." } }
     let out = ""
     for entry in c.past {
         let v = std.json.Value.parse(entry.params) ?? .Null
@@ -549,6 +550,7 @@ priv fn tool_console(mut c:Cdp,args:std.json.Value) -> str {
             out.push("[exception] ${tool_short(if exc != "" { exc } else { msg },300)}\n")
         } else {
             let kind = j_str(v,"type")
+            if errors_only && !(kind is "error" | "assert") { continue }
             let parts: Vec<str> = []
             let jargs = j_at(v,"args")
             if jargs.is_array() {
@@ -564,7 +566,7 @@ priv fn tool_console(mut c:Cdp,args:std.json.Value) -> str {
         }
         if out.len() >= 64000 { break }
     }
-    out
+    if out == "" { "No console errors." } else { out }
 }
 
 priv fn tool_network(mut c:Cdp,args:std.json.Value) -> str {

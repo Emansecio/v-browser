@@ -116,6 +116,9 @@ priv struct CdpConfig {
     first_page: bool = true
     first_url: str = "about:blank"
     user_data_dir: str = ""
+    profile_encrypt: bool = false
+    profile_key: str = ""
+    sandbox: bool = false
     /// The address to listen on. Any but loopback needs `token`.
     host: str = "127.0.0.1"
     /// Clients prove themselves with it, as `Authorization: Bearer` or `?token=`. "" lets any local
@@ -143,6 +146,10 @@ priv struct CdpPageConfig {
     height: u32 = 600
     user_agent: str = ""
     language: str = ""
+    timezone: str = ""
+    referer_policy: str = ""
+    partition_storage: bool = false
+    block_trackers: bool = false
     proxy: str = ""
     no_proxy: str = ""
     insecure: bool = false
@@ -903,10 +910,12 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
         for e in std.sys.inherited_env() {
             let hide = false
             for h in HIDDEN_ENV { if e.starts_with(h) { hide = true } }
+            if e.starts_with("VBROWSER_PROFILE_KEY=") { hide = true }
             if !hide { kept.push(e.clone()) }
         }
         kept
     }
+    if cfg.sandbox { env.push("VBROWSER_SANDBOX=1") }
     let f = Front {
         cfg: move cfg, poller: std.sys.Poll.open()?, port, browser_id: uuid(), by_sid: Map.new(), env
         scratch: std.bytes.Bytes.zeroed(262_144)
@@ -925,7 +934,7 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
     // Session 0 is nobody, so 0 can mean "none".
     f.sessions.push(Sess { live: false, sid: "", kind: .Browser, peer: std.u64.MAX })
     f.contexts.push(Context { id: hex_id(), storage: Map.new(), names: Map.new() })
-    profile_load(mut f.contexts[0],profile)
+    profile_load(mut f.contexts[0],profile,f.cfg.profile_key)
     if listens {
         let listen_fd = listeners[0].borrow().raw_fd()
         std.sys.Poll.register(mut f.poller, listen_fd, std.sys.Token { raw: TAG_LISTEN }, std.sys.Interest.of(.Readable))?

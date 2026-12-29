@@ -103,3 +103,101 @@ pub fn bare_host(host: str) -> str from {} {
 pub fn origin_allowed(config:Config,url:std.url.Url) -> bool {
     config.allow_origins.is_empty() || config.allow_origins.contains(url.origin())
 }
+
+/// Curated opt-in tracker/telemetry host suffixes (`--block-trackers`).
+/// Never enabled by default so benchmarks and standard browsing remain 100% unaltered.
+pub const TRACKER_HOSTS: [str; 42] = [
+    "google-analytics.com", "googletagmanager.com", "doubleclick.net", "googlesyndication.com",
+    "googleadservices.com", "adservice.google.com", "connect.facebook.net", "pixel.facebook.com",
+    "bat.bing.com", "clarity.ms", "hotjar.com", "hotjar.io", "segment.io", "segment.com",
+    "mixpanel.com", "amplitude.com", "sentry.io", "datadoghq.com", "browser-intake-datadoghq.com",
+    "fullstory.com", "hs-analytics.net", "hs-scripts.com", "hs-banner.com", "ads-twitter.com",
+    "analytics.tiktok.com", "sc-static.net", "taboola.com", "outbrain.com", "criteo.com",
+    "criteo.net", "scorecardresearch.com", "quantserve.com", "newrelic.com", "nr-data.net",
+    "adnxs.com", "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com",
+    "amazon-adsystem.com", "omtrdc.net", "demdex.net"
+]
+
+priv fn fnv1a_lower(s: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in s {
+        let c = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        h = (h ^ c.to_u64()).wrapping_mul(0x100000001b3)
+    }
+    h
+}
+
+/// O(labels) host suffix matcher backed by a 64-bit FNV-1a hash set.
+/// Zero allocations per lookup and a single branch when empty.
+pub struct HostFilter {
+    pub empty: bool = true
+    wildcard: bool = false
+    exact: Set<u64> = Set.new()
+    suffixes: Set<u64> = Set.new()
+}
+
+pub fn HostFilter.none() -> HostFilter { HostFilter {} }
+
+pub fn HostFilter.build(list: Vec<str>) -> HostFilter {
+    if list.is_empty() { return HostFilter {} }
+    let f = HostFilter { empty: false }
+    for raw in list {
+        let e = net.lower(raw.trim())
+        if e.ends_with(".") { e = net.own(e[0..e.len() - 1]) }
+        if e.is_empty() { continue }
+        if e == "*" { f.wildcard = true; continue }
+        let from: u64 = if e.starts_with("*.") { 2 } else if e.starts_with(".") { 1 } else { 0 }
+        let bare = if e[from..].starts_with("[") { bare_host(net.own(e[from..])) } else { net.own(e[from..]) }
+        if bare.is_empty() { continue }
+        let h = fnv1a_lower(bare)
+        let _ = f.exact.insert(h)
+        if host_ip(bare).is_none() { let _ = f.suffixes.insert(h) }
+    }
+    if !f.wildcard && f.exact.is_empty() { f.empty = true }
+    f
+}
+
+pub fn HostFilter.matches(f: HostFilter, host: str) -> bool {
+    if f.empty { return false }
+    if f.wildcard { return true }
+    let b: [u8] = host
+    let end = b.len()
+    let start: u64 = 0
+    if end >= 2 && b[0] == '[' && b[end - 1] == ']' { start = 1; end -= 1 }
+    if end > start && b[end - 1] == '.' { end -= 1 }
+    if end <= start { return false }
+    let slice = b[start..end]
+    if f.exact.contains(fnv1a_lower(slice)) { return true }
+    if host_ip(host).is_some() { return false }
+    // Check each parent domain suffix (at most ~3-4 iterations for normal hostnames).
+    let i: u64 = 0
+    while i < slice.len() {
+        if slice[i] == '.' && i + 1 < slice.len() {
+            if f.suffixes.contains(fnv1a_lower(slice[i + 1..])) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn tracker_hosts() -> Vec<str> {
+    let out: Vec<str> = []
+    for h in TRACKER_HOSTS { out.push(h.clone()) }
+    out
+}
+
+test "HostFilter O(1) matches subdomains, IPs, wildcards and rejects partial labels" {
+    let empty = HostFilter.none()
+    assert !empty.matches("example.com")
+    let f = HostFilter.build(["example.com", ".sub.org", "*.cdn.net", "[::1]", "127.0.0.1"])
+    assert f.matches("example.com")
+    assert f.matches("a.b.EXAMPLE.COM.")
+    assert !f.matches("badexample.com")
+    assert f.matches("sub.org") && f.matches("x.sub.org")
+    assert f.matches("img.cdn.net") && f.matches("cdn.net")
+    assert f.matches("::1") && f.matches("[::1]") && f.matches("127.0.0.1")
+    assert !f.matches("1.127.0.0.1")
+    let tr = HostFilter.build(tracker_hosts())
+    assert tr.matches("www.google-analytics.com") && tr.matches("stats.g.doubleclick.net")
+    assert !tr.matches("github.com")
+}

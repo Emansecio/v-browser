@@ -231,6 +231,9 @@ priv fn set_network(mut job: Job, config: CdpPageConfig) {
     if config.no_proxy != "" { job.no_proxy = config.no_proxy.replace(",", ";").split(";") }
     job.host_rules = config.host_rules.clone()
     job.insecure = config.insecure || config.browser_insecure
+    job.referer_policy = config.referer_policy.clone()
+    job.partition_storage = config.partition_storage
+    job.block_trackers = config.block_trackers
 }
 
 /// Return the ticket only after the page, its popups, workers and heaps

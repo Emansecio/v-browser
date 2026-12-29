@@ -136,7 +136,7 @@ priv fn cookie_date(s: str) -> Option<i64> {
     .Some(std.time.days_from_civil(d) * 86400 + (h * 3600 + m * 60 + sec).to_i64())
 }
 
-pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false) {
+pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, rel: SiteRel, nav: bool, now: i64, top: str = "", ancestor: bool = false, force_partition: bool = false) {
     if line.len() > 16384 || u.host.is_empty() || !(u.scheme == "http" || u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss") { return }
     let parts = line.split(";")
     if parts.is_empty() { return }
@@ -167,6 +167,13 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
             "expires" => { if cookie_date(val) is .Some(t) { c.expires = .Some(t) } }
             "samesite" => c.same_site = match net.lower(val) { "none" => "None", "lax" => "Lax", "strict" => "Strict", _ => "" }
             _ => {}
+        }
+    }
+    if force_partition && c.partition == "" && (rel == .Cross || ancestor) {
+        let site = cookie_site(top)
+        if !site.is_empty() && c.secure {
+            c.partition = site
+            c.cross_site_ancestor = ancestor
         }
     }
     if net.lower(c.name).starts_with("__host-") && (!root || !domain.is_empty()) { return }
@@ -237,6 +244,6 @@ pub fn Io.document_cookie(mut io: Io, url: str, set: str, top: str, above: [str]
     let ancestor = if top == url { false } else if (try std.url.parse(top)).ok() is .Some(t) { site_rel(t,u) == .Cross || strangers(u, above) } else { true }
     // In a frame below another site only `SameSite=None` cookies are there, for scripts too.
     let rel: SiteRel = if ancestor { .Cross } else { .Same }
-    if !set.is_empty() { io.jar.set_line(u, set, .Script, rel, false, io.unix,top,ancestor) }
+    if !set.is_empty() { io.jar.set_line(u, set, .Script, rel, false, io.unix,top,ancestor,io.config.partition_storage) }
     io.jar.header(u, rel, false, io.unix, true,top,ancestor)
 }
