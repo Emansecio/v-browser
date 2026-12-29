@@ -1,7 +1,8 @@
 #!/bin/bash
-# The fastest release build: ThinLTO, optimized for what an instrumented build does on public pages.
-#   bench/pgo/build.sh OUT [PROFILE]     with PROFILE, an earlier OUT.profdata, only the last step
-# Two builds of 3 to 4 minutes and 12 GB each, one after the other: never two at once on 16 GB.
+# The fastest release build: ThinLTO + PGO, reusing persistent incremental & ThinLTO caches.
+#   bench/pgo/build.sh OUT [PROFILE]
+#     - Reuses existing OUT.profdata automatically unless PGO_RETRAIN=1 is set.
+#     - Uses persistent .blood/pgo-db and .blood/thinlto-cache (set BLOOD_COLD=1 for a clean cold rebuild).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 abs_path() {
@@ -9,10 +10,15 @@ abs_path() {
 }
 out=$(abs_path "$1"); profile=${2:-}
 cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-# The wrapper puts the functions that ordinary use calls next to each other (tools/order).
-export ORDER_CLANG=${BLOOD_CC:-clang} BLOOD_CC=$PWD/tools/order/clang BLOOD_DIRECT_LD=0 BLOOD_LTO=thin BLOOD_QUERY_V2_COLD=1
+# The wrapper puts the functions that ordinary use calls next to each other (tools/order)
+# while persisting the ThinLTO cache in .blood/thinlto-cache across rebuilds.
+export ORDER_CLANG=${BLOOD_CC:-clang} BLOOD_CC=$PWD/tools/order/clang BLOOD_DIRECT_LD=0 BLOOD_LTO=thin
+export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
 export BLOOD_CPU=${BLOOD_CPU:-native}
 export BLOOD_THREADS=${BLOOD_THREADS:-$cpus} BLOOD_JOBS=${BLOOD_JOBS:-$cpus}
+if [[ "${BLOOD_COLD:-0}" == "1" ]]; then
+  export BLOOD_QUERY_V2_COLD=1
+fi
 find_profdata() {
   if [[ -n "${LLVM_PROFDATA:-}" ]]; then echo "$LLVM_PROFDATA"; return; fi
   local maj
@@ -30,11 +36,18 @@ run_timed() {
   else "$@"; fi
 }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+db_dir="${BLOOD_DB:-$PWD/.blood/pgo-db}"
+if [[ "${BLOOD_COLD:-0}" == "1" ]]; then
+  db_dir=$(mktemp -d "$tmp/db.XXXXXX")
+else
+  mkdir -p "$db_dir" "$THINLTO_CACHE_DIR"
+fi
 build() {
-  local db
-  db=$(mktemp -d "$tmp/db.XXXXXX")
-  BLOOD_DB="$db" run_timed "${BUILD_LIMIT:-1200}" blood build pkg/app --release --opt 3 -o "$1"
+  BLOOD_DB="$db_dir" run_timed "${BUILD_LIMIT:-1800}" blood build pkg/app --release --opt 3 -o "$1"
 }
+if [[ -z $profile ]] && [[ "${PGO_RETRAIN:-0}" != "1" ]] && [[ -s "$out.profdata" ]]; then
+  profile="$out.profdata"
+fi
 if [[ -z $profile ]]; then
   mkdir -p "$tmp/raw"
   BLOOD_PGO_GENERATE=$tmp/raw build "$tmp/instrumented"

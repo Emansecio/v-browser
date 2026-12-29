@@ -6,11 +6,27 @@ for arg; do case $arg in -c|-S|-E|-fsyntax-only|-v|-###|--version|-print*|--prin
 dir=$(cd "$(dirname "$0")" && pwd)
 list=${ORDER_LIST:-$dir/functions.txt}
 os=$(uname -s)
-[ -s "$list" ] || exec "$real" "$@"
+cache_dir=${THINLTO_CACHE_DIR:-$dir/../../.blood/thinlto-cache}
+if [ "${ORDER_SKIP:-0}" = "1" ] || [ ! -s "$list" ]; then
+  if [ "$os" = Linux ]; then
+    case " $* " in
+      *" -fuse-ld=lld "*|*" --ld-path="*lld*) ;;
+      *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; fi;;
+    esac
+  fi
+  case "$* ${BLOOD_LTO:+-flto}" in
+    *-flto*)
+      mkdir -p "$cache_dir"
+      if [ "$os" = Darwin ]; then exec "$real" "$@" "-Wl,-cache_path_lto,$cache_dir"; fi
+      if [ "$os" = Linux ]; then exec "$real" "$@" "-Wl,--thinlto-cache-dir=$cache_dir"; fi
+      ;;
+  esac
+  exec "$real" "$@"
+fi
 if [ "$os" = Darwin ]; then
   tmp=$(mktemp -d) || exit 1
   trap 'rm -rf "$tmp"' EXIT
-  case "$* ${BLOOD_LTO:+-flto}" in *-flto*) cache="-Wl,-cache_path_lto,$tmp/cache";; *) cache=;; esac
+  case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,-cache_path_lto,$cache_dir";; *) cache=;; esac
   "$real" "$@" $cache "-Wl,-map,$tmp/map" || exit
   awk '
     function bare(s) {
@@ -45,10 +61,10 @@ case " $* " in
   *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; else exec "$real" "$@"; fi;;
 esac
 # The hash in a name changes with the function's types, and link-time optimization adds a suffix nobody can know
-# before. So link once to read the names, and once more in the right order (from the cache of the first time).
+# before. So link once to read the names, and once more in the right order (reusing the persistent ThinLTO cache).
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-case "$* ${BLOOD_LTO:+-flto}" in *-flto*) cache=-Wl,--thinlto-cache-dir=$tmp/cache;; *) cache=;; esac
+case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,--thinlto-cache-dir=$cache_dir";; *) cache=;; esac
 "$real" "$@" $cache "-Wl,-Map=$tmp/map" || exit
 awk '
   function bare(s) {

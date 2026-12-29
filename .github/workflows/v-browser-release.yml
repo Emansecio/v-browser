@@ -1,0 +1,112 @@
+name: v-browser Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.2.0)'
+        required: true
+        default: 'v2.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+            cpu: apple-m1
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            cpu: x86-64-v3
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+
+      - name: Cache Blood toolchain & incremental caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            .blood/pkgs
+            .blood/store-main
+            .blood/thinlto-cache
+          key: vbrowser-${{ matrix.target }}-${{ hashFiles('package.lock', 'workspace.blood') }}
+          restore-keys: |
+            vbrowser-${{ matrix.target }}-
+
+      - name: Install pinned Blood toolchain
+        run: |
+          ./install.sh toolchain
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build ThinLTO release binary
+        env:
+          BLOOD_CPU: ${{ matrix.cpu }}
+          BLOOD_LTO: thin
+          BLOOD_DIRECT_LD: '0'
+        run: |
+          mkdir -p out .blood/thinlto-cache
+          export BLOOD_CC="$PWD/tools/order/clang"
+          export THINLTO_CACHE_DIR="$PWD/.blood/thinlto-cache"
+          blood build pkg/app --release --opt 3 -o out/agent-browser
+          if [ "$(uname -s)" = "Darwin" ]; then
+            codesign --force --sign - --identifier dev.agent-browser out/agent-browser
+          fi
+          ./out/agent-browser version
+          ./out/agent-browser doctor
+
+      - name: Package release archive
+        run: |
+          mkdir -p dist
+          tar -C out -czf "dist/v-browser-${{ matrix.target }}.tar.gz" agent-browser
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: v-browser-${{ matrix.target }}
+          path: dist/v-browser-${{ matrix.target }}.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS
+        working-directory: dist
+        run: sha256sum v-browser-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/v-browser-*.tar.gz dist/SHA256SUMS.txt \
+            --repo "${{ github.repository }}" \
+            --title "v-browser $TAG" \
+            --generate-notes \
+            --latest || \
+          gh release upload "$TAG" dist/v-browser-*.tar.gz dist/SHA256SUMS.txt \
+            --repo "${{ github.repository }}" --clobber

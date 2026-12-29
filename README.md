@@ -66,11 +66,18 @@ Every browser below ran on the **same machine**, on the **same 6 live public web
 git clone https://github.com/Emansecio/v-browser.git
 cd v-browser
 
-# Build & install to ~/.local/bin/agent-browser (+ register with Claude Code / Codex)
-./scripts/install-macos.sh --register-mcp
+# Fastest: download prebuilt binary (~3s; falls back to fast local build if no release yet)
+./scripts/install-macos.sh --download --register-mcp
 
-# Or build with full ThinLTO + PGO optimization
+# Fast local release build (~45–90s on Apple Silicon, persistent incremental cache)
+./scripts/install-macos.sh --fast-build --register-mcp
+
+# Maximum speed ThinLTO (default) or ThinLTO + PGO (reuses persistent caches & .profdata)
+./scripts/install-macos.sh --register-mcp
 ./scripts/install-macos.sh --pgo --register-mcp
+
+# Developing locally? (~10–22s incremental builds via blood daemon)
+./scripts/install-macos.sh --dev
 ```
 
 ### Linux (`x86_64` / `arm64`)
@@ -79,9 +86,10 @@ cd v-browser
 git clone https://github.com/Emansecio/v-browser.git
 cd v-browser
 
-./install.sh toolchain
-export PATH="$HOME/.blood/bin:$PATH"
-./bench/pgo/build.sh out/agent-browser
+# Prebuilt download or fast local build
+./scripts/install-macos.sh --download      # Linux x86_64 prebuilt (or auto-fallback)
+./scripts/install-macos.sh --fast-build    # Fast local --release --opt 2
+./bench/pgo/build.sh out/agent-browser     # Full ThinLTO + PGO (persistent cache)
 ```
 
 ### Connect to Your AI Agent (MCP)
