@@ -13,13 +13,30 @@
 </p>
 
 <p align="center">
+  <a href="#apresentação-visual-25d-parallax">Apresentação Visual</a> ·
   <a href="#por-que-o-v-browser-existe">Por que existe?</a> ·
   <a href="#comparativo-lado-a-lado-6-browsers">Comparativo (6 Browsers)</a> ·
   <a href="#como-funciona-por-baixo-dos-panos">Como funciona</a> ·
   <a href="#instalação-rápida">Instalação</a> ·
   <a href="#uso-no-dia-a-dia-cli-e-agentes-de-ia">Uso com IA (MCP)</a> ·
-  <a href="#garantia-de-honestidade-e-auditoria">Auditoria &amp; Testes</a>
+  <a href="#garantia-de-honestidade-e-auditoria">Auditoria</a>
 </p>
+
+---
+
+## Apresentação Visual (2.5D Parallax)
+
+> Construída seguindo o fluxo [`nano-banana-parallax`](https://github.com/google-gemini/demolab/tree/main/skills/nano-banana-parallax) (3 planos reais de profundidade `z-scene` + `z-mid` + `z-near`, transições físicas de 1 via e QA automatizado de contraste WCAG 2.1). Para abrir a versão interativa com scroll 2.5D, sirva [`showcase/v-browser-parallax/`](showcase/v-browser-parallax/) (`npx serve showcase/v-browser-parallax`).
+
+<p align="center">
+  <img src="showcase/v-browser-parallax/slides/01-capa.webp" alt="v-browser — Navegador nativo de 26 MB para agentes de IA, sem Chromium" width="100%" />
+</p>
+
+| Velocidade na Web Real | Assertividade Agêntica (12/12) |
+| :---: | :---: |
+| <img src="showcase/v-browser-parallax/slides/02-velocidade.webp" alt="5,1x mais rápido na web real: 1,79 s em 6 sites, 33 ms JS + DOM, 26,6 MB" width="100%" /> | <img src="showcase/v-browser-parallax/slides/03-assertividade.webp" alt="12/12 em assertividade agêntica contra 7/12 Obscura, 5/12 Lightpanda e 4/12 Crowser" width="100%" /> |
+| **Memória & Economia de Tokens** | **macOS Apple Silicon & Código Auditável** |
+| <img src="showcase/v-browser-parallax/slides/04-memoria-tokens.webp" alt="31,2 MB RAM com --no-spare, -91,9% snapshot delta, 2,6 KB MCP compact" width="100%" /> | <img src="showcase/v-browser-parallax/slides/05-macos-apple-silicon.webp" alt="Feito para Apple Silicon, 1.299 testes verdes, zero bloqueio de mídia" width="100%" /> |
 
 ---
 
