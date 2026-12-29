@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="#apresentação-visual-25d-parallax">Apresentação Visual</a> ·
+  <a href="#apresentação-visual-e-gráficos-25d-parallax">Apresentação &amp; Gráficos</a> ·
   <a href="#por-que-o-v-browser-existe">Por que existe?</a> ·
   <a href="#comparativo-lado-a-lado-6-browsers">Comparativo (6 Browsers)</a> ·
   <a href="#como-funciona-por-baixo-dos-panos">Como funciona</a> ·
@@ -24,7 +24,7 @@
 
 ---
 
-## Apresentação Visual & Gráficos Comparativos (2.5D Parallax)
+## Apresentação Visual e Gráficos (2.5D Parallax)
 
 > Construída com o pipeline [`nano-banana-parallax`](https://github.com/google-gemini/demolab/tree/main/skills/nano-banana-parallax) (3 planos reais `z-scene` + `z-mid` + `z-near`, transições físicas de 1 via e QA WCAG 2.1 **12/12 aprovado**). Para abrir a versão interativa com scroll 2.5D e modais de tabela/instalação: `npx serve showcase/v-browser-parallax` (arquivos em [`showcase/v-browser-parallax/`](showcase/v-browser-parallax/)).
 
