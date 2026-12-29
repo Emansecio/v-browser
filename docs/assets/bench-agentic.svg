@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 390" width="1200" height="390" role="img" aria-label="Agentic assertiveness score and binary footprint comparison">
+  <defs>
+    <linearGradient id="gscore" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="gsize" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="390" rx="14" fill="#0d1117" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Left Panel: Agentic Assertiveness (12 real web traps, higher is better) -->
+  <g transform="translate(36, 36)">
+    <text x="0" y="18" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="18" font-weight="700">Agentic Assertiveness (12 Web Traps)</text>
+    <text x="0" y="38" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">SPA auto-wait, redirects, beforeunload, dead clicks, batch act · higher is better</text>
+
+    <!-- Width 310px = 12/12 -->
+    <g transform="translate(0, 70)">
+      <text x="0" y="21" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700">v-browser</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="url(#gscore)"/>
+      <text x="454" y="21" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">12 / 12</text>
+    </g>
+
+    <g transform="translate(0, 120)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Obscura 0.3</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="180.8" height="24" rx="5" fill="#484f58"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">7 / 12</text>
+    </g>
+
+    <g transform="translate(0, 170)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Lightpanda</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="129.2" height="24" rx="5" fill="#3b4252"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">5 / 12</text>
+    </g>
+
+    <g transform="translate(0, 220)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Crowser 0.3</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="103.3" height="24" rx="5" fill="#3b4252"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">4 / 12</text>
+    </g>
+
+    <g transform="translate(0, 270)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Blood Stock</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="25.8" height="24" rx="5" fill="#30363d"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">1 / 12</text>
+    </g>
+
+    <text x="0" y="328" fill="#6e7681" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Also 14/14 adversarial resilience · 11/11 v2.1 features · 29/29 live web &amp; UI stress.</text>
+  </g>
+
+  <line x1="600" y1="36" x2="600" y2="354" stroke="#21262d" stroke-width="1.5"/>
+
+  <!-- Right Panel: Binary Size on Disk (MB, lower is better) -->
+  <g transform="translate(636, 36)">
+    <text x="0" y="18" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="18" font-weight="700">Binary Footprint on Disk</text>
+    <text x="0" y="38" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">Self-contained executable / runtime bundle · lower is better</text>
+
+    <!-- Scale: 160 MB -> 220px, Chrome 458 MB broken at 310px -->
+    <g transform="translate(0, 70)">
+      <text x="0" y="21" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700">v-browser</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="36.7" height="24" rx="5" fill="url(#gsize)"/>
+      <text x="454" y="21" fill="#a5b4fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">26.7 MB</text>
+    </g>
+
+    <g transform="translate(0, 120)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Crowser 0.3</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="89.7" height="24" rx="5" fill="#3b4252"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">65.2 MB</text>
+    </g>
+
+    <g transform="translate(0, 170)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Lightpanda</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="102.4" height="24" rx="5" fill="#3b4252"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">74.5 MB</text>
+    </g>
+
+    <g transform="translate(0, 220)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Obscura 0.3</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="207.9" height="24" rx="5" fill="#484f58"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">151.2 MB</text>
+    </g>
+
+    <g transform="translate(0, 270)">
+      <text x="0" y="21" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5">Chrome 158</text>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#161b22"/>
+      <rect x="132" y="4" width="310" height="24" rx="5" fill="#6e7681"/>
+      <path d="M 380 2 L 388 30 M 388 2 L 396 30" stroke="#0d1117" stroke-width="3"/>
+      <text x="454" y="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">458.3 MB</text>
+    </g>
+
+    <text x="0" y="328" fill="#6e7681" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">MCP session RAM: 30.8 MB (--no-spare) · 2.6 KB compact catalog (--compact).</text>
+  </g>
+</svg>

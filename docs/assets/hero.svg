@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="v-browser — A 26.7 MB native browser built for AI agents">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="60%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="82%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#6366f1" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0b0f17" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="16" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="15.25" fill="none" stroke="#334155" stroke-opacity="0.65" stroke-width="1.5"/>
+
+  <!-- Subtle top accent bar -->
+  <rect x="56" y="42" width="44" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- Mark + Wordmark -->
+  <g transform="translate(56, 66)">
+    <rect x="0" y="2" width="46" height="46" rx="11" fill="#0f172a" stroke="url(#accent)" stroke-width="2"/>
+    <path d="M 13 15 L 23 36 L 33 15" fill="none" stroke="url(#accent)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="64" y="38" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="42" font-weight="700" letter-spacing="-1.2">v-browser</text>
+    <rect x="272" y="13" width="66" height="24" rx="12" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="305" y="29" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">v2.1</text>
+  </g>
+
+  <!-- Tagline -->
+  <text x="56" y="152" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="21" font-weight="400">
+    A 26.7 MB native browser engine built for AI agents. No Chromium. Native MCP, macOS Seatbelt &amp; encrypted profiles.
+  </text>
+
+  <!-- 4 Clean Metric Cards -->
+  <g transform="translate(56, 192)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <!-- Card 1 -->
+    <rect x="0" y="0" width="256" height="84" rx="10" fill="#0f172a" fill-opacity="0.82" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="20" y="36" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">26.7 MB</text>
+    <text x="20" y="62" fill="#94a3b8" font-size="13" font-weight="500">Single native binary (17× smaller)</text>
+
+    <!-- Card 2 -->
+    <rect x="276" y="0" width="256" height="84" rx="10" fill="#0f172a" fill-opacity="0.82" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="296" y="36" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">12 / 12</text>
+    <text x="296" y="62" fill="#94a3b8" font-size="13" font-weight="500">Agentic assertiveness (100% pass)</text>
+
+    <!-- Card 3 -->
+    <rect x="552" y="0" width="256" height="84" rx="10" fill="#0f172a" fill-opacity="0.82" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="572" y="36" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">3.3–5.1×</text>
+    <text x="572" y="62" fill="#94a3b8" font-size="13" font-weight="500">Faster live web vs Chrome/Obscura</text>
+
+    <!-- Card 4 -->
+    <rect x="828" y="0" width="260" height="84" rx="10" fill="#0f172a" fill-opacity="0.82" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="848" y="36" fill="#a5b4fc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">0.09 ms</text>
+    <text x="848" y="62" fill="#94a3b8" font-size="13" font-weight="500">MCP eval · −91.9% delta snapshots</text>
+  </g>
+</svg>
