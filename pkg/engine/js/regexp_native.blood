@@ -82,8 +82,10 @@ pub fn install_regexp(mut rt: Runtime) {
     for i in 0..RX_FLAG_NAMES.len() {
         rt.install(proto, m, [Def { name: RX_FLAG_NAMES[i].clone(), id: 30 + i.to_u32(), kind: .Getter }])
     }
-    let statics = rt.new_object_with(NULL, CLASS_OBJECT, 14)
+    let statics = rt.new_object_with(NULL, CLASS_OBJECT, 38)
     rt.set_intrinsic(REGEXP_STATICS, statics)
+    rt.set_hidden(statics, 14, EMPTY_STRING)
+    rt.set_hidden(statics, 15, FALSE)
     for i in 0..RX_LEGACY.len() {
         let k = (i % 14).to_u32()
         rt.set_hidden(statics, k, EMPTY_STRING)
@@ -135,6 +137,7 @@ priv fn rx_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
     if id >= 40 {
         if o != rt.proto(F_REGEXP) { fail rt.type_error("Invalid RegExp static receiver") }
         let state = rt.proto(REGEXP_STATICS)
+        if rt.hidden(state, 15).bits == TRUE.bits { rx_materialize_statics(mut rt, state) }
         if id != 54 {
             let value = rt.hidden(state, id - 40)
             if value.is_undefined() { fail rt.type_error("Invalidated RegExp static property") }
@@ -507,29 +510,55 @@ priv fn rx_source(mut rt: Runtime, x: Value) -> Value fails { Throw } {
 }
 
 
-/// With test() there are no result items; materialize at most the groups
-/// observable through the legacy properties, even for /d.
-priv fn rx_statics(mut rt: Runtime, r: js.regexp.Regex, text: Value, caps: [i64], owner: Value, items: [Value]) {
+/// Materialize legacy RegExp static properties (`$1..$9`, `lastMatch`, `leftContext`,
+/// `rightContext`, `lastParen`) on demand when JS actually reads or mutates them.
+priv fn rx_materialize_statics(mut rt: Runtime, statics: Value) {
+    let text = rt.hidden(statics, 14)
+    let from = rt.hidden(statics, 16).as_int().to_u32()
+    let to = rt.hidden(statics, 17).as_int().to_u32()
+    rt.set_hidden(statics, 0, text)
+    rt.set_hidden(statics, 1, rt.substring(text, from, to))
+    let lp_a = rt.hidden(statics, 36).as_int()
+    rt.set_hidden(statics, 2, if lp_a < 0 { EMPTY_STRING } else {
+        rt.substring(text, lp_a.to_u32(), rt.hidden(statics, 37).as_int().to_u32())
+    })
+    rt.set_hidden(statics, 3, rt.substring(text, 0, from))
+    rt.set_hidden(statics, 4, rt.substring(text, to, rt.str_len(text)))
+    for g in 1u32..10 {
+        let a = rt.hidden(statics, 16 + g * 2).as_int()
+        rt.set_hidden(statics, g + 4, if a < 0 { EMPTY_STRING } else {
+            rt.substring(text, a.to_u32(), rt.hidden(statics, 17 + g * 2).as_int().to_u32())
+        })
+    }
+    rt.set_hidden(statics, 15, FALSE)
+}
+
+/// Record match offsets lazily with zero substring allocations; materialized only
+/// if JS reads a legacy `RegExp.*` static property.
+priv fn rx_statics(mut rt: Runtime, r: js.regexp.Regex, text: Value, caps: [i64], owner: Value, _items: [Value]) {
     let statics = rt.proto(REGEXP_STATICS)
-    let from = caps[0].to_u32()
-    let to = caps[1].to_u32()
     if owner.is_undefined() {
+        rt.set_hidden(statics, 15, FALSE)
         for i in 0u32..14 { rt.set_hidden(statics, i, UNDEFINED) }
     } else if owner == rt.proto(F_REGEXP) {
-        rt.set_hidden(statics, 0, text)
-        rt.set_hidden(statics, 3, rt.substring(text, 0, from))
-        rt.set_hidden(statics, 4, rt.substring(text, to, rt.str_len(text)))
-        rt.set_hidden(statics, 1, if items.is_empty() { rt.substring(text, from, to) } else { items[0] })
-        for i in 0u32..10 {
-            let g = if i == 0 { r.group_count } else { i }
-            let v = UNDEFINED
-            if g > 0 && g <= r.group_count {
-                if !items.is_empty() { v = items[g] }
-                else if caps[g * 2] >= 0 {
-                    v = rt.substring(text, caps[g * 2].to_u32(), caps[g * 2 + 1].to_u32())
-                }
+        rt.set_hidden(statics, 14, text)
+        rt.set_hidden(statics, 15, TRUE)
+        rt.set_hidden(statics, 16, Value.int(caps[0].to_i32()))
+        rt.set_hidden(statics, 17, Value.int(caps[1].to_i32()))
+        for g in 1u32..10 {
+            if g <= r.group_count && caps[g * 2] >= 0 {
+                rt.set_hidden(statics, 16 + g * 2, Value.int(caps[g * 2].to_i32()))
+                rt.set_hidden(statics, 17 + g * 2, Value.int(caps[g * 2 + 1].to_i32()))
+            } else {
+                rt.set_hidden(statics, 16 + g * 2, Value.int(-1))
             }
-            rt.set_hidden(statics, if i == 0 { 2 } else { i + 4 }, if v.is_undefined() { EMPTY_STRING } else { v })
+        }
+        let lp = r.group_count
+        if lp > 0 && caps[lp * 2] >= 0 {
+            rt.set_hidden(statics, 36, Value.int(caps[lp * 2].to_i32()))
+            rt.set_hidden(statics, 37, Value.int(caps[lp * 2 + 1].to_i32()))
+        } else {
+            rt.set_hidden(statics, 36, Value.int(-1))
         }
     }
 }

@@ -10,6 +10,21 @@ priv const SAMPLE_NS:u64 = 6_000_000
 
 priv fn cpu_ns(pid:i32) -> u64 needs { Sys } {
     if pid<=0 { return 0 }
+    if std.os.target() is .MacOs {
+        let task = TaskInfo { virtual_bytes: 0, resident_bytes: 0, rest: [0; 10] }
+        let bytes = std.mem.size_of<TaskInfo>().to_i32()
+        // PROC_PIDTASKINFO: rest[0] = pti_total_user, rest[1] = pti_total_system (in Mach timebase ticks;
+        // 24 MHz = 125/3 ns per tick on Apple Silicon arm64, 1/1 on Intel x86_64).
+        if Sys.proc_pidinfo(pid, 4, 0, mut task, bytes) != bytes { return 0 }
+        let ticks = task.rest[0].saturating_add(task.rest[1])
+        let tb = MachTimebase { numer: 1, denom: 1 }
+        if Sys.mach_timebase_info(mut tb) == 0 && tb.denom > 0 && tb.numer != tb.denom {
+            let num = tb.numer.to_u64()
+            let den = tb.denom.to_u64()
+            return (ticks / den).saturating_mul(num).saturating_add(((ticks % den).saturating_mul(num)) / den)
+        }
+        return ticks
+    }
     if std.os.target() is .Linux {
         let clock:i32 = 0
         if Sys.getcpuclockid(pid,mut clock)!=0 { return 0 }
@@ -44,11 +59,6 @@ priv fn sample_pressure(mut s:Server,now:u64) needs { Sys } {
     if now<s.next_sample { return }
     s.next_sample=now+SAMPLE_NS
     s.spare=0
-    if std.os.target() is .MacOs {
-        // No Linux process clocks. Preserve explicit burst limits.
-        s.spare=std.num.min(s.fetching,s.cfg.in_flight-s.cfg.pool.size)
-        return
-    }
     for i in 0..s.pool.config.size {
         if s.pool.workers[i].state!=.Busy { continue }
         let ticket=s.pool.workers[i].ticket

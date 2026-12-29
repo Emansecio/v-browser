@@ -28,6 +28,58 @@ priv fn attr_op(v: str, op: u8, value: str) -> bool {
     }
 }
 
+priv fn eq_ci(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+priv fn word_in_ci(s: str, word: str) -> bool {
+    let b: [u8] = s
+    let w: [u8] = word
+    let i: u64 = 0
+    while i < b.len() {
+        let start = i
+        while i < b.len() && !is_ws(b[i]) { i += 1 }
+        if i > start && eq_ci(b[start..i], w) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn contains_ci(hay: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    if n == 0 || hay.len() < n { return false }
+    let first = lower(needle[0])
+    let limit = hay.len() - n + 1
+    for i in 0..limit {
+        if lower(hay[i]) != first { continue }
+        let ok = true
+        for j in 1..n {
+            if lower(hay[i + j]) != lower(needle[j]) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn attr_op_ci(v: str, op: u8, value: str) -> bool {
+    let vb: [u8] = v
+    let wb: [u8] = value
+    if op == '=' { return eq_ci(vb, wb) }
+    if op == '|' {
+        return eq_ci(vb, wb) || (vb.len() > wb.len() && vb[wb.len()] == '-' && eq_ci(vb[..wb.len()], wb))
+    }
+    if wb.is_empty() { return false }
+    match op {
+        '~' => word_in_ci(v, value)
+        '^' => vb.len() >= wb.len() && eq_ci(vb[..wb.len()], wb)
+        '$' => vb.len() >= wb.len() && eq_ci(vb[vb.len() - wb.len()..], wb)
+        '*' => contains_ci(vb, wb)
+        _ => false
+    }
+}
+
 priv fn nth_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId, depth: u32, mut budget: Work) -> bool {
     let k = t.k
     let type_only = k is kw.FIRST_OF_TYPE | kw.LAST_OF_TYPE | kw.ONLY_OF_TYPE | kw.NTH_OF_TYPE | kw.NTH_LAST_OF_TYPE
@@ -148,12 +200,17 @@ priv fn relative_ok(d: dom.Document, n: base.NodeId, sub: SelectorList, depth: u
     false
 }
 
+priv fn is_input_el(name: base.Atom) -> bool {
+    name == base.atom.INPUT || name == base.atom.TEXTAREA || name == base.atom.SELECT
+}
+
+priv fn is_control_el(name: base.Atom) -> bool {
+    is_input_el(name) || name == base.atom.BUTTON || name == base.atom.FIELDSET || name == base.atom.OPTION || name == base.atom.OPTGROUP
+}
+
 priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId, depth: u32, mut budget: Work) -> bool {
     let el = d.at(n)
     let k = t.k
-    let name = d.atoms.text(el.name)
-    let input = name == "input" || name == "textarea" || name == "select"
-    let control = input || name == "button" || name == "fieldset" || name == "option" || name == "optgroup"
     match k {
         kw.IS | kw.WHERE | kw.NOT | kw.MATCHES | kw.WEBKIT_ANY => any_sel(d, n, t.sub, scope, depth, mut budget) != (k == kw.NOT)
         kw.HAS => relative_ok(d, if scope.is_some() && scope == el.shadow { scope } else { n }, t.sub, depth, mut budget)
@@ -186,12 +243,12 @@ priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId,
         }
         kw.HOST => el.shadow.is_some() && (scope == el.shadow || scope == n) &&
             (t.sub.items.is_empty() || any_sel(d,n,t.sub,d.root,depth,mut budget))
-        kw.PART => attribute(d, n, "part") is .Some(v) && word_in(v, t.arg)
+        kw.PART => d.attr(n, base.atom.PART) is .Some(v) && word_in(v, t.arg)
         kw.SLOTTED => el.parent.is_some() && d.at(el.parent).shadow.is_some() && any_sel(d, n, t.sub, scope, depth, mut budget)
-        kw.DEFINED => !name.contains("-") || el.flags & dom.F_CUSTOM_DEFINED != 0
+        kw.DEFINED => !d.atoms.text(el.name).contains("-") || el.flags & dom.F_CUSTOM_DEFINED != 0
         kw.LANG => lang_test(d,n,t)
         kw.DIR => (t.arg == "rtl" || t.arg == "ltr") && (t.arg == "rtl") == rtl_node(d,n)
-        kw.LINK | kw.ANY_LINK => (name == "a" || name == "area" || name == "link") && has(d, n, "href")
+        kw.LINK | kw.ANY_LINK => (el.name == base.atom.A || el.name == base.atom.AREA || el.name == base.atom.LINK) && d.has_attr(n, base.atom.HREF)
         kw.HOVER => el.flags & dom.F_HOVER != 0
         kw.ACTIVE => el.flags & dom.F_ACTIVE != 0
         kw.FOCUS => el.flags & dom.F_FOCUS != 0
@@ -199,18 +256,18 @@ priv fn test_ok(d: dom.Document, n: base.NodeId, t: TestSel, scope: base.NodeId,
         kw.FOCUS_WITHIN => {
             has_focus(d,n,0,mut budget.left)
         }
-        kw.REQUIRED | kw.OPTIONAL => input && has(d, n, "required") == (k == kw.REQUIRED)
-        kw.ENABLED | kw.DISABLED => control && disabled(d, n) == (k == kw.DISABLED)
-        kw.OPEN => has(d, n, "open")
+        kw.REQUIRED | kw.OPTIONAL => is_input_el(el.name) && d.has_attr(n, base.atom.REQUIRED) == (k == kw.REQUIRED)
+        kw.ENABLED | kw.DISABLED => is_control_el(el.name) && disabled(d, n) == (k == kw.DISABLED)
+        kw.OPEN => d.has_attr(n, base.atom.OPEN)
         kw.POPOVER_OPEN => el.flags & dom.F_POPOVER_OPEN != 0
         kw.MODAL => el.flags & dom.F_MODAL != 0
         kw.FULLSCREEN | kw.WEBKIT_FULL_SCREEN => el.flags & dom.F_FULLSCREEN != 0
         kw.CHECKED | kw.DEFAULT => checked(d, n, k == kw.DEFAULT)
-        kw.INDETERMINATE => name == "progress" && !has(d, n, "value")
-        kw.IN_RANGE | kw.OUT_OF_RANGE => input && !has(d,n,"readonly") && !disabled(d, n) && range_state(d, n) == (if k == kw.IN_RANGE { 1 } else { 2 })
-        kw.READ_ONLY | kw.READ_WRITE => ((input && !has(d, n, "readonly") && !has(d, n, "disabled")) || has(d, n, "contenteditable")) == (k == kw.READ_WRITE)
-        kw.PLACEHOLDER_SHOWN => input && has(d, n, "placeholder") && !(attribute(d, n, "value") is .Some(v) && v != "")
-        kw.VALID | kw.INVALID => input && !disabled(d, n) && validates(d,n) && invalid_control(d, n) == (k == kw.INVALID)
+        kw.INDETERMINATE => el.name == base.atom.PROGRESS && !d.has_attr(n, base.atom.VALUE)
+        kw.IN_RANGE | kw.OUT_OF_RANGE => is_input_el(el.name) && !d.has_attr(n, base.atom.READONLY) && !disabled(d, n) && range_state(d, n) == (if k == kw.IN_RANGE { 1 } else { 2 })
+        kw.READ_ONLY | kw.READ_WRITE => ((is_input_el(el.name) && !d.has_attr(n, base.atom.READONLY) && !d.has_attr(n, base.atom.DISABLED)) || d.has_attr(n, base.atom.CONTENTEDITABLE)) == (k == kw.READ_WRITE)
+        kw.PLACEHOLDER_SHOWN => is_input_el(el.name) && d.has_attr(n, base.atom.PLACEHOLDER) && !(d.attr(n, base.atom.VALUE) is .Some(v) && v != "")
+        kw.VALID | kw.INVALID => is_input_el(el.name) && !disabled(d, n) && validates(d,n) && invalid_control(d, n) == (k == kw.INVALID)
         _ => false
     }
 }
@@ -278,7 +335,7 @@ priv fn right_at(d: dom.Document, n: base.NodeId, s: Selector, ix: u64, scope: b
         let .Some(v) = attribute(d, n, a.name) else { return false }
         if a.op == 0 { continue }
         if a.fold && (a.explicit || el.ns is .Html) {
-            if !attr_op(to_lower(v), a.op, to_lower(a.val)) { return false }
+            if !attr_op_ci(v, a.op, a.val) { return false }
         } else if !attr_op(v, a.op, a.val) { return false }
     }
     for t in c.tests {
@@ -411,44 +468,44 @@ pub fn query(doc: dom.Document, root: base.NodeId, list: SelectorList, first: bo
 
 /// Effective disabled state, including disabled fieldsets and their first legend.
 pub fn disabled(d: dom.Document, n: base.NodeId) -> bool {
-    if has(d, n, "disabled") { return true }
+    if d.has_attr(n, base.atom.DISABLED) { return true }
     let i = d.at(n).parent
     while i.is_some() {
         let el = d.at(i)
-        let tag = d.atoms.text(el.name)
-        if tag == "optgroup" && has(d, i, "disabled") { return true }
-        if tag == "fieldset" && has(d, i, "disabled") {
+        if el.name == base.atom.OPTGROUP && d.has_attr(i, base.atom.DISABLED) { return true }
+        if el.name == base.atom.FIELDSET && d.has_attr(i, base.atom.DISABLED) {
             let j = el.first
-            while j.is_some() && d.atoms.text(d.at(j).name) != "legend" { j = d.at(j).next }
+            while j.is_some() && d.at(j).name != base.atom.LEGEND { j = d.at(j).next }
             if j.is_none() || !d.is_inclusive_ancestor(j, n) { return true }
         }
         i = el.parent
     }
     false
 }
-priv fn attr_number(d: dom.Document, n: base.NodeId, name: str) -> Option<f64> {
-    let v = attribute(d, n, name)?
+priv fn attr_number(d: dom.Document, n: base.NodeId, name: base.Atom) -> Option<f64> {
+    let v = d.attr(n, name)?
     (try std.num.parse_f64(v)).ok()
 }
 /// 0 no range constraint, 1 in range, 2 out of range.
 priv fn range_state(d: dom.Document, n: base.NodeId) -> u8 {
-    if !(attribute(d, n, "type") is .Some(t) && (t == "number" || t == "range")) { return 0 }
-    let lo = attr_number(d, n, "min")
-    let hi = attr_number(d, n, "max")
-    if lo.is_none() && hi.is_none() && !(attribute(d, n, "type") is .Some(t) && t == "range") { return 0 }
-    let .Some(v) = attr_number(d, n, "value") else { return 1 }
+    let .Some(t) = d.attr(n, base.atom.TYPE) else { return 0 }
+    if t != "number" && t != "range" { return 0 }
+    let lo = attr_number(d, n, base.atom.MIN)
+    let hi = attr_number(d, n, base.atom.MAX)
+    if lo.is_none() && hi.is_none() && t != "range" { return 0 }
+    let .Some(v) = attr_number(d, n, base.atom.VALUE) else { return 1 }
     if (lo is .Some(x) && v < x) || (hi is .Some(y) && v > y) { return 2 }
     1
 }
 priv fn checked(d: dom.Document, n: base.NodeId, original: bool) -> bool {
     let el = d.at(n)
     if !original && el.flags & dom.F_CHECKED_DIRTY != 0 { return el.flags & dom.F_CHECKED != 0 }
-    if d.atoms.text(el.name) == "option" { return has(d, n, "selected") }
-    d.atoms.text(el.name) == "input" && attribute(d, n, "type") is .Some(t) && (t == "checkbox" || t == "radio") && has(d, n, "checked")
+    if el.name == base.atom.OPTION { return d.has_attr(n, base.atom.SELECTED) }
+    el.name == base.atom.INPUT && d.attr(n, base.atom.TYPE) is .Some(t) && (t == "checkbox" || t == "radio") && d.has_attr(n, base.atom.CHECKED)
 }
 priv fn validates(d: dom.Document, n: base.NodeId) -> bool {
-    if has(d,n,"readonly") && !(d.is_element(n,base.atom.SELECT)) { return false }
-    if d.is_element(n,base.atom.INPUT) && attribute(d,n,"type") is .Some(t) {
+    if d.has_attr(n, base.atom.READONLY) && !(d.is_element(n,base.atom.SELECT)) { return false }
+    if d.is_element(n,base.atom.INPUT) && d.attr(n,base.atom.TYPE) is .Some(t) {
         if t is "hidden" | "button" | "reset" { return false }
     }
     true
@@ -456,12 +513,12 @@ priv fn validates(d: dom.Document, n: base.NodeId) -> bool {
 
 priv fn invalid_control(d: dom.Document, n: base.NodeId) -> bool {
     if range_state(d, n) == 2 { return true }
-    if d.is_element(n,base.atom.INPUT) && attribute(d,n,"type") is .Some(kind) &&
-        attribute(d,n,"value") is .Some(raw) && !raw.is_empty() {
+    if d.is_element(n,base.atom.INPUT) && d.attr(n,base.atom.TYPE) is .Some(kind) &&
+        d.attr(n,base.atom.VALUE) is .Some(raw) && !raw.is_empty() {
         let v = raw.trim_view()
         if std.text.eq_ignore_ascii_case(kind,"email") {
-            if v.is_empty() { return has(d,n,"required") }
-            if !has(d,n,"multiple") { return !dom.valid_mail(v) }
+            if v.is_empty() { return d.has_attr(n,base.atom.REQUIRED) }
+            if !d.has_attr(n,base.atom.MULTIPLE) { return !dom.valid_mail(v) }
             let start: u64 = 0
             for i in 0..=v.len() {
                 if i == v.len() || v.byte(i) == ',' {
@@ -472,8 +529,8 @@ priv fn invalid_control(d: dom.Document, n: base.NodeId) -> bool {
         }
         if std.text.eq_ignore_ascii_case(kind,"url") && !v.is_empty() { return (try std.url.parse(v)).is_err() }
     }
-    if !has(d, n, "required") { return false }
-    if attribute(d, n, "type") is .Some(t) && (t == "checkbox" || t == "radio") { return !checked(d, n, false) }
-    if d.atoms.text(d.at(n).name) == "textarea" && d.at(n).first.is_some() { return false }
-    !(attribute(d, n, "value") is .Some(v) && v != "")
+    if !d.has_attr(n, base.atom.REQUIRED) { return false }
+    if d.attr(n, base.atom.TYPE) is .Some(t) && (t == "checkbox" || t == "radio") { return !checked(d, n, false) }
+    if d.at(n).name == base.atom.TEXTAREA && d.at(n).first.is_some() { return false }
+    !(d.attr(n, base.atom.VALUE) is .Some(v) && v != "")
 }

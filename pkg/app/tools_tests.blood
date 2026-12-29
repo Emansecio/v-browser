@@ -45,3 +45,65 @@ test "tool windows and grants do not leak the unmasked value" {
     assert !tool_admit(mut rate,300)
     assert tool_admit(mut rate,1_000_000_000)
 }
+
+test "model-agnostic normalization coerces aliases, string numbers, booleans, and strips extras" {
+    let clk = tool_named("click") ?? fail bad("click missing")
+    let raw = std.json.Value.parse("{\"css\":\"#go\",\"index\":\"2\",\"wait\":\"1500\",\"reason\":\"submitting form\",\"ref\":\"e4\"}")?
+    let norm = tool_normalize(clk, raw, true)
+    assert j_str(norm, "selector") == "#go"
+    assert j_at(norm, "nth").as_i64() == .Some(2)
+    assert j_at(norm, "waitMs").as_i64() == .Some(1500)
+    assert j_str(norm, "ref") == "e4"
+    assert !j_has(norm, "reason")
+    assert tool_validate(clk, norm, true) == ""
+    assert tool_validate(clk, norm, false) != ""
+    let chk = tool_named("check") ?? fail bad("check missing")
+    let raw_chk = std.json.Value.parse("{\"selector\":\"#agree\",\"checked\":\"true\"}")?
+    let norm_chk = tool_normalize(chk, raw_chk, true)
+    assert j_at(norm_chk, "checked").as_bool() == .Some(true)
+    assert tool_validate(chk, norm_chk, true) == ""
+}
+
+test "compact catalog and new AI power tools have valid contracts" {
+    let compact = compact_tool_names()
+    assert compact.len() == 11
+    for name in compact { assert tool_named(name).is_some() }
+    for name in ["snapshot", "act", "navigate", "console", "network"] {
+        assert tool_named(name).is_some()
+    }
+    let nav = tool_named("navigate") ?? fail bad("navigate missing")
+    assert tool_validate(nav, std.json.Value.parse("{\"action\":\"back\"}")?) == ""
+    assert tool_validate(nav, std.json.Value.parse("{\"action\":\"warp\"}")?) != ""
+    let batch = tool_named("act") ?? fail bad("act missing")
+    assert tool_validate(batch, std.json.Value.parse("{\"steps\":[{\"tool\":\"click\",\"selector\":\"#a\"}],\"snapshot\":true}")?) == ""
+}
+
+test "agentic normalization promotes bare e-refs, scroll directions, fill text, and wait delays" {
+    let clk = tool_named("click") ?? fail bad("click missing")
+    let ref_sel = tool_normalize(clk, std.json.Value.parse("{\"selector\":\"e12\"}")?, true)
+    assert j_str(ref_sel, "ref") == "e12" && !j_has(ref_sel, "selector")
+    assert tool_validate(clk, ref_sel, true) == ""
+
+    let scr = tool_named("scroll") ?? fail bad("scroll missing")
+    let up = tool_normalize(scr, std.json.Value.parse("{\"direction\":\"up\"}")?, true)
+    assert j_at(up, "y").as_i64() == .Some(-500)
+    assert tool_validate(scr, up, true) == ""
+    let bot = tool_normalize(scr, std.json.Value.parse("{\"to\":\"bottom\"}")?, true)
+    assert j_at(bot, "y").as_i64() == .Some(1000000)
+    assert tool_validate(scr, bot, true) == ""
+
+    let fl = tool_named("fill") ?? fail bad("fill missing")
+    let fl_txt = tool_normalize(fl, std.json.Value.parse("{\"selector\":\"#q\",\"text\":\"hello\"}")?, true)
+    assert j_str(fl_txt, "selector") == "#q" && j_str(fl_txt, "value") == "hello" && !j_has(fl_txt, "text")
+    assert tool_validate(fl, fl_txt, true) == ""
+
+    let wt = tool_named("wait") ?? fail bad("wait missing")
+    let wt_sec = tool_normalize(wt, std.json.Value.parse("{\"seconds\":2}")?, true)
+    assert j_at(wt_sec, "ms").as_i64() == .Some(2000)
+    assert tool_validate(wt, wt_sec, true) == ""
+
+    let nav = tool_named("navigate") ?? fail bad("navigate missing")
+    let nav_ref = tool_normalize(nav, std.json.Value.parse("{\"action\":\"refresh\"}")?, true)
+    assert j_str(nav_ref, "action") == "reload"
+    assert tool_validate(nav, nav_ref, true) == ""
+}

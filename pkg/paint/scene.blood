@@ -36,10 +36,22 @@ priv struct Item {
 @derive(Copy)
 priv struct FragAt { block: u32, line: u32, frag: u32 }
 
+priv const SF_PRESERVE_3D: u8 = 1
+priv const SF_HIDES_BACK: u8 = 2
+priv const SF_HAS_CLIP: u8 = 4
+priv const SF_BORDER_IMG: u8 = 8
+
+priv const PH_BLOCKS: u8 = 1
+priv const PH_FLOATS: u8 = 2
+priv const PH_FORE: u8 = 4
+priv const PH_OUTLINES: u8 = 8
+
 priv struct Scene {
     spatial: Map<u32,Spatial> = Map.new()
     projections: Map<u32,Projection> = Map.new()
-    overrides: Map<u32,css.ComputedStyle>
+    override_of: Vec<u32> = []
+    overrides: Vec<css.ComputedStyle> = []
+    style_flags: Vec<u8> = []
     inherited: Map<u32,css.TextStyle>
     /// Page position of each border box, before transforms.
     at: Vec<base.Point>
@@ -48,6 +60,9 @@ priv struct Scene {
     items: Vec<Item>
     /// Ink of each box and the boxes below it that belong to the same item.
     ink: Vec<base.Rect>
+    /// Paint phases active for this box (including its own decor/outline) and strictly inside its overflow clip.
+    box_phases: Vec<u8>
+    inner_phases: Vec<u8>
     /// Boxes in tree order.
     order: Vec<u32>
     /// Boxes whose background was moved to the canvas, and whose `overflow` was moved to the viewport.
@@ -63,8 +78,16 @@ priv fn style(v: View, b: u32) -> view css.ComputedStyle { used_style(v.scene,v.
 
 @inline
 priv fn used_style(sc: Scene, st: css.Styles, ix: u32) -> view css.ComputedStyle from { sc, st } {
-    if !sc.overrides.is_empty() && sc.overrides.get_view(ix) is .Some(s) { return s }
+    if !sc.overrides.is_empty() && ix < sc.override_of.len() {
+        let ov = sc.override_of[ix]
+        if ov != NONE { return sc.overrides[ov] }
+    }
     st.pool[ix]
+}
+
+@inline
+priv fn style_flag(sc: Scene, ix: u32, bit: u8) -> bool {
+    ix < sc.style_flags.len() && (sc.style_flags[ix] & bit) != 0
 }
 
 @inline
@@ -131,15 +154,33 @@ priv fn clips(v: View, b: u32) -> bool {
 
 priv fn build(tree: layout.Tree, doc: dom.Document, st: css.Styles) -> Scene {
     let n = tree.boxes.len()
+    let rn = st.resolved.len()
     let sc = Scene {
-        overrides: Map.new(), inherited: Map.new()
-        at: std.Vec.with_capacity(n), layer: std.Vec.with_capacity(n), items: [], ink: std.Vec.with_capacity(n), order: std.Vec.with_capacity(n)
+        style_flags: Vec.filled(rn, 0)
+        inherited: Map.new()
+        at: std.Vec.with_capacity(n), layer: std.Vec.with_capacity(n), items: [], ink: std.Vec.with_capacity(n)
+        box_phases: Vec.filled(n, 0), inner_phases: Vec.filled(n, 0), order: std.Vec.with_capacity(n)
         canvas_bg: NONE, viewport_overflow: NONE
     }
-    for i in 0..st.resolved.len() {
+    for i in 0..rn {
         let ix = i.to_u32()
         if ix >= st.pool.len() || st.pool[ix].text >= st.texts.len() { continue }
-        if lower_paint(st,ix) is .Some(s) { sc.overrides.insert(ix,move s) }
+        let flags: u8 = 0
+        for key in st.resolved[ix].props.keys_view() {
+            match key {
+                css.prop.TRANSFORM_STYLE => if resolved(st,ix,key) is .Some(.Kw(css.kw.PRESERVE_3D)) { flags |= SF_PRESERVE_3D }
+                css.prop.BACKFACE_VISIBILITY => if resolved(st,ix,key) is .Some(.Kw(css.kw.HIDDEN)) { flags |= SF_HIDES_BACK }
+                css.prop.CLIP => flags |= SF_HAS_CLIP
+                css.prop.BORDER_IMAGE_SOURCE => if resolved(st,ix,key) is .Some(.Url(_)) | .Some(.Fn { .. }) { flags |= SF_BORDER_IMG }
+                _ => {}
+            }
+        }
+        sc.style_flags[i] = flags
+        if lower_paint_if_needed(st,ix) is .Some(s) {
+            if sc.override_of.is_empty() { sc.override_of = Vec.filled(rn, NONE) }
+            sc.override_of[i] = sc.overrides.len().to_u32()
+            sc.overrides.push(move s)
+        }
         let tx = st.pool[ix].text
         if resolved(st,ix,css.prop.TEXT_SHADOW) is .Some(v) && st.texts[tx].shadows.is_empty() {
             let t = st.texts[tx].clone()
@@ -340,11 +381,18 @@ priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
         i -= 1
         let b = sc.order[i]
         // The viewport has no computed style. Item zero is always visited.
-        if b == 0 { continue }
+        if b == 0 {
+            sc.inner_phases[0] = PH_BLOCKS | PH_FLOATS | PH_FORE | PH_OUTLINES
+            sc.box_phases[0] = PH_BLOCKS | PH_FLOATS | PH_FORE | PH_OUTLINES
+            continue
+        }
         let r = base.Rect { x: sc.at[b].x, y: sc.at[b].y, w: tree.boxes[b].w, h: tree.boxes[b].h }
         let inner = EMPTY
         let ox = sc.at[b].x - tree.boxes[b].scroll_x
         let oy = sc.at[b].y - tree.boxes[b].scroll_y
+        let ip: u8 = 0
+        if tree.boxes[b].lines_from < tree.boxes[b].lines_to || tree.boxes[b].kind is .Replaced | .Marker { ip |= PH_FORE }
+        if tree.boxes[b].kind is .Table { ip |= PH_BLOCKS }
         for l in tree.boxes[b].lines_from..tree.boxes[b].lines_to {
             for f in tree.lines[l].from..tree.lines[l].to {
                 let fr = tree.frags[f]
@@ -356,16 +404,39 @@ priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
                 sc.ink[fr.box] = sc.ink[fr.box].union(reach)
             }
         }
+        let atomic_kids = tree.boxes[b].kind is .Flex | .Grid
         let c = tree.boxes[b].first
         while c != NONE {
-            if sc.layer[c] == sc.layer[b] { inner = inner.union(sc.ink[c]) }
+            if sc.layer[c] == sc.layer[b] {
+                inner = inner.union(sc.ink[c])
+                let ck = tree.boxes[c].kind
+                if !(ck is .Text | .Break | .WordBreak) {
+                    let cs: view css.ComputedStyle = used_style(sc, st, tree.boxes[c].style)
+                    if ck is .Marker && !used_text(sc, st, cs.text).list_inside { ip |= PH_FORE }
+                    else if atomic_kids { ip |= PH_FORE }
+                    else if ck is .Inline { if tree.boxes[c].first != NONE { ip |= sc.inner_phases[c] } }
+                    else if !(cs.float is .None) && tree.boxes[c].node.is_some() { ip |= PH_FLOATS }
+                    else if !tree.boxes[c].inline_level { ip |= sc.box_phases[c] }
+                }
+            }
             c = tree.boxes[c].next
         }
+        sc.inner_phases[b] = ip
         let s: view css.ComputedStyle = used_style(sc,st,tree.boxes[b].style)
+        let bp = ip
+        if !(tree.boxes[b].kind is .Viewport | .Text | .Inline | .Marker) {
+            let decor = (tree.boxes[b].node.is_some() || !(tree.boxes[b].pseudo is .None)) && (
+                (b != sc.canvas_bg && has_background(s)) || has_border(s) ||
+                style_flag(sc, tree.boxes[b].style, SF_BORDER_IMG) || !s.box_shadows.is_empty()
+            )
+            if decor || shows(s.column_rule) { bp |= PH_BLOCKS }
+        }
+        if has_outline(s) { bp |= PH_OUTLINES }
         let boxed = !(tree.boxes[b].kind is .Inline | .Text)
         if boxed && b != 0 && b != sc.viewport_overflow && clips_overflow(s) { inner = clip_axes(s, inner, r) }
         if tree.boxes[b].kind is .Marker | .Replaced { inner = inner.union(grow(r, st.texts[s.text].size)) }
         let own = if boxed { own_ink(s, r) } else { EMPTY }
+        sc.box_phases[b] = bp
         sc.ink[b] = sc.ink[b].union(own).union(inner)
     }
     // A context's items come after it, so going backwards sees them first.

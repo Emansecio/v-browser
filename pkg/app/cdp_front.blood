@@ -151,6 +151,8 @@ priv struct CdpPageConfig {
     files: bool = true
     private_networks: bool = true
     allow_origins: Vec<str> = []
+    /// When true, blocks image/font/media downloads in page processes for ultra-fast AI text/DOM browsing.
+    fast_mode: bool = false
     /// Trusted local operator setting, parsed only by `serve --cdp`; never from DevTools.
     memory_limit: u64 = js.PAGE_LIMIT
 }
@@ -181,6 +183,8 @@ priv struct Front {
     // MCP clients
     browsers: Vec<McpSession> = []
     pipe_browser: str = ""
+    mcp_tools_cache: str = ""
+    mcp_tools_cache_modern: str = ""
 
     // WebDriver and BiDi
     drivers: Vec<Driver> = []
@@ -580,7 +584,7 @@ priv fn assign_page(mut f: Front, t: u64, may_wait: bool) needs { std.sys.Host, 
         return
     }
     let prepared: Option<(i32, i32)> = if std.os.target() is .Linux { prepared_page(mut f, tag) } else { .None }
-    let mode = if f.cfg.process_per_page || f.cfg.tool_policy.enabled || f.starting { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
+    let mode = if f.cfg.process_per_page || f.starting || f.cfg.tool_policy.enabled { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
     let (pid, fd) = prepared ?? spawn_page("", ["blood-browser", mode], f.env)?
     f.targets[t].pid = pid
     f.targets[t].fd = fd
@@ -798,6 +802,12 @@ priv fn front_wait(f: Front) -> Option<u64> {
     for call in f.calls { end = std.num.min(end, call.deadline) }
     for s in f.spares { end = std.num.min(end, s.until) }
     for w in f.queue { end = std.num.min(end, w.until) }
+    if f.cfg.tool_policy.enabled {
+        for b in f.browsers {
+            if b.seq != 0 { end = std.num.min(end, b.deadline) }
+            else if !f.cfg.pipe { end = std.num.min(end, b.last + 900_000_000_000) }
+        }
+    }
     let wait = std.u64.MAX
     if end != std.u64.MAX {
         let now = std.perf.now_ns()
@@ -820,15 +830,16 @@ priv fn front_loop(mut f: Front, profile:str, listeners: Vec<std.os.Fd>, signals
         flush_owed(mut f)
         let wait = front_wait(f)
         if f.unsaved && profile != "" {
-            if std.perf.now_ns() >= f.saved_at + 1_000_000_000 {
+            let now = std.perf.now_ns()
+            let due = f.saved_at + 1_000_000_000
+            if now >= due {
                 f.unsaved = false
-                f.saved_at = std.perf.now_ns()
+                f.saved_at = now
                 profile_save(f, profile)
-            } else if (wait ?? 1_000_000_000) > 100_000_000 { wait = .Some(100_000_000) }
-        }
-        if f.cfg.tool_policy.enabled && !f.browsers.is_empty() {
-            let interval: u64 = if f.browsers.any({ b => b.seq != 0 }) { 30_000_000 } else { 5_000_000_000 }
-            if (wait ?? std.u64.MAX) > interval { wait = .Some(interval) }
+            } else {
+                let left = due - now
+                if (wait ?? std.u64.MAX) > left { wait = .Some(left) }
+            }
         }
         events.clear()
         let _ = std.sys.Poll.wait(mut f.poller, mut events, wait)?
@@ -885,11 +896,16 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
     }
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let env: Vec<str> = []
-    for e in std.sys.inherited_env() {
-        let hide = false
-        for h in HIDDEN_ENV { if e.starts_with(h) { hide = true } }
-        if !hide && !cfg.tool_policy.enabled { env.push(e.clone()) }
+    let env: Vec<str> = if cfg.tool_policy.enabled {
+        safe_page_env()
+    } else {
+        let kept: Vec<str> = []
+        for e in std.sys.inherited_env() {
+            let hide = false
+            for h in HIDDEN_ENV { if e.starts_with(h) { hide = true } }
+            if !hide { kept.push(e.clone()) }
+        }
+        kept
     }
     let f = Front {
         cfg: move cfg, poller: std.sys.Poll.open()?, port, browser_id: uuid(), by_sid: Map.new(), env

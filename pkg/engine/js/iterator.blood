@@ -64,7 +64,6 @@ priv fn append_rest(mut rt: Runtime, out: Value, it: Iter) fails { Throw } {
             let i = index.ix()
             let n = std.num.min(rt.array_len(o.ix()), rt.list_cap(list))
             while i < n {
-                // This bypasses step(), so retain its scheduler/GC safepoint for dense prefixes.
                 rt.tick()?
                 let v = rt.list_get(list, i)
                 if v.is_empty() { break }

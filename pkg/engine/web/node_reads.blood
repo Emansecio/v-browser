@@ -5,6 +5,8 @@ namespace web
 pub fn node_projection(rt: js.Runtime, o: js.Value, op: u32) -> js.Value {
     if op == 9 { return if o == rt.global() { o } else { js.EMPTY } }
     if !o.is_object() || (rt.heap[o.ix()] >> 32).to_u8() != js.CLASS_HOST { return js.EMPTY }
+    if !rt.host.html_api.bridge.wrappers.is_empty() &&
+        rt.host.html_api.bridge.wrappers.lookup(peer_key(rt.host.at, o.ix())).is_some() { return js.EMPTY }
     let bits = rt.heap[o.ix()+2]
     let cls = (bits >> 32).to_u16() & CLASS_MASK
     if cls < CLS_NODE || cls > CLS_NODE_END { return js.EMPTY }

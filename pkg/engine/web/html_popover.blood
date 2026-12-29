@@ -94,7 +94,7 @@ priv fn pop_attribute(mut h: Host, n: base.NodeId, name: base.Atom) {
         if h.doc.has_attr(n, name) { dialog_connected(mut h, n) }
         else { dialog_unlist(mut h, n) }
     }
-    if h.doc.atoms.text(name) == "popovertarget" && h.html_api.fields.lookup(html_key(h, n)) is .Some(i) {
+    if !h.html_api.fields.is_empty() && h.doc.atoms.text(name) == "popovertarget" && h.html_api.fields.lookup(html_key(h, n)) is .Some(i) {
         h.html_api.data[i].pop_target = base.NO_NODE
     }
 }

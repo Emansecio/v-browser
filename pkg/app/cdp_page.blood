@@ -104,6 +104,8 @@ pub struct Cdp {
     first_url: str = ""
     told_url: str = ""
     told_title: str = ""
+    told_doc: u32 = web.NO_SLOT
+    told_doc_version: u64 = std.u64.MAX
     /// What the emulation commands set.
     override_size: bool = false
     override_screen: bool = false
@@ -215,7 +217,6 @@ pub fn Cdp.sid_of(c: Cdp, session: u32) -> Option<str> {
 }
 
 pub fn Cdp.answer(mut c: Cdp, session: u32, id: i64, r: Result<str, CdpError>) {
-    if r.is_err() { c.damaged = true }
     let sid = c.sid_of(session) ?? return
     match r {
         .Ok(body) => page_result_frame(mut c.tx, session, sid, id, body)
@@ -228,7 +229,12 @@ pub fn Cdp.tell_front(mut c: Cdp, body: str) { push_frame(mut c.tx, FRAME_CTL, c
 /// Tell the front process the address and title when they change: they show in `Target` events.
 priv fn sync_info(mut c: Cdp, mut p: web.Page) {
     if !c.frames[0].seen.commit { return }
-    let title = if c.frames[0].seen.dom || p.host.view.phase is .Loading { p.title() } else { "" }
+    let has_title = c.frames[0].seen.dom || p.host.view.phase is .Loading
+    let ver = if has_title { p.host.doc.version } else { std.u64.MAX - 1 }
+    if c.told_url == c.frames[0].url && c.told_doc == p.top && c.told_doc_version == ver { return }
+    c.told_doc = p.top
+    c.told_doc_version = ver
+    let title = if has_title { p.title() } else { "" }
     if c.told_url == c.frames[0].url && c.told_title == title { return }
     c.told_url = c.frames[0].url.clone()
     c.told_title = title.clone()
@@ -247,8 +253,7 @@ priv fn settle_until(mut c: Cdp, mut p: web.Page, leave: bool) {
         sync_frames(mut c, mut p)
         sync_workers(mut c, mut p, false)
         sync_addresses(c, mut p)
-        net_notes(mut c, mut p)
-        sync_frames(mut c, mut p)
+        if net_notes(mut c, mut p) { sync_frames(mut c, mut p) }
         channel_events(mut c, mut p)
         runtime_events(mut c, mut p)
         let storage_notes = p.host.take_storage_notices()
@@ -273,7 +278,6 @@ priv fn settle_until(mut c: Cdp, mut p: web.Page, leave: bool) {
         sync_phases(mut c, mut p)
         if !more && (!p.host.tops.is_empty() || p.host.io.tap.notes.is_empty() && p.host.tools.events.is_empty()) { break }
     }
-    sync_phases(mut c, mut p)
     sync_info(mut c, mut p)
     control_check(mut c, mut p)
 }
@@ -527,7 +531,12 @@ priv fn has_session(c: Cdp, ix: u32) -> bool {
 priv fn tab_for(tabs: Vec<Cdp>, f: [u8]) -> u64 {
     if f.len() < 5 { return tabs.len() }
     let n = std.bytes.load_u32_le(f, 1)
+    if f[0] == FRAME_TOOL {
+        if tabs.len() == 1 && tabs[0].win == n { return 0 }
+        return tabs.find_index({ c => c.win == n }) ?? tabs.len()
+    }
     if f[0] == FRAME_CDP || f[0] == web.FRAME_QUEUED || f[0] == FRAME_DRIVER { return tabs.find_index({ c => has_session(c, n) }) ?? tabs.len() }
+    if tabs.len() == 1 && f[0] == FRAME_CTL { return 0 }
     let v = std.json.decode_value_bytes(f[5..], 512) catch { std.json.Bad { .. } => return tabs.len() }
     let op = j_str(v, "op")
     // Worker/frame removal can precede the front's detach message.
@@ -599,7 +608,13 @@ priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks
     if f.len() < 5 { return }
     let session = f[1].to_u32() | (f[2].to_u32() << 8) | (f[3].to_u32() << 16) | (f[4].to_u32() << 24)
     let v = std.json.decode_value_bytes(f[5..], 512) catch { std.json.Bad { .. } => { c.damaged = true; return } }
-    if f[0] == FRAME_TOOL { tool_enter(mut c,mut p,v); return }
+    if f[0] == FRAME_TOOL {
+        tool_enter(mut c,mut p,v)
+        if c.tools.seq != 0 && p.host.io.tap.notes.is_empty() && p.host.tools.events.is_empty() {
+            tool_turn(mut c,mut p)
+        }
+        return
+    }
     if f[0] == FRAME_DRIVER {
         c.whole = true
         control_call(mut c, mut p, session, v)

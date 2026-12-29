@@ -136,3 +136,26 @@ test "light-dark and system colours use the inherited element colour scheme" {
     assert computed_text(st,c,.None,"background-color") == "rgb(0, 0, 0)"
     assert computed_text(st,c,.Before,"color") == "rgb(0, 128, 0)"
 }
+
+test "initial_value fast path matches parse_longhand for every longhand property" {
+    let bad = ""
+    for p in 1u16..N_LONG {
+        let fast = initial_value(p)
+        let slow = if p == prop.BORDER_IMAGE_OUTSET {
+            Val.Num(0.0)
+        } else if p is prop.BORDER_TOP_WIDTH | prop.BORDER_RIGHT_WIDTH | prop.BORDER_BOTTOM_WIDTH | prop.BORDER_LEFT_WIDTH {
+            Val.Kw(kw.MEDIUM)
+        } else if p != prop.BACKGROUND_COLOR && p != prop.COLOR && PROP_NAMES[p].ends_with("-color") {
+            Val.Kw(kw.CURRENTCOLOR)
+        } else {
+            let s = tokenize(PROP_INITIAL[p])
+            parse_longhand(s, p, 0, end_of(s)) ?? Val.Raw(PROP_INITIAL[p].clone())
+        }
+        if fast != slow {
+            if !bad.is_empty() { bad.push(", ") }
+            bad.push(PROP_NAMES[p])
+        }
+    }
+    assert bad == ""
+}
+

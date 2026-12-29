@@ -180,15 +180,9 @@ priv fn flex_item(mut c:Ctx,p:u32,b:u32,w:f32,h:f32,row:bool,rev:bool,flip:bool)
         if c.ls[i].basis is .Auto && !main.is_nan() && c.keyword_ratio(b,h) { main = within(main,c.ratio_limits(b,h)) }
         deferred = main.is_nan() && c.exprs.size_basis(basis).is_some()
         let specified = c.width_of(b,c.ls[i].width,w,avail)
-        let size = c.intrinsic(b)
-        // The zero cyclic contribution of a percentage width or max-width applies
-        // while measuring the container, not once its width is definite.
-        // Recover the natural suggestion, then clamp to the resolved max.
-        let resolved_max = replaced && !w.is_nan() && if dim_pct(c.ls[i].width) { c.w[b].sign != YIELDS } else { dim_pct(c.ls[i].max_width) }
-        // A contained image has a fallback for intrinsic sizing, but no
-        // natural size to protect against flex shrink.
-        let contained = replaced && c.has(b,W_IMAGE) && c.ls[i].contain & 1 != 0 && c.w[b].nat.ratio == 0.0
-        let auto_min = (if contained { 0.0 } else if resolved_max { size.1 } else { size.0 }) + bp
+        let is_table = c.t.boxes[b].kind is .Table
+        let calc_min = c.exprs.size_basis(c.ls[i].min_width) is .Some(css.Dim.Auto)
+        let auto_min_needed = (c.ls[i].min_width is .Auto || calc_min) && (c.ls[i].overflow_x is .Visible | .Clip)
         let ratio = c.ls[i].aspect
         let ht = c.height_of(b,c.ls[i].height,h)
         let natural = if replaced && c.w[b].nat.ratio > 0.0 && (ratio <= 0.0 || c.ls[i].aspect_auto) { c.w[b].nat.ratio } else { 0.0 }
@@ -197,6 +191,17 @@ priv fn flex_item(mut c:Ctx,p:u32,b:u32,w:f32,h:f32,row:bool,rev:bool,flip:bool)
             c.ls[i].height is .Auto && !c.margin_auto(b,0) && !c.margin_auto(b,2) {
             ht = h - m.t - m.b
         }
+        let ratio_needs_auto_min = natural == 0.0 && ratio > 0.0 && !ht.is_nan() && main.is_nan() && !replaced && (c.ls[i].overflow_x is .Visible | .Clip)
+        let need_size = is_table || auto_min_needed || ratio_needs_auto_min || (main.is_nan() && !replaced)
+        let size: (f32, f32) = if need_size { c.intrinsic(b) } else { (0.0, 0.0) }
+        // The zero cyclic contribution of a percentage width or max-width applies
+        // while measuring the container, not once its width is definite.
+        // Recover the natural suggestion, then clamp to the resolved max.
+        let resolved_max = replaced && !w.is_nan() && if dim_pct(c.ls[i].width) { c.w[b].sign != YIELDS } else { dim_pct(c.ls[i].max_width) }
+        // A contained image has a fallback for intrinsic sizing, but no
+        // natural size to protect against flex shrink.
+        let contained = replaced && c.has(b,W_IMAGE) && c.ls[i].contain & 1 != 0 && c.w[b].nat.ratio == 0.0
+        let auto_min = (if contained { 0.0 } else if resolved_max { size.1 } else { size.0 }) + bp
         if natural > 0.0 {
             if !ht.is_nan() {
                 let transfer = bp + fmax(within(ht,limits) - c.bp_y(b),0.0) * natural
@@ -226,13 +231,12 @@ priv fn flex_item(mut c:Ctx,p:u32,b:u32,w:f32,h:f32,row:bool,rev:bool,flip:bool)
         let max = or_else(c.width_of(b,c.ls[i].max_width,w,avail),std.f32.INFINITY)
         let min = or_else(c.width_of(b,c.ls[i].min_width,w,avail),bp)
         // A table is never narrower than its cells.
-        if c.t.boxes[b].kind is .Table { max = fmax(max,size.0 + bp) }
-        let calc_min = c.exprs.size_basis(c.ls[i].min_width) is .Some(css.Dim.Auto)
+        if is_table { max = fmax(max,size.0 + bp) }
         if c.ls[i].min_width is .Auto || calc_min {
             let suggestion = if c.ls[i].overflow_x is .Visible | .Clip { fmin(max,fmin(auto_min,or_else(specified,auto_min))) } else { bp }
             min = if calc_min { c.adjust_size(b,c.ls[i].min_width,w,suggestion,bp) } else { suggestion }
         }
-        if c.t.boxes[b].kind is .Table { min = fmax(min,size.0 + bp) }
+        if is_table { min = fmax(min,size.0 + bp) }
         limits = (fmax(min,bp),fmax(max,min))
     } else {
         cross = c.auto_width(b,w,h,avail,true)

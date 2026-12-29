@@ -54,6 +54,14 @@ priv fn string_cell(mut rt: Runtime, off: u32, len: u32, wide: bool) -> Value {
     Value.string(at)
 }
 
+@inline
+priv fn string_cell_flags(mut rt: Runtime, off: u32, len: u32, flags: u64) -> Value {
+    let at = rt.alloc(2)
+    rt.heap[at] = head(KIND_STRING, len, 2) | flags
+    rt.heap[at + 1] = off.to_u64()
+    Value.string(at)
+}
+
 /// The string of one code unit.
 @inline
 pub fn Runtime.str_unit(mut rt: Runtime, u: u32) -> Value {
@@ -92,6 +100,16 @@ pub fn Runtime.str_latin1(mut rt: Runtime, bytes: [u8]) -> Value {
     string_cell(mut rt, off, bytes.len().to_u32(), false)
 }
 
+/// A string whose bytes are already proven ASCII (< 128).
+priv fn str_ascii(mut rt: Runtime, bytes: [u8]) -> Value {
+    if bytes.len() == 0 { return EMPTY_STRING }
+    if bytes.len() == 1 { return rt.str_unit(bytes[0].to_u32()) }
+    let off = rt.latin.len().to_u32()
+    latin_room(mut rt, bytes.len())
+    rt.latin.push_bytes(bytes)
+    string_cell_flags(mut rt, off, bytes.len().to_u32(), HF_ASCII)
+}
+
 /// A string of UTF-16 code units, stored as Latin-1 if it fits.
 pub fn Runtime.str_utf16(mut rt: Runtime, units: [u16]) -> Value {
     if units.len() == 0 { return EMPTY_STRING }
@@ -102,7 +120,7 @@ pub fn Runtime.str_utf16(mut rt: Runtime, units: [u16]) -> Value {
         let off = rt.latin.len().to_u32()
         latin_room(mut rt, units.len())
         for u in units { rt.latin.push(u.to_u8()) }
-        return string_cell(mut rt, off, units.len().to_u32(), false)
+        return string_cell_flags(mut rt, off, units.len().to_u32(), if all < 128 { HF_ASCII } else { 0 })
     }
     let off = rt.wide.len().to_u32()
     wide_room(mut rt, units.len())
@@ -116,7 +134,7 @@ pub fn Runtime.str(mut rt: Runtime, text: str) -> Value { rt.str_wtf8(text) }
 /// A string from UTF-8 bytes, in which three bytes may also encode a lone surrogate. Bytes that are
 /// neither become U+FFFD.
 pub fn Runtime.str_wtf8(mut rt: Runtime, b: [u8]) -> Value {
-    if is_ascii(b) { return rt.str_latin1(b) }
+    if is_ascii(b) { return str_ascii(mut rt, b) }
     let units: Vec<u16> = Vec.with_capacity(b.len())
     let i: u64 = 0
     while i < b.len() {
@@ -150,9 +168,26 @@ priv fn cont(b: [u8], i: u64) -> bool { i < b.len() && b[i] & 0xC0 == 0x80 }
 @inline
 priv fn tail(b: [u8], i: u64) -> u32 { (b[i] & 0x3F).to_u32() }
 
+@inline
 pub fn is_ascii(b: [u8]) -> bool {
+    let i: u64 = 0
+    let n = b.len()
+    if n >= 32 {
+        let acc = std.simd.u8x32.splat(0)
+        while i + 32 <= n {
+            acc = acc | std.simd.u8x32.load(b, i)
+            i += 32
+        }
+        if std.simd.boolx32.bitmask(acc >= 128u8) != 0 { return false }
+    }
+    let w: u64 = 0
+    while i + 8 <= n {
+        w |= std.bytes.load_u64_le(b, i)
+        i += 8
+    }
+    if w & 0x8080_8080_8080_8080 != 0 { return false }
     let all: u8 = 0
-    for c in b { all |= c }
+    while i < n { all |= b[i]; i += 1 }
     all < 128
 }
 
@@ -161,26 +196,26 @@ pub fn Runtime.to_utf8(mut rt: Runtime, v: Value) -> str {
     let c = rt.chars(v)
     // DOM arguments are often short ASCII tags, names or values.
     // Copy directly into str (inline for small strings), no temporary Vec.
-    if !c.wide && is_ascii(rt.narrow(c)) {
-        return std.text.from_utf8_slice(rt.narrow(c)) ?? "�"
+    if !c.wide && (rt.heap[v.ix()] & HF_ASCII != 0 || is_ascii(rt.narrow(c))) {
+        return std.text.from_utf8_slice(rt.narrow(c)) ?? ""
     }
     let out: Vec<u8> = []
-    push_utf8(rt, c, mut out, false)
-    std.text.from_utf8(out) ?? "�"
+    push_utf8(rt, c, mut out, false, false)
+    std.text.from_utf8(out) ?? ""
 }
 
 /// WTF-8 bytes of a string: like UTF-8, with lone surrogates kept as three bytes.
 pub fn Runtime.to_wtf8(mut rt: Runtime, v: Value) -> Vec<u8> {
     let out: Vec<u8> = []
     let c = rt.chars(v)
-    push_utf8(rt, c, mut out, true)
+    push_utf8(rt, c, mut out, true, rt.heap[v.ix()] & HF_ASCII != 0)
     out
 }
 
-priv fn push_utf8(rt: Runtime, c: Chars, mut out: Vec<u8>, lone: bool) {
+priv fn push_utf8(rt: Runtime, c: Chars, mut out: Vec<u8>, lone: bool, known_ascii: bool) {
     if !c.wide {
         let b = rt.narrow(c)
-        if is_ascii(b) {
+        if known_ascii || is_ascii(b) {
             out.push_bytes(b)
             return
         }
@@ -227,17 +262,18 @@ pub fn Runtime.concat(mut rt: Runtime, a: Value, b: Value) -> Value fails { Thro
     if la == 0 { return b }
     if lb == 0 { return a }
     if (ha | hb) & (HF_WIDE | HF_ROPE) == 0 {
+        let ascii = (ha & hb) & HF_ASCII
         let oa = rt.heap[a.ix() + 1].to_u32()
         let end = rt.latin.len().to_u32()
         // The usual `s += x`: what `s` had is at the very end, so add to it in place.
         if oa + la == end && la + lb < MAX_STRING {
             append_latin(mut rt, rt.heap[b.ix() + 1].to_u32(), lb)
-            return string_cell(mut rt, oa, la + lb, false)
+            return string_cell_flags(mut rt, oa, la + lb, ascii)
         }
         if la + lb <= 256 {
             append_latin(mut rt, oa, la)
             append_latin(mut rt, rt.heap[b.ix() + 1].to_u32(), lb)
-            return string_cell(mut rt, end, la + lb, false)
+            return string_cell_flags(mut rt, end, la + lb, ascii)
         }
     }
     concat_slow(mut rt, a, b)?
@@ -298,7 +334,7 @@ priv fn concat_slow(mut rt: Runtime, a: Value, b: Value) -> Value fails { Throw 
         }
     }
     let at = rt.alloc(2)
-    rt.heap[at] = head(KIND_STRING, len.to_u32(), 2) | HF_ROPE | ((ha | hb) & HF_WIDE)
+    rt.heap[at] = head(KIND_STRING, len.to_u32(), 2) | HF_ROPE | ((ha | hb) & HF_WIDE) | ((ha & hb) & HF_ASCII)
     rt.heap[at + 1] = a.ix().to_u64() | (b.ix().to_u64() << 32)
     Value.string(at)
 }
@@ -334,7 +370,8 @@ pub fn Runtime.substring(mut rt: Runtime, v: Value, from: u32, to: u32) -> Value
     let c = rt.chars(v)
     if from == 0 && to == c.len { return v }
     if to - from == 1 { return rt.str_unit(rt.unit(c, from)) }
-    string_cell(mut rt, c.off + from, to - from, c.wide)
+    let flags = rt.heap[v.ix()] & (HF_WIDE | HF_ASCII)
+    string_cell_flags(mut rt, c.off + from, to - from, flags)
 }
 
 pub fn Runtime.str_eq(mut rt: Runtime, a: Value, b: Value) -> bool {
@@ -385,6 +422,19 @@ priv fn hash_latin(b: [u8]) -> u32 {
     h
 }
 
+@overflow(wrap)
+priv fn hash_ascii(b: [u8]) -> (u32, bool) {
+    let h: u32 = 0x811C_9DC5
+    let all: u8 = 0
+    for x in b {
+        all |= x
+        h = (h ^ x.to_u32()) * 0x0100_0193
+    }
+    h = h ^ (h >> 15)
+    if h == 0 { h = 1 }
+    (h, all < 128)
+}
+
 // -- Keys -----------------------------------------------------------------------------------------
 
 /// The number a string is an array index for (`"0"`, `"17"`, not `"01"` or `"4294967295"`), or `NIL`.
@@ -397,6 +447,19 @@ priv fn index_of_chars(rt: Runtime, c: Chars) -> u32 {
         let u = rt.unit(c, i)
         if u < 48 || u > 57 { return NIL }
         n = n * 10 + (u - 48).to_u64()
+    }
+    if n < 0xFFFF_FFFF { n.to_u32() } else { NIL }
+}
+
+priv fn index_of_ascii(b: [u8]) -> u32 {
+    let len = b.len()
+    if len == 0 || len > 10 { return NIL }
+    let d = b[0]
+    if d < 48 || d > 57 || (d == 48 && len > 1) { return NIL }
+    let n: u64 = 0
+    for x in b {
+        if x < 48 || x > 57 { return NIL }
+        n = n * 10 + (x - 48).to_u64()
     }
     if n < 0xFFFF_FFFF { n.to_u32() } else { NIL }
 }
@@ -416,10 +479,55 @@ priv fn key_of_slow(mut rt: Runtime, v: Value) -> Key {
     Key { bits: Value.string(intern(mut rt, v.ix())).bits }
 }
 
+/// Intern or look up an already-validated ASCII byte slice in a single hash + single table probe.
+priv fn key_ascii_bytes(mut rt: Runtime, b: [u8], h: u32) -> (Value, Key) {
+    let mask = rt.atoms.len() - 1
+    let i = h.to_u64() & mask
+    let hole: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    while rt.atoms[i] != 0 {
+        let c = rt.atoms[i]
+        if c == DEAD_ATOM {
+            if hole == 0xFFFF_FFFF_FFFF_FFFF { hole = i }
+        } else if (rt.heap[c + 1] >> 32).to_u32() == h && rt.heap[c].to_u32().to_u64() == b.len() && rt.heap[c] & HF_WIDE == 0 {
+            let off = rt.heap[c + 1].to_u32().to_u64()
+            if rt.latin[off..off + b.len()].eq(b) {
+                let v = Value.string(c)
+                return (v, Key { bits: v.bits })
+            }
+        }
+        i = (i + 1) & mask
+    }
+    let idx = index_of_ascii(b)
+    if idx != NIL {
+        let v = str_ascii(mut rt, b)
+        return (v, Key.index(idx))
+    }
+    let v = str_ascii(mut rt, b)
+    let s = v.ix()
+    rt.heap[s + 1] = rt.heap[s + 1].to_u32().to_u64() | (h.to_u64() << 32)
+    if (rt.atom_count + 1) * 2 > rt.atoms.len() {
+        grow_atoms(mut rt)
+        let nmask = rt.atoms.len() - 1
+        let j = h.to_u64() & nmask
+        while rt.atoms[j] != 0 { j = (j + 1) & nmask }
+        rt.atoms[j] = s
+        rt.atom_count += 1
+    } else {
+        if hole == 0xFFFF_FFFF_FFFF_FFFF {
+            hole = i
+            rt.atom_count += 1
+        }
+        rt.atoms[hole] = s
+    }
+    rt.heap[s] |= HF_ATOM
+    (v, Key { bits: v.bits })
+}
+
 /// The property key for a name: `rt.key("length")`.
 pub fn Runtime.key(mut rt: Runtime, name: str) -> Key {
     let b: [u8] = name
-    if is_ascii(b) && rt.find_key(b) is .Some(k) { return k }
+    let (h, ok) = hash_ascii(b)
+    if ok { return key_ascii_bytes(mut rt, b, h).1 }
     let v = rt.str(name)
     rt.key_of(v)
 }
@@ -498,7 +606,7 @@ pub fn Runtime.str_uint(mut rt: Runtime, n: u64) -> Value {
         buf[i] = 48 + (x % 10).to_u8()
         x /= 10
     }
-    rt.str_latin1(buf[i..20])
+    str_ascii(mut rt, buf[i..20])
 }
 
 // -- Building -------------------------------------------------------------------------------------

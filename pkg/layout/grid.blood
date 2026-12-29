@@ -240,6 +240,7 @@ priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backw
 }
 
 priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,names:Vec<Vec<base.Atom>>) -> (u32,u32) {
+    if pair.0 is .Auto && pair.1 is .Auto { return (NONE, 1) }
     let a = line_number(c,id,names,pair.0,n,col,false)
     let z = line_number(c,id,names,pair.1,n,col,true)
     if !names.is_empty() {
@@ -282,13 +283,39 @@ priv fn occupied(bits:Vec<u64>,x:u32,y:u32,w:u32,h:u32) -> bool {
 }
 
 priv fn place_cells(mut g:Grid,columns:bool,dense:bool) {
-    let bits:Vec<u64> = []
     let extent = std.num.max(1u32,if columns { g.y.len().to_u32() } else { g.x.len().to_u32() })
+    let all_auto_single = !dense
     for a in g.cells {
         let x = if columns { a.row } else { a.col }
+        let y = if columns { a.col } else { a.row }
         let w = if columns { a.rows } else { a.cols }
+        let h = if columns { a.cols } else { a.rows }
         extent = std.num.max(extent,std.num.min(TRACK_LIMIT,or_none(x) + w))
+        if x != NONE || y != NONE || h != 1 || w > extent { all_auto_single = false }
     }
+    if all_auto_single {
+        let cursor:u32 = 0
+        let line:u32 = 0
+        for i in 0..g.cells.len() {
+            let a = g.cells[i]
+            let w = if columns { a.rows } else { a.cols }
+            if cursor + w > extent {
+                cursor = 0
+                line += 1
+            }
+            let x = std.num.min(cursor, TRACK_LIMIT - 1)
+            let y = std.num.min(line, TRACK_LIMIT - 1)
+            cursor = x + w
+            line = y
+            a.col = if columns { y } else { x }
+            a.row = if columns { x } else { y }
+            a.cols = std.num.min(a.cols, TRACK_LIMIT - a.col)
+            a.rows = std.num.min(a.rows, TRACK_LIMIT - a.row)
+            g.cells[i] = a
+        }
+        return
+    }
+    let bits:Vec<u64> = []
     let cursor:u32 = 0
     let line:u32 = 0
     let steps:u32 = 0
@@ -789,7 +816,11 @@ priv fn pass_on(inner:Vec<Need>,at:u32,n:u32,e:Edge,flip:bool,mut out:Vec<Need>)
     }
 }
 
-priv fn width_needs(mut c:Ctx,g:Grid,mut out:Vec<Need>) {
+priv fn track_width_known(t:Track) -> bool {
+    t.fixed && (t.fraction > 0.0 || (t.ceiling.is_finite() && !(t.max_fn is .FitContentLen(_))))
+}
+
+priv fn width_needs(mut c:Ctx,g:Grid,definite:bool,mut out:Vec<Need>) {
     for a in g.cells {
         if borrows(c,a.b,false) {
             probe_edges(mut c,a.b,0.0)
@@ -798,30 +829,46 @@ priv fn width_needs(mut c:Ctx,g:Grid,mut out:Vec<Need>) {
             let sub = grid(mut c,a.b,std.f32.NAN,std.f32.NAN)
             let inner:Vec<Need> = []
             if costly(mut c,0) { return }
-            width_needs(mut c,sub,mut inner)
+            width_needs(mut c,sub,false,mut inner)
             if costly(mut c,inner.len()) { return }
             let flip = c.tx(c.t.boxes[a.b].parent).rtl != c.tx(a.b).rtl
             pass_on(inner,a.col,a.cols,edge(c,g,a.b,false),flip,mut out)
             continue
         }
+        if definite {
+            let skip = true
+            for j in a.col..a.col + a.cols {
+                if !track_width_known(g.x[j]) { skip = false; break }
+            }
+            if skip { continue }
+        }
+        let ortho = !g.vertical && c.has(a.b,W_INLINE) && !(c.tx(a.b).mode is .HorizontalTb)
+        let cyclic = dim_pct(c.st(a.b).min_width) && (dim_pct(c.st(a.b).width) || c.st(a.b).width is .Auto)
+        let scroll = !(c.st(a.b).overflow_x is .Visible | .Clip)
+        let explicit = c.dim(c.st(a.b).min_width,0.0)
+        // A width that follows from the column can't ask anything of it.
+        let loose = c.st(a.b).width is .Auto | .Stretch | .FitContent || dim_pct(c.st(a.b).width)
+        let border_box = c.st(a.b).border_box
+        if definite && a.cols == 1 && g.x[a.col].fraction > 0.0 && !ortho && (cyclic || loose && (scroll || !explicit.is_nan())) {
+            let m = c.t.boxes[a.b].margin
+            let min = or_else(explicit,0.0)
+            let bp = c.bp_x(a.b)
+            let floor = (if border_box { fmax(bp,min) } else { bp + min }) + m.l + m.r
+            out.push(Need { at:a.col,n:1,automatic:floor,small:floor,large:floor,floor })
+            continue
+        }
         let v = c.contribution(a.b)
         let m = c.t.boxes[a.b].margin
-        if !g.vertical && c.has(a.b,W_INLINE) && !(c.tx(a.b).mode is .HorizontalTb) {
+        if ortho {
             if orthogonal_width(mut c,g,a) is .Some(width) {
                 let outer = width + m.l + m.r
                 v = (outer,outer)
             }
         }
-        let item = c.st(a.b)
-        let cyclic = dim_pct(item.min_width) && (dim_pct(item.width) || item.width is .Auto)
-        let scroll = !(item.overflow_x is .Visible | .Clip)
-        let explicit = c.dim(item.min_width,0.0)
-        // A width that follows from the column can't ask anything of it.
-        let loose = item.width is .Auto | .Stretch | .FitContent || dim_pct(item.width)
         let floor = if a.cols > 1 || loose || cyclic {
             let min = or_else(explicit,0.0)
             let bp = c.bp_x(a.b)
-            (if item.border_box { fmax(bp,min) } else { bp + min }) + m.l + m.r
+            (if border_box { fmax(bp,min) } else { bp + min }) + m.l + m.r
         } else { v.0 }
         let amount = if cyclic || loose && (scroll || !explicit.is_nan()) { floor } else { v.0 }
         out.push(Need { at:a.col,n:a.cols,automatic:amount,small:v.0,large:v.1,floor })
@@ -926,16 +973,28 @@ priv fn base_limit(t:Track) -> f32 {
     if !soft(t) { fmax(t.size,t.ceiling) } else if t.known { fmax(t.size,t.preferred) } else { std.f32.INFINITY }
 }
 
-priv fn grid_widths(mut c:Ctx,mut g:Grid) -> (f32,f32) {
+priv fn grid_widths(mut c:Ctx,mut g:Grid,definite:bool = false) -> (f32,f32) {
+    if definite {
+        let all_known = true
+        for t in g.x {
+            if !track_width_known(t) { all_known = false; break }
+        }
+        if all_known {
+            for t in mut g.x {
+                if t.fraction <= 0.0 { t.ceiling = fmax(t.ceiling,t.size) }
+            }
+            return (0.0,0.0)
+        }
+    }
     let needs:Vec<Need> = Vec.with_capacity(g.cells.len())
-    width_needs(mut c,g,mut needs)
+    width_needs(mut c,g,definite,mut needs)
     meet(needs,mut g.x,g.gx)
     limits(mut g.x,g.gx)
 }
 
 pub fn Ctx.grid_intrinsic(mut c:Ctx,b:u32) -> (f32,f32) {
     let g = grid(mut c,b,std.f32.NAN,std.f32.NAN)
-    grid_widths(mut c,mut g)
+    grid_widths(mut c,mut g,false)
 }
 
 priv fn item_offset(c:Ctx,x:u32,horizontal:bool,a:css.Align,space:f32) -> f32 {
@@ -952,7 +1011,7 @@ priv fn row_needs(mut c:Ctx,mut g:Grid,b:u32,h:f32,mut out:Vec<Need>) {
             if known != a.rows { inherit_tracks(mut c,g,a,true) }
             let w = a.width - c.bp_x(a.b)
             let sub = grid(mut c,a.b,w,std.f32.NAN)
-            let _limits = grid_widths(mut c,mut sub)
+            let _limits = grid_widths(mut c,mut sub,!w.is_nan())
             let _width = resolve_tracks(mut sub.x,sub.gx,w,c.st(a.b).justify_content)
             measure_cells(mut c,mut sub,a.b,std.f32.NAN)
             let inner:Vec<Need> = []
@@ -1042,7 +1101,7 @@ priv fn item_baseline(c:Ctx,x:u32) -> f32 {
 /// `grows`: `h` is shared out among the rows, but the grid gets higher when they need more.
 pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bool = false) -> f32 {
     let g = grid(mut c,b,w,h)
-    let _intrinsic = grid_widths(mut c,mut g)
+    let _intrinsic = grid_widths(mut c,mut g,!w.is_nan())
 
     let _width = resolve_tracks(mut g.x,g.gx,w,c.st(b).justify_content)
     measure_cells(mut c,mut g,b,ph)

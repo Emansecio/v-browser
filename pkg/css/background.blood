@@ -4,6 +4,15 @@ priv fn absolute_url(base_url: str, url: str) -> str {
     if base_url != "" && (try std.url.resolve(base_url, url)).ok() is .Some(u) { return u.text.clone() }
     base.own(url)
 }
+priv fn has_url(v: Val) -> bool {
+    match v {
+        .Url(url) => !url.starts_with("#")
+        .Seq(xs) => { for x in xs { if has_url(x) { return true } }; false }
+        .Commas(xs) => { for x in xs { if has_url(x) { return true } }; false }
+        .Fn { args, .. } => { for x in args { if has_url(x) { return true } }; false }
+        _ => false
+    }
+}
 priv fn absolutize(v: Val, base_url: str) -> Val {
     match v {
         // A fragment-only URL is a local reference even in an external
@@ -15,11 +24,21 @@ priv fn absolutize(v: Val, base_url: str) -> Val {
         _ => v.clone()
     }
 }
+priv fn has_url_hint(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() < 4 { return false }
+    for i in 0..b.len() - 3 {
+        let c = b[i]
+        if c == '\\' { return true }
+        if (c == 'u' || c == 'U') && (b[i + 1] == 'r' || b[i + 1] == 'R') && (b[i + 2] == 'l' || b[i + 2] == 'L') { return true }
+    }
+    false
+}
 priv fn resolve_urls(mut block: Block, base_url: str) {
     if base_url == "" { return }
     for d in mut block.declarations {
-        if !d.value.contains("(") { continue }
-        for f in mut d.fields { f.v = absolutize(f.v, base_url) }
+        if !d.value.contains("(") || !has_url_hint(d.value) { continue }
+        for f in mut d.fields { if has_url(f.v) { f.v = absolutize(f.v, base_url) } }
     }
 }
 

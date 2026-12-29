@@ -21,9 +21,19 @@ priv fn parse_decl(s: Src, start: u32, stop: u32) -> Option<Declaration> {
     let a = start
     skip_ws(s, mut a, stop)
     if a >= stop || !(s.toks[a].kind is .Ident) { return .None }
-    let name = tok_text(s, a)
-    let custom = name.starts_with("--") && name.len() > 2
-    let id = if custom { 0u16 } else { prop_find(name) }
+    let t0 = s.toks[a]
+    let id: u16 = 0
+    let custom = false
+    let decoded_name = ""
+    if t0.esc {
+        decoded_name = tok_text(s, a)
+        custom = decoded_name.starts_with("--") && decoded_name.len() > 2
+        if !custom { id = prop_find(decoded_name) }
+    } else {
+        let raw: view str = s.text[t0.from..t0.to]
+        custom = raw.len() > 2 && raw.byte(0) == '-' && raw.byte(1) == '-'
+        if !custom { id = prop_find(raw) }
+    }
     if id == prop.WEBKIT_WRITING_MODE { id = prop.WRITING_MODE }
     if !custom && (id == 0 || s.reader && !reader_prop(id)) { return .None }
     a += 1
@@ -41,23 +51,30 @@ priv fn parse_decl(s: Src, start: u32, stop: u32) -> Option<Declaration> {
         }
     }
     if z == a && !custom { return .None }
-    if !custom && has_upper(name) { name = to_lower(name) }
-    let decl = Declaration { id, name:move name, value:span_text(s,a,z), important }
+    let dynamic = false
+    let counting = false
     for i in a..z {
         if s.toks[i].kind is .BadStr | .BadUrl { return .None }
         if s.toks[i].kind is .Func {
             let k = tok_kw(s,i)
-            if k is kw.SIBLING_INDEX | kw.SIBLING_COUNT { decl.counting = true }
-            if k is kw.VAR | kw.ENV | kw.ATTR { decl.dynamic = true }
+            if k is kw.SIBLING_INDEX | kw.SIBLING_COUNT { counting = true }
+            if k is kw.VAR | kw.ENV | kw.ATTR { dynamic = true }
             if k is kw.VAR | kw.ENV && !reference_ok(s,i,z,k) { return .None }
         }
     }
-    if custom || decl.dynamic {
+    if custom || dynamic {
         if !declaration_tokens(s,a,z,0,true) { return .None }
-        close_components(s,a,z,mut decl.value)
     }
-    if !custom && !decl.dynamic { decl.fields = expand(s, id, a, z)? }
-    .Some(move decl)
+    let fields: Vec<Field> = if !custom && !dynamic { expand(s, id, a, z)? } else { [] }
+    let name = if t0.esc {
+        if !custom && has_upper(decoded_name) { to_lower(decoded_name) } else { move decoded_name }
+    } else {
+        let raw: view str = s.text[t0.from..t0.to]
+        if !custom && has_upper(raw) { to_lower(raw) } else { base.own(raw) }
+    }
+    let val = span_text(s, a, z)
+    if custom || dynamic { close_components(s, a, z, mut val) }
+    .Some(Declaration { id, name: move name, value: move val, important, dynamic, counting, fields: move fields })
 }
 pub fn parse_declarations(text: str) -> Block { document_declarations(text, .No, false) }
 

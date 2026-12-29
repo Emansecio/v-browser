@@ -48,6 +48,7 @@ priv fn contrast_curve(level: u32) -> Vec<u8> {
 
 /// The contrast level of a text colour.
 priv fn contrast_level(c: base.Color) -> u32 {
+    if c.r == c.g && c.g == c.b { return c.r.to_u32() >> 5 }
     let l = 0.2126 * std.f32.pow(c.r.to_f32() / 255.0, 1.2) + 0.7152 * std.f32.pow(c.g.to_f32() / 255.0, 1.2) + 0.0722 * std.f32.pow(c.b.to_f32() / 255.0, 1.2)
     (std.f32.pow(l, 1.0 / 1.2) * 255.0 + 0.5).to_u32() >> 5
 }
@@ -237,20 +238,34 @@ priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: font
         gs.masks.clear()
         gs.bytes = 0
     }
-    let q = db.outline(run.face,key.glyph)
+    let q = raster.Path.new()
+    let got = false
     // Slanted synthetic outlines are transformed before rasterization,
     // without the axis-aligned hinter. Real italic faces still get fitted.
-    if !run.synth_italic && !q.pts.is_empty() && size <= 100.0 {
+    if !run.synth_italic && size <= 100.0 && key.glyph != 0 {
         if !gs.zones.contains(run.face.ix) { gs.zones.insert(run.face.ix,read_zones(mut db,run.face)) }
         if gs.zones.get_view(run.face.ix) is .Some(z) {
-            if z.unhinted_small && size <= 18.0 {} else if db.fitted_outline(run.face,key.glyph,size) is .Some(fitted) { q = move fitted }
-            else {
-                let fitter = gs.fitters.remove(run.face.ix) ?? fonts.new_fitter()
-                if db.autofit(run.face,mut fitter,key.glyph,size) is .Some(fitted) { q = move fitted } else { grid_fit(mut q,z,size) }
-                gs.fitters.insert(run.face.ix,move fitter)
+            if !(z.unhinted_small && size <= 18.0) {
+                if db.fitted_outline(run.face,key.glyph,size) is .Some(fitted) {
+                    q = move fitted
+                    got = true
+                } else {
+                    let fitter = gs.fitters.remove(run.face.ix) ?? fonts.new_fitter()
+                    let af = db.autofit(run.face,mut fitter,key.glyph,size)
+                    gs.fitters.insert(run.face.ix,move fitter)
+                    if move af is .Some(fitted) {
+                        q = move fitted
+                        got = true
+                    } else {
+                        q = db.outline(run.face,key.glyph)
+                        got = true
+                        if !q.pts.is_empty() { grid_fit(mut q,z,size) }
+                    }
+                }
             }
         }
     }
+    if !got { q = db.outline(run.face,key.glyph) }
     if run.synth_bold { synthetic_weight(mut q,size) }
     if size > 0.0 && key.how & 128 == 0 { sample_outline(mut q,size) }
     let m = base.Affine { a: size, b: 0.0, c: if run.synth_italic { size * SLANT } else { 0.0 }, d: 0.0 - size, e: sub.to_f32() / 4.0, f: 0.0 }

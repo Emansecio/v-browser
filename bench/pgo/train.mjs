@@ -83,4 +83,70 @@ await Promise.all(Array.from({ length: jobs }, async () => {
   }
 }));
 console.log(`${work.length} pages, ${failed} failed`);
+// Also train the interactive MCP server path (goto, snapshot, delta snapshot, elements,
+// find, click on a 500-item DOM, fill, screenshot, tabs) so PGO profiles geom_hit,
+// control_input, cdp_capture, and tools_* hot instead of cold-size (-pgso).
+async function trainMcp() {
+  const { spawn } = await import('node:child_process');
+  const items = Array.from({ length: 500 }, (_, i) =>
+    `<div class="item" data-i="${i}"><a href="#i${i}">Item ${i}</a><button id="b${i}" type="button" onclick="this.dataset.c=(+this.dataset.c||0)+1;document.getElementById('out').textContent='clicked-'+${i}">Act ${i}</button></div>`
+  ).join('');
+  files.set('/mcp-train.html', ['text/html; charset=utf-8',
+    `<!doctype html><meta charset=utf-8><title>MCP Train</title><link rel=stylesheet href=/app.css><body><form><input id="q" type="text" placeholder="Query"><button id="go" type="button" onclick="document.getElementById('out').textContent=document.getElementById('q').value">Go</button></form><div id="out">init</div><div id="grid">${items}</div></body>`]);
+  const proc = spawn(bin, ['mcp', '--allow-private-networks', '--window-size', '1280x800'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = '', seq = 1;
+  const waiters = new Map();
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk;
+    for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n')) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        const w = waiters.get(msg.id);
+        if (w) { waiters.delete(msg.id); w(msg); }
+      } catch {}
+    }
+  });
+  const rpc = (method, params = {}) => new Promise((res, rej) => {
+    const id = seq++;
+    const timer = setTimeout(() => { waiters.delete(id); rej(Error(`MCP timeout: ${method}`)); }, 15000);
+    waiters.set(id, (m) => { clearTimeout(timer); res(m); });
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const call = async (name, args = {}) => {
+    const resp = await rpc('tools/call', { name, arguments: args });
+    if (resp.error || resp.result?.isError) {
+      throw Error(`MCP train call ${name} failed: ${JSON.stringify(resp).slice(0, 300)}`);
+    }
+    return resp;
+  };
+  try {
+    await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'pgo-train', version: '1.0' } });
+    await rpc('tools/list', {});
+    await call('goto', { url: `${base}/mcp-train.html` });
+    await call('snapshot', {});
+    await call('markdown', {});
+    await call('elements', {});
+    await call('find', { selector: '#b250' });
+    for (let i = 0; i < 10; i++) await call('click', { selector: `#b${i * 40}` });
+    await call('fill', { selector: '#q', value: 'hello world' });
+    await call('click', { selector: '#go' });
+    await call('snapshot', { delta: true });
+    await call('screenshot', {});
+    for (let i = 0; i < 10; i++) await call('evaluate', { expression: 'document.getElementById("out").textContent' });
+    await call('tabs', { action: 'open' });
+    await call('goto', { url: `${base}/react.html` });
+    await call('snapshot', {});
+    await call('screenshot', {});
+    await call('tabs', { action: 'close' });
+  } finally {
+    proc.stdin.end();
+    await new Promise((ok) => { proc.once('exit', ok); setTimeout(() => { proc.kill(); ok(); }, 3000); });
+  }
+  console.log('MCP PGO training: ok');
+}
+await trainMcp();
 process.exit(failed ? 1 : 0);

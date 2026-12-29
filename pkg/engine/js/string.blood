@@ -290,6 +290,30 @@ priv fn unicode_map(mut rt: Runtime, id: u32, s: Value, arg: Value) -> Value fai
     } else if (id == 25 || id == 26) && arg.is_string() { rt.to_utf8(arg) } else { "" }
     if id == 18 && opt != "NFC" && opt != "NFD" && opt != "NFKC" && opt != "NFKD" { fail rt.range_error("Invalid normalization form") }
     let c = rt.chars(s)
+    if c.len == 0 { return EMPTY_STRING }
+    if !c.wide && (rt.heap[s.ix()] & HF_ASCII != 0 || is_ascii(rt.narrow(c))) {
+        if id == 18 { return s }
+        if id is 27 | 28 || opt == "" {
+            let lower = id == 25 || id == 27
+            let raw = rt.narrow(c)
+            let dirty = false
+            for b in raw {
+                if lower { if b >= 'A' && b <= 'Z' { dirty = true; break } }
+                else { if b >= 'a' && b <= 'z' { dirty = true; break } }
+            }
+            if !dirty { return s }
+            if c.len == 1 { return rt.str_unit((raw[0] ^ 0x20).to_u32()) }
+            let src_off = c.off.to_u64()
+            let dst_off = rt.latin.len().to_u32()
+            latin_room(mut rt, c.len.to_u64())
+            for k in 0..c.len.to_u64() {
+                let ch = rt.latin[src_off + k]
+                let flip = if lower { ch >= 'A' && ch <= 'Z' } else { ch >= 'a' && ch <= 'z' }
+                rt.latin.push(if flip { ch ^ 0x20 } else { ch })
+            }
+            return string_cell_flags(mut rt, dst_off, c.len, HF_ASCII)
+        }
+    }
     let units: Vec<u16> = []
     let i: u32 = 0
     let start: u32 = 0

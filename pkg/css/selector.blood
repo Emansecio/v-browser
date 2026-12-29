@@ -85,7 +85,7 @@ priv fn attr_sel(s: Src, start: u32, end: u32) -> Option<Attribute> {
         i += 2
     } else if i < end && is_delim(s,i,'|') { i += 1 }
     if i >= end || !(s.toks[i].kind is .Ident) { return .None }
-    let a = Attribute { name: to_lower(tok_text(s, i)) }
+    let a = Attribute { name: tok_lower(s, i) }
     i += 1
     skip_ws(s, mut i, end)
     if i == end { return .Some(move a) }
@@ -171,7 +171,7 @@ priv fn pseudo_sel(s: Src, mut i: u32, end: u32, d: u32, mut c: Compound, mut se
         sel.pseudo = .Vendor
         return .Some(true)
     }
-    if !func {
+    if !func && k == 0 {
         let name = to_lower(tok_text(s, start - 1))
         if name == "-webkit-any-link" { k = kw.ANY_LINK } else if name == "-webkit-full-screen" { k = kw.FULLSCREEN }
     }

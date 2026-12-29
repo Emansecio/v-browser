@@ -203,16 +203,37 @@ priv fn layers(st: css.Styles, ix: u32, mask: bool, current: base.Color) -> Vec<
 }
 
 priv fn lower_paint(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
+    lower_paint_opt(st, ix, false)
+}
+
+priv fn lower_paint_if_needed(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
+    lower_paint_opt(st, ix, true)
+}
+
+priv fn lower_paint_opt(st: css.Styles, ix: u32, skip_populated: bool) -> Option<css.ComputedStyle> {
     if ix >= st.resolved.len() || ix >= st.pool.len() { return .None }
+    let base = st.pool[ix]
     let auto_outline = resolved(st,ix,css.prop.OUTLINE_STYLE) is .Some(css.Val.Kw(css.kw.AUTO))
     let needed = auto_outline
-    for key in st.resolved[ix].props.keys_view() {
-        if key is css.prop.TRANSFORM | css.prop.TRANSLATE | css.prop.SCALE | css.prop.ROTATE | css.prop.FILTER
-            | css.prop.BACKGROUND_IMAGE | css.prop.MASK_IMAGE | css.prop.BOX_SHADOW | css.prop.MIX_BLEND_MODE | css.prop.BACKDROP_FILTER { needed = true; break }
+    if !needed {
+        for key in st.resolved[ix].props.keys_view() {
+            let hit = match key {
+                css.prop.BACKGROUND_IMAGE => !skip_populated || base.bg_layers.is_empty()
+                css.prop.MASK_IMAGE => !skip_populated || base.mask_layers.is_empty()
+                css.prop.BOX_SHADOW => !skip_populated || base.box_shadows.is_empty()
+                css.prop.TRANSFORM | css.prop.TRANSLATE | css.prop.SCALE | css.prop.ROTATE => !skip_populated || base.transform.is_empty()
+                css.prop.FILTER => !skip_populated || base.filters.is_empty()
+                css.prop.BACKDROP_FILTER => !skip_populated || base.backdrop_filters.is_empty()
+                css.prop.MIX_BLEND_MODE => true
+                _ => false
+            }
+            if hit { needed = true; break }
+        }
     }
     if !needed { return .None }
-    let s = st.pool[ix].clone()
+    let s = base.clone()
     let c = st.texts[s.text].color
+    let changed = auto_outline
     if auto_outline {
         // Platform focus rings straddle the border edge. The computed
         // CSS longhands retain the author's width and offset.
@@ -220,9 +241,18 @@ priv fn lower_paint(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
         s.outline.width = 2.0
         s.outline_offset -= 1.0
     }
-    if s.bg_layers.is_empty() { s.bg_layers = layers(st,ix,false,c) }
-    if s.mask_layers.is_empty() { s.mask_layers = layers(st,ix,true,c) }
-    if s.box_shadows.is_empty() && resolved(st,ix,css.prop.BOX_SHADOW) is .Some(v) { s.box_shadows = shadows(v,c) }
+    if s.bg_layers.is_empty() {
+        let ls = layers(st,ix,false,c)
+        if !ls.is_empty() { s.bg_layers = move ls; changed = true }
+    }
+    if s.mask_layers.is_empty() {
+        let ls = layers(st,ix,true,c)
+        if !ls.is_empty() { s.mask_layers = move ls; changed = true }
+    }
+    if s.box_shadows.is_empty() && resolved(st,ix,css.prop.BOX_SHADOW) is .Some(v) {
+        let sh = shadows(v,c)
+        if !sh.is_empty() { s.box_shadows = move sh; changed = true }
+    }
     if s.transform.is_empty() {
         // An explicit none (including all:initial) creates no stacking
         // context. A length or angle of zero still does.
@@ -237,13 +267,23 @@ priv fn lower_paint(st: css.Styles, ix: u32) -> Option<css.ComputedStyle> {
             else if !(t is .Kw(_)) { s.transform.push(.Scale(scalar(t),scalar(t))) }
         }
         if resolved(st,ix,css.prop.TRANSFORM) is .Some(t) { functions(t,mut s.transform,mut s.filters,c,0) }
+        if !s.transform.is_empty() || !s.filters.is_empty() { changed = true }
     }
-    if s.filters.is_empty() && resolved(st,ix,css.prop.FILTER) is .Some(v) { functions(v,mut s.transform,mut s.filters,c,0) }
-    if s.backdrop_filters.is_empty() && resolved(st,ix,css.prop.BACKDROP_FILTER) is .Some(v) { functions(v,mut s.transform,mut s.backdrop_filters,c,0) }
+    if s.filters.is_empty() && resolved(st,ix,css.prop.FILTER) is .Some(v) {
+        functions(v,mut s.transform,mut s.filters,c,0)
+        if !s.filters.is_empty() { changed = true }
+    }
+    if s.backdrop_filters.is_empty() && resolved(st,ix,css.prop.BACKDROP_FILTER) is .Some(v) {
+        functions(v,mut s.transform,mut s.backdrop_filters,c,0)
+        if !s.backdrop_filters.is_empty() { changed = true }
+    }
     if resolved(st,ix,css.prop.MIX_BLEND_MODE) is .Some(v) {
         let names = ["normal","multiply","screen","overlay","darken","lighten","color-dodge","color-burn","hard-light","soft-light","difference","exclusion","hue","saturation","color","luminosity","plus-lighter"]
         let name = css.val_text(v)
+        let prev = s.blend
         for i in 0..names.len() { if name == names[i] { s.blend = i.to_u8() } }
+        if s.blend != prev { changed = true }
     }
+    if skip_populated && !changed { return .None }
     .Some(move s)
 }

@@ -124,7 +124,7 @@ priv fn is_replaced_tag(doc: dom.Document, n: base.NodeId) -> bool {
     if !(x.ns is .Html) { return false }
     let a = x.name
     a == base.atom.IMG || a == base.atom.CANVAS || a == base.atom.VIDEO || a == base.atom.IFRAME || a == base.atom.EMBED
-        || a == base.atom.INPUT || doc.atoms.text(a) == "textarea" || a == base.atom.SELECT || a == base.atom.PROGRESS
+        || a == base.atom.INPUT || a == base.atom.TEXTAREA || a == base.atom.SELECT || a == base.atom.PROGRESS
         || a == base.atom.METER || a == base.atom.AUDIO
 }
 

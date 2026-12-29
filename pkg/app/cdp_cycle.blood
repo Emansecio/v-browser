@@ -111,9 +111,9 @@ priv fn finish_command(begun: [u8]) -> Option<Vec<u8>> needs { Sys } {
 
 priv const FRAME_RETIRE: u8 = 0xF1
 priv const FRAME_READY: u8 = 0xF2
-priv const PAGE_TURNS: u64 = 64
-priv const MAX_IDLE_RSS: u64 = 48 * 1024 * 1024
-priv const MAX_PEAK_RSS: u64 = 96 * 1024 * 1024
+priv const PAGE_TURNS: u64 = 128
+priv const MAX_IDLE_RSS: u64 = if std.os.target() is .MacOs { 72 * 1024 * 1024 } else { 48 * 1024 * 1024 }
+priv const MAX_PEAK_RSS: u64 = if std.os.target() is .MacOs { 160 * 1024 * 1024 } else { 128 * 1024 * 1024 }
 
 priv linear struct NetworkTurn {
     config: net.Config
@@ -247,8 +247,10 @@ priv fn serve_assignment(q: Crew, out: std.sync.Sink<Vec<u8>>, mut line: Line, m
     if !(j_str(v, "op") is "open" | "install") { return 0 }
     let config = std.json.decode<CdpPageConfig>(j_at(v, "config").encode()) ?? return 0
     let job = Job { native_depth: NATIVE_DEPTH, allow_private: config.private_networks, allow_file: config.files }
+    if config.fast_mode { job.block = ["image", "font", "media"] }
     set_network(mut job, config)
     let settings = net_config(job) ?? return 0
+    settings.cache_bytes = 16_777_216
     settings.allow_origins = config.allow_origins.clone()
 
     let cmds = std.sync.Channel.unbounded<net.Cmd>()
@@ -321,10 +323,13 @@ priv fn run_threads(mut seed: web.WindowSeed, mut line: Line, baseline: Vec<str>
         let r = fork { command_thread(sinks, rest, read) }
         let w = fork { wire_writer(writes) }
         let net_task = fork { network_thread(starts, boots, stopped) }
+        let orig_ppid = Sys.getppid_posix()
         for i in 0..PAGE_TURNS {
+            if !parent_alive(orig_ppid) { break }
             let direct = false
             let ticket = serve_assignment(q, out, mut line, mut seed, mut direct)
-            if ticket == 0 || i + 1 == PAGE_TURNS || !at_baseline(q, baseline) { break }
+            let _ = std.mem.trim_heap()
+            if ticket == 0 || i + 1 == PAGE_TURNS || !parent_alive(orig_ppid) || !at_baseline(q, baseline) { break }
             // Same FIFO as all replies, so READY cannot overtake the last
             // write. No producer of an old-page frame is still running.
             let marker = turn_marker(ticket, FRAME_READY)

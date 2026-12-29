@@ -45,12 +45,24 @@ priv fn ensure_size(mut cache: Cache,ix: u32,e: Encoded,need_w: f32,need_h: f32)
         let pending = cache.pending.remove(ix)
         if move pending is .Some(item) {
             if item.job.size.w == need_w && item.job.size.h == need_h {
+                let bytes = item.bitmap.px.len()
+                if cache.decoded_bytes + bytes > 33_554_432 && !cache.decoded.is_empty() {
+                    cache.decoded.clear()
+                    cache.decoded_bytes = 0
+                }
+                cache.decoded_bytes += bytes
                 cache.decoded.insert(ix,move item.bitmap)
                 return
             }
         }
     }
     let bm = e.decode(need_w, need_h) ?? raster.Bitmap { w: 0, h: 0, px: [] }
+    let bytes = bm.px.len()
+    if cache.decoded_bytes + bytes > 33_554_432 && !cache.decoded.is_empty() {
+        cache.decoded.clear()
+        cache.decoded_bytes = 0
+    }
+    cache.decoded_bytes += bytes
     cache.decoded.insert(ix, move bm)
 }
 

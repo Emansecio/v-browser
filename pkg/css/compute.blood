@@ -15,6 +15,52 @@ priv fn initial_value(id: u16) -> Val {
     if p == prop.BORDER_IMAGE_OUTSET { return Val.Num(0.0) }
     if p is prop.BORDER_TOP_WIDTH | prop.BORDER_RIGHT_WIDTH | prop.BORDER_BOTTOM_WIDTH | prop.BORDER_LEFT_WIDTH { return Val.Kw(kw.MEDIUM) }
     if p != prop.BACKGROUND_COLOR && p != prop.COLOR && PROP_NAMES[p].ends_with("-color") { return Val.Kw(kw.CURRENTCOLOR) }
+    let g = GRAMMAR[PROP_GRAMMAR[p]]
+    if !(g is .Commas { .. }) &&
+        !(p is prop.BACKGROUND_CLIP | prop.BACKGROUND_POSITION_X | prop.BACKGROUND_POSITION_Y |
+            prop.BACKGROUND_REPEAT | prop.BACKGROUND_SIZE | prop.MASK_SIZE | prop.BOX_SHADOW |
+            prop.BACKGROUND_IMAGE | prop.BACKGROUND_ATTACHMENT | prop.BACKGROUND_ORIGIN |
+            prop.MASK_IMAGE | prop.MASK_CLIP | prop.MASK_ORIGIN | prop.MASK_REPEAT | prop.MASK_COMPOSITE | prop.MASK_MODE |
+            prop.ANIMATION_NAME | prop.ANIMATION_DURATION | prop.ANIMATION_TIMING_FUNCTION | prop.ANIMATION_DELAY |
+            prop.ANIMATION_ITERATION_COUNT | prop.ANIMATION_DIRECTION | prop.ANIMATION_FILL_MODE | prop.ANIMATION_PLAY_STATE |
+            prop.TRANSITION_PROPERTY | prop.TRANSITION_DURATION | prop.TRANSITION_TIMING_FUNCTION | prop.TRANSITION_DELAY |
+            prop.TRANSITION_BEHAVIOR | prop.WILL_CHANGE | prop.COUNTER_RESET | prop.COUNTER_INCREMENT | prop.COUNTER_SET |
+            prop.QUOTES | prop.FONT_FEATURE_SETTINGS | prop.FONT_VARIATION_SETTINGS |
+            prop.GRID_TEMPLATE_ROWS | prop.GRID_TEMPLATE_COLUMNS | prop.GRID_AUTO_ROWS | prop.GRID_AUTO_COLUMNS |
+            prop.SCROLL_TIMELINE_NAME | prop.SCROLL_TIMELINE_AXIS | prop.VIEW_TIMELINE_NAME | prop.VIEW_TIMELINE_AXIS |
+            prop.VIEW_TIMELINE_INSET | prop.TIMELINE_SCOPE | prop.ANIMATION_TIMELINE | prop.ANIMATION_COMPOSITION |
+            prop.ANIMATION_RANGE_START | prop.ANIMATION_RANGE_END | prop.VIEW_TRANSITION_NAME | prop.ANCHOR_NAME |
+            prop.POSITION_TRY_FALLBACKS | prop.CONTAINER_NAME | prop.WEBKIT_MASK_BOX_IMAGE_OUTSET) {
+        match PROP_INITIAL[p] {
+            "none" => return Val.Kw(kw.NONE)
+            "auto" => return Val.Kw(kw.AUTO)
+            "normal" => return Val.Kw(kw.NORMAL)
+            "0px" => return Val.Dim { v: 0.0, u: .Px }
+            "0" => return Val.Num(0.0)
+            "1" => return Val.Num(1.0)
+            "0%" => return Val.Dim { v: 0.0, u: .Pct }
+            "100%" => return Val.Dim { v: 100.0, u: .Pct }
+            "visible" => return Val.Kw(kw.VISIBLE)
+            "rgb(0, 0, 0)" => return Val.Color(base.Color { r: 0, g: 0, b: 0, a: 255 })
+            "rgba(0, 0, 0, 0)" => return Val.Color(base.Color { r: 0, g: 0, b: 0, a: 0 })
+            "static" => return Val.Kw(kw.STATIC)
+            "inline" => return Val.Kw(kw.INLINE)
+            "content-box" => return Val.Kw(kw.CONTENT_BOX)
+            "border-box" => return Val.Kw(kw.BORDER_BOX)
+            "padding-box" => return Val.Kw(kw.PADDING_BOX)
+            "solid" => return Val.Kw(kw.SOLID)
+            "start" => return Val.Kw(kw.START)
+            "baseline" => return Val.Kw(kw.BASELINE)
+            "row" => return Val.Kw(kw.ROW)
+            "nowrap" => return Val.Kw(kw.NOWRAP)
+            "3px" => return Val.Dim { v: 3.0, u: .Px }
+            "16px" => return Val.Dim { v: 16.0, u: .Px }
+            "400" => return Val.Num(400.0)
+            "ltr" => return Val.Kw(kw.LTR)
+            "horizontal-tb" => return Val.Kw(kw.HORIZONTAL_TB)
+            _ => {}
+        }
+    }
     let s = tokenize(PROP_INITIAL[p])
     parse_longhand(s, p, 0, end_of(s)) ?? Val.Raw(PROP_INITIAL[p].clone())
 }
@@ -404,6 +450,7 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
         }
         if read_field(data.props, p) is .Some(Val.Global(k)) {
             let inherit = k == kw.INHERIT || (k != kw.INITIAL && PROP_FLAGS[p] & 1 != 0)
+            if inherit && PROP_FLAGS[p] & 1 == 0 { data.asks_any_non_inh = true }
             if inherit && own_business(p) { data.asks_parent = true; if !root { st.asked.insert(parent) } }
             let v = if inherit { inherited(st, parent, p) ?? starting_value(p) } else { starting_value(p) }
             write_field(mut data.props, p, move v)
@@ -525,7 +572,7 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
         if mentions_font(raw,true) { basis = measured_units(mut st,engine,basis,if root { tx } else { st.root_face },true) }
         // A box length waits for layout; what else is measured in `ch` can't be changed afterwards.
         if !box_length(p) && mentions_font(raw,false) { basis = measured_units(mut st,engine,basis,tx,false) }
-        if p == prop.OBJECT_POSITION { position_units(st, parent, mut basis) }
+        if p == prop.OBJECT_POSITION { data.asks_any_non_inh = true; position_units(st, parent, mut basis) }
         let v = computed_range(p, normalized(raw, basis))
         if box_length(p) && uses_font_length(raw) {
             st.font_lengths.push(FontLength { id, prop_id:p, raw:raw.to_owned(), units:basis })
@@ -572,6 +619,19 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
     if has_field(data.props, prop.ANIMATION_NAME) { st.motion |= 2 }
     if !(b.float is .None) && read_field(data.props,prop.SHAPE_OUTSIDE) is .Some(v) &&
         float_shape(mut st,v,data.props,b.radius) is .Some(shape) { st.shapes.insert(id,shape) }
+    let same_inh = false
+    if !root && !fresh && b.container_type == 0 && data.tainted.is_empty() {
+        let pr = st.resolved[parent]
+        let pb = st.pool[parent]
+        let p_var_owner = if pr.var_source == NO_STYLE { parent } else { pr.var_source }
+        let p_blockify = pb.display is .Flex | .InlineFlex | .Grid | .InlineGrid
+        let b_blockify = b.display is .Flex | .InlineFlex | .Grid | .InlineGrid
+        if data.var_source == p_var_owner && data.no_box_tree == pr.no_box_tree &&
+            b.decoration.offset == pb.decoration.offset && p_blockify == b_blockify {
+            same_inh = true
+        }
+    }
+    data.inh_key = if same_inh && st.resolved[parent].inh_key != NO_STYLE { st.resolved[parent].inh_key } else { id }
     keep_style(mut st,move b,move data)
 }
 

@@ -151,7 +151,7 @@ priv fn enter(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, m
         k.mute = vis is .Invisible
         k.lines = keeps_lines(styles, n)
     }
-    if !(tag is .Li) && k.ix.defs.get_cloned(n.ix) is .Some(i) {
+    if !(tag is .Li) && !k.ix.defs.is_empty() && k.ix.defs.get_cloned(n.ix) is .Some(i) {
         if enter_note(mut k, mut f, i) { return true }
     }
     if k.ix.backs.len() > 0 && tag is .Inline | .Strong | .Em | .Sup && only_back(k, doc, n) { return false }
@@ -841,16 +841,20 @@ priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
     // A link that is only an icon still has a name.
     let c = doc.nodes[n.ix].first
     let bare = true
+    let has_text = false
     while c.is_some() && bare {
         let x: view dom.Node = doc.nodes[c.ix]
         match x.kind {
             .Element => bare = tag_of(k.tags, x) is .Svg || (tag_of(k.tags, x) is .Inline | .Em && x.first.is_none())
-            .Text => for b in std.bytes.of_str(x.text) { if !is_ws(b) { bare = false } }
+            .Text => {
+                let bs: [u8] = x.text
+                for b in bs { if !is_ws(b) { bare = false; has_text = true; break } }
+            }
             _ => {}
         }
         c = x.next
     }
-    let sign = if styles.is_some() { sign_of(k, doc, styles, n) } else { "" }
+    let sign = if !has_text && styles.is_some() { sign_of(k, doc, styles, n) } else { "" }
     // Except beside a heading's own text: there it's the heading's permalink, and its name only repeats the heading.
     if (bare || !sign.is_empty()) && kind is .Fragment && k.w.flat is .Heading && heading_has_text(k.tags, doc, n) { return false }
     // An empty link laid over a card: what it leads to is in the card, with a link of its own.
@@ -889,7 +893,8 @@ priv fn enter_link(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
 /// `fa-facebook-f`. One word with a hyphen or an underscore, which says icon or stands in a class of the link too.
 priv fn names_glyph(doc: dom.Document, n: base.NodeId, name: view str) -> bool {
     if name.is_empty() || !(name.contains("-") || name.contains("_")) { return false }
-    for b in std.bytes.of_str(name) { if is_ws(b) { return false } }
+    let nb: [u8] = name
+    for b in nb { if is_ws(b) { return false } }
     let low = std.text.lower(name)
     for x in ["icon", "ico", "svg"] { if low.starts_with("$x-") || low.starts_with("${x}_") || low.ends_with("-$x") || low.ends_with("_$x") { return true } }
     let at = n
@@ -908,8 +913,8 @@ priv fn spells_address(name: view str) -> bool { name.starts_with("https://") ||
 /// Empty for any other link.
 priv fn sign_of(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, n: base.NodeId) -> str {
     let .Some(st) = styles else { return "" }
-    let spoken = " "
-    let drawn = has_glyph(st, n)
+    let spoken = ""
+    let drawn = false
     let hops: u64 = 0
     let at = doc.next_in(n, n)
     while at.is_some() {
@@ -930,7 +935,12 @@ priv fn sign_of(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, n: 
                 let gone = at.ix.to_u64() >= st.of_node.len() || st.of_node[at.ix] == css.NO_STYLE || st.pool[st.of_node[at.ix]].display is .None || doc.has_attr(at, base.atom.HIDDEN)
                 if !gone && vis is .No && flags_of(doc, at, k.known) & CF_ICON != 0 || vis is .Mark && has_glyph(st, at) { drawn = true }
                 else if !gone && vis is .No {
-                    for w in doc.text_content(at).split_whitespace() { if spoken.len() < 120 { spoken.push(w); spoken.push(" ") } }
+                    for w in doc.text_content(at).split_whitespace() {
+                        if spoken.len() < 120 {
+                            if spoken.is_empty() { spoken.push(" ") }
+                            spoken.push(w); spoken.push(" ")
+                        }
+                    }
                 }
                 at = doc.next_skipping(at, n)
                 continue
@@ -939,7 +949,8 @@ priv fn sign_of(k: Walk, doc: dom.Document, styles: Option<view css.Styles>, n: 
         }
         at = doc.next_in(at, n)
     }
-    if drawn { spoken } else { "" }
+    if !drawn { drawn = has_glyph(st, n) }
+    if drawn { if spoken.is_empty() { " " } else { spoken } } else { "" }
 }
 
 /// Whether something generated stands before or after what is in `n`, as the glyph of an icon font does.
@@ -1145,7 +1156,8 @@ priv fn put_image(mut k: Walk, doc: dom.Document, n: base.NodeId) {
 priv fn push_label(mut out: std.bytes.Bytes, s: str, cell: bool) {
     let gap = false
     let some = false
-    for c in std.bytes.of_str(s) {
+    let bs: [u8] = s
+    for c in bs {
         if is_ws(c) {
             gap = some
             continue
@@ -1242,7 +1254,9 @@ priv fn enter_input(mut k: Walk, doc: dom.Document, n: base.NodeId) {
 priv fn code_block(k: Walk, doc: dom.Document, n: base.NodeId) -> bool {
     if !(k.w.flat is .No) || k.w.mid { return false }
     if k.lines {
-        for b in std.bytes.of_str(doc.text_content(n).trim()) { if b == '\n' { return true } }
+        let trimmed = doc.text_content(n)
+        let bs: [u8] = trimmed.trim_view()
+        for b in bs { if b == '\n' { return true } }
     }
     let c = doc.nodes[n.ix].first
     while c.is_some() {

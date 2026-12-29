@@ -270,7 +270,7 @@ pub fn Runtime.get_prop(mut rt: Runtime, o: u32, key: Key, receiver: Value) -> V
                     } else if sloppy_arguments(mut rt, receiver) is .Some(args) { return args }
                 }
                 if g.is_undefined() { return UNDEFINED }
-                return rt.call(g, receiver, [])?
+                return call_accessor(mut rt, g, receiver, UNDEFINED, true)?
             }
         }
         at = rt.shapes[rt.shape_of(at)].proto
@@ -349,7 +349,7 @@ pub fn Runtime.set_prop(mut rt: Runtime, o: u32, key: Key, v: Value, receiver: V
                 if p.flags & ACCESSOR != 0 {
                     let s = rt.val(rt.val(slot).ix() + 2)
                     if s.is_undefined() { return false }
-                    let _ = rt.call(s, receiver, [v])?
+                    let _ = call_accessor(mut rt, s, receiver, v, false)?
                     return true
                 }
                 if p.flags & WRITABLE == 0 { return false }

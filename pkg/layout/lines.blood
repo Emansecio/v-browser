@@ -521,6 +521,7 @@ priv fn inline_advance(items: [Item], i: u32, stop: u32, w: f32) -> f32 {
 }
 
 /// Sums of advances carry float noise: 200.00002 is 200.
+@inline
 priv fn up64(w: f32) -> f32 { (w * 64.0 - 0.01).ceil() / 64.0 }
 
 /// Does the box around `b` let lines break?

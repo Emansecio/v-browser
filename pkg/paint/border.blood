@@ -381,14 +381,24 @@ priv fn outline_box(mut p: Painter, scale: f32, s: css.ComputedStyle, shape: RBo
 /// itself, which shows when its background is see-through.
 /// `filled`: the box's own background comes over it. That of the root or the body may be the canvas's instead.
 priv fn paint_outer_shadows(mut p: Painter, s: css.ComputedStyle, shape: RBox, filled: bool) {
-    let any = false
-    for sh in s.box_shadows { if !sh.inset && sh.color.a != 0 { any = true } }
-    if !any || p.text_mask { return }
+    if p.text_mask || s.box_shadows.is_empty() { return }
+    let reach = EMPTY
+    for sh in s.box_shadows {
+        if sh.inset || sh.color.a == 0 { continue }
+        let q = spread(shape, sh.spread)
+        q.r = q.r.offset(sh.dx, sh.dy)
+        if q.r.is_empty() { continue }
+        let ext = grow(q.r, sh.blur * 1.5 + 2.0)
+        if !sees(p, ext) { continue }
+        reach = if reach.is_empty() { ext } else { reach.union(ext) }
+    }
+    if reach.is_empty() { return }
     let covered = filled && s.background.a == 255 && !is_round(shape) && (s.bg_layers.len() == 0 || s.bg_layers[s.bg_layers.len() - 1].clip is .BorderBox)
     if !covered {
         save(mut p)
+        clip_rect(mut p, reach)
         let hole = raster.Path.new()
-        hole.rect(grow(p.cull, 2.0).union(grow(shape.r, 2.0)))
+        hole.rect(grow(reach, 2.0).union(grow(shape.r, 2.0)))
         add_to(shape, mut hole, true)
         p.c.clip_path(hole, .NonZero)
     }

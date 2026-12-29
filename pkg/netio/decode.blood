@@ -45,7 +45,7 @@ pub fn Decoding.streams(d: Decoding) -> bool { !d.gzip.is_empty() }
 
 pub fn Decoding.feed(mut d: Decoding, bytes: [u8], mut out: Vec<u8>) fails { DecodeError } {
     if d.gzip.is_empty() {
-        if d.held.len() + bytes.len() > d.limit { fail DecodeError.TooLarge }
+        if d.held.len().saturating_add(bytes.len()) > d.limit { fail DecodeError.TooLarge }
         d.held.push_bytes(bytes)
         return
     }
@@ -116,7 +116,8 @@ pub fn Decoding.finish(mut d: Decoding, mut out: Vec<u8>) fails { DecodeError } 
 }
 
 pub fn decode_whole(c: Coding, bytes: [u8], limit: u64) -> Vec<u8> fails { DecodeError } {
-    let out: Vec<u8> = []
+    let cap = std.num.min(bytes.len().saturating_mul(3), std.num.min(limit, 4_194_304))
+    let out: Vec<u8> = Vec.with_capacity(cap)
     match c {
         .Gzip => try { let _ = std.compress.gzip.decompress_into(bytes, limit, mut out)? } catch {
             std.compress.gzip.Error.OutputTooLarge => fail DecodeError.TooLarge

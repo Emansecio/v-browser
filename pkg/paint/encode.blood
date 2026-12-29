@@ -156,12 +156,37 @@ priv fn png_chunk(mut out: std.bytes.Bytes, tag: str, data: [u8]) {
 
 priv fn all_opaque(src:[u8]) -> bool {
     let i:u64 = 0
-    while i + 32 <= src.len() {
+    let n = src.len()
+    while i + 128 <= n {
+        let v = std.simd.u8x32.load(src, i) & std.simd.u8x32.load(src, i + 32)
+            & std.simd.u8x32.load(src, i + 64) & std.simd.u8x32.load(src, i + 96)
+        if (v == 255u8).bitmask() & 0x88888888 != 0x88888888 { return false }
+        i += 128
+    }
+    while i + 32 <= n {
         if (std.simd.u8x32.load(src,i) == 255u8).bitmask() & 0x88888888 != 0x88888888 { return false }
         i += 32
     }
-    while i < src.len() { if src[i+3] != 255 { return false }; i += 4 }
+    while i < n { if src[i+3] != 255 { return false }; i += 4 }
     true
+}
+
+priv fn zero_bytes(mut dst: [u8]) {
+    let n = dst.len()
+    let i: u64 = 0
+    let z = std.simd.u8x32.splat(0)
+    while i + 128 <= n {
+        std.simd.u8x32.store(z, mut dst, i)
+        std.simd.u8x32.store(z, mut dst, i + 32)
+        std.simd.u8x32.store(z, mut dst, i + 64)
+        std.simd.u8x32.store(z, mut dst, i + 96)
+        i += 128
+    }
+    while i + 32 <= n {
+        std.simd.u8x32.store(z, mut dst, i)
+        i += 32
+    }
+    while i < n { dst[i] = 0; i += 1 }
 }
 
 @overflow(wrap)
@@ -224,7 +249,23 @@ priv fn pack_rgb(move b:raster.Bitmap) -> Vec<u8> {
         let at = y*row
         data[at] = 2
         at += 1
+        if std.bytes.eq(data[start..start+stride], data[start-stride..start]) {
+            zero_bytes(mut data[at..at+row-1])
+            continue
+        }
         let i:u64 = 0
+        while i+72 <= stride {
+            let v0 = std.simd.u8x16.wrapping_sub(std.simd.u8x16.load(data,start+i),std.simd.u8x16.load(data,start-stride+i))
+            let v1 = std.simd.u8x16.wrapping_sub(std.simd.u8x16.load(data,start+i+16),std.simd.u8x16.load(data,start-stride+i+16))
+            let v2 = std.simd.u8x16.wrapping_sub(std.simd.u8x16.load(data,start+i+32),std.simd.u8x16.load(data,start-stride+i+32))
+            let v3 = std.simd.u8x16.wrapping_sub(std.simd.u8x16.load(data,start+i+48),std.simd.u8x16.load(data,start-stride+i+48))
+            std.simd.u8x16.store(std.simd.u8x16.swizzle(v0,rgb),mut data,at)
+            std.simd.u8x16.store(std.simd.u8x16.swizzle(v1,rgb),mut data,at+12)
+            std.simd.u8x16.store(std.simd.u8x16.swizzle(v2,rgb),mut data,at+24)
+            std.simd.u8x16.store(std.simd.u8x16.swizzle(v3,rgb),mut data,at+36)
+            i += 64
+            at += 48
+        }
         while i+24 <= stride {
             let v = std.simd.u8x16.wrapping_sub(std.simd.u8x16.load(data,start+i),std.simd.u8x16.load(data,start-stride+i))
             std.simd.u8x16.store(std.simd.u8x16.swizzle(v,rgb),mut data,at)
@@ -251,7 +292,31 @@ priv fn screenshot_png(move b:raster.Bitmap,balanced:bool,opaque:bool) -> Vec<u8
     ihdr.push_byte(if opaque { 2 } else { 6 })
     ihdr.push_bytes(b"\x00\x00\x00")
     let raw = if opaque { pack_rgb(move b) } else { up_rows(b) }
-    let data = if balanced { std.compress.deflate.deflate_zlib_level(raw,1) } else { quick_zlib(raw) }
+    if balanced {
+        let out = std.bytes.Bytes.with_capacity(raw.len() / 8 + 128)
+        out.push_bytes(b"\x89PNG\r\n\x1a\n")
+        png_chunk(mut out, "IHDR", ihdr)
+        let len_at = out.len()
+        out.push_u32_be(0)
+        let tag_at = out.len()
+        out.push_str("IDAT")
+        let vec = out.into_vec()
+        let written = std.compress.deflate.deflate_zlib_level_into(raw, 1, mut vec)
+        let len32 = written.to_u32()
+        vec[len_at] = (len32 >> 24).to_u8()
+        vec[len_at + 1] = ((len32 >> 16) & 255).to_u8()
+        vec[len_at + 2] = ((len32 >> 8) & 255).to_u8()
+        vec[len_at + 3] = (len32 & 255).to_u8()
+        let crc = std.hash.crc32(vec.view_of()[tag_at..])
+        vec.push((crc >> 24).to_u8())
+        vec.push(((crc >> 16) & 255).to_u8())
+        vec.push(((crc >> 8) & 255).to_u8())
+        vec.push((crc & 255).to_u8())
+        // IEND chunk (constant 12 bytes)
+        for byte in b"\x00\x00\x00\x00IEND\xaeB`\x82" { vec.push(byte) }
+        return vec
+    }
+    let data = quick_zlib(raw)
     let out = std.bytes.Bytes.with_capacity(data.len()+57)
     out.push_bytes(b"\x89PNG\r\n\x1a\n")
     png_chunk(mut out,"IHDR",ihdr)

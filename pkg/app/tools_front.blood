@@ -2,11 +2,41 @@ namespace app
 
 priv const FRAME_TOOL: u8 = 4
 
-/// Linux Secret Service lookup through the fixed system binary. Arguments are
-/// data-only attributes; the credential value arrives only on stdout. This is
-/// called at stdio MCP startup, never from a request poller.
+/// Safe non-secret environment variables forwarded to MCP/agent page processes
+/// so font caches (~/Library/Caches/blood-browser, XDG_CACHE_HOME), user fonts,
+/// timezone, locale, and TLS CA overrides work without exposing credentials.
+priv fn safe_page_env() -> Vec<str> needs { std.sys.ProcSys } {
+    let allow = ["HOME=", "XDG_CACHE_HOME=", "XDG_DATA_HOME=", "FONTCONFIG_FILE=", "TZ=", "LANG=", "LC_ALL=", "TMPDIR=", "SSL_CERT_FILE=", "SSL_CERT_DIR="]
+    let out: Vec<str> = []
+    for e in std.sys.inherited_env() {
+        for pfx in allow {
+            if e.starts_with(pfx) { out.push(e.clone()); break }
+        }
+    }
+    out
+}
+
+/// System credential lookup through the fixed OS binary (Linux Secret Service
+/// or macOS Keychain). Arguments are data-only attributes; the credential value
+/// arrives only on stdout at stdio MCP startup, never from a request poller.
 priv fn secret_service_value(name:str,origin:str,remaining:u64) -> str needs { std.sys.Process } {
-    if std.os.target() != .Linux || remaining == 0 { return "" }
+    if remaining == 0 { return "" }
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/bin/security")
+        std.sys.arg(mut cmd, "find-generic-password")
+        std.sys.arg(mut cmd, "-s")
+        std.sys.arg(mut cmd, "blood-browser:$origin")
+        std.sys.arg(mut cmd, "-a")
+        std.sys.arg(mut cmd, name)
+        std.sys.arg(mut cmd, "-w")
+        std.sys.timeout(mut cmd, remaining)
+        let out = std.sys.Process.run_status(cmd) ?? return ""
+        if !(out.status is .Code { code:0 }) || out.timed_out || out.stdout.len() > 4097 { return "" }
+        if out.stdout.contains("\r") { return "" }
+        let s = if out.stdout.ends_with("\n") { base.own(out.stdout[..out.stdout.len()-1]) } else { base.own(out.stdout) }
+        return s
+    }
+    if std.os.target() != .Linux { return "" }
     let path = "/usr/bin/secret-tool"
     let cmd = std.sys.command(path)
     std.sys.arg(mut cmd,"lookup")
@@ -77,12 +107,40 @@ priv struct ToolBrowser {
     tab: str = ""
     active: str = ""
     masks: Vec<str> = []
+    known_tabs: Vec<str> = []
+}
+
+priv fn tool_sync_tabs(f: Front, mut browser: ToolBrowser) -> u64 {
+    browser.known_tabs.clear()
+    let count: u64 = 0
+    for x in f.targets {
+        if x.live && x.ctx == browser.context {
+            browser.known_tabs.push(x.id.clone())
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn tool_popup_note(f: Front, mut browser: ToolBrowser) -> str {
+    let notes: Vec<str> = []
+    for x in f.targets {
+        if !x.live || x.ctx != browser.context || browser.known_tabs.contains(x.id) { continue }
+        browser.known_tabs.push(x.id.clone())
+        let u = if x.url == "" { "loading" } else { x.url.clone() }
+        notes.push("[New tab opened: ${x.id} ($u). Call tabs(action=\"switch\", tab=\"${x.id}\") to focus it.]")
+    }
+    if notes.is_empty() { "" } else { "\n${std.text.join(notes, "\n")}" }
 }
 
 priv fn tool_browser(mut f:Front) -> Option<ToolBrowser> needs { std.sys.Random } {
+    let dir = f.cfg.tool_policy.downloads.clone()
+    if f.cfg.pipe && f.cfg.user_data_dir != "" && !f.contexts.is_empty() {
+        if dir != "" { f.contexts[0].downloads = "{\"behavior\":\"allow\",\"downloadPath\":${q(dir)}}" }
+        return .Some(ToolBrowser { context: f.contexts[0].id.clone() })
+    }
     let ctx = hex_id()
     if ctx.len() != 32 { return .None }
-    let dir = f.cfg.tool_policy.downloads.clone()
     if !f.cfg.pipe && dir != "" { dir = std.path.join(dir,ctx) }
     let downloads = if dir == "" { "{}" } else { "{\"behavior\":\"allow\",\"downloadPath\":${q(dir)}}" }
     f.contexts.push(Context { id:ctx.clone(), storage:Map.new(), names:Map.new(), downloads })
@@ -90,6 +148,7 @@ priv fn tool_browser(mut f:Front) -> Option<ToolBrowser> needs { std.sys.Random 
 }
 
 priv fn tool_mask(text:str,masks:Vec<str>) -> str {
+    if masks.is_empty() { return base.own(text) }
     let safe = base.own(text)
     for value in masks {
         if value == "" { continue }
@@ -104,21 +163,29 @@ priv fn tool_mask(text:str,masks:Vec<str>) -> str {
     safe
 }
 
-priv fn tool_output(browser:ToolBrowser,result:ToolResult) -> ToolResult {
-    if browser.masks.is_empty() { return result.clone() }
+priv fn tool_output(browser:ToolBrowser,move result:ToolResult) -> ToolResult {
+    if browser.masks.is_empty() { return move result }
     ToolResult { text:tool_mask(result.text,browser.masks),failed:result.failed,replay:tool_mask(result.replay,browser.masks) }
 }
 
 /// Some: answer immediately. None: match the "tool" control frame by
 /// browser.active and seq. Call tool_output on either result before use.
-priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:std.json.Value) -> Option<ToolResult> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,raw_args:std.json.Value,record:bool = false) -> Option<ToolResult> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+    let strict = f.cfg.tool_policy.strict_security
+    let tool = tool_named(name) ?? return .Some(tool_bad("Unknown tool '$name'. Request the tool list."))
+    if !f.cfg.tool_policy.allow.is_empty() && !f.cfg.tool_policy.allow.contains(name) { return .Some(tool_bad("Tool not exposed.")) }
+    let args = tool_normalize(tool, raw_args, !strict)
+    let why = tool_validate(tool,args,!strict)
+    if why != "" { return .Some(tool_bad(why)) }
+    tools_dispatch(mut f,mut browser,seq,name,args,record)
+}
+
+/// Fast path for callers (`mcp_rpc`) that already validated and normalized `args`.
+priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:std.json.Value,record:bool = false) -> Option<ToolResult> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     let ctx = browser.context.clone()
     let tab = browser.tab.clone()
-    let tool = tool_named(name) ?? return .Some(tool_bad("Unknown tool. Request the tool list."))
-    if !f.cfg.tool_policy.allow.is_empty() && !f.cfg.tool_policy.allow.contains(name) { return .Some(tool_bad("Tool not exposed.")) }
-    let why = tool_validate(tool,args)
-    if why != "" { return .Some(tool_bad(why)) }
-    if !tool_admit(mut f.cfg.tool_policy.rate,std.perf.now_ns()) { return .Some(tool_bad("Busy. Retry in one second.")) }
+    let strict = f.cfg.tool_policy.strict_security
+    if strict && !tool_admit(mut f.cfg.tool_policy.rate,std.perf.now_ns()) { return .Some(tool_bad("Busy. Retry in one second.")) }
     let timeout = j_num(args,"timeoutMs",30000.0).to_u64()
     let action = j_str(args,"action")
     if name == "cookies" {
@@ -163,7 +230,7 @@ priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:st
         if action == "open" {
             let count:u64 = 0
             for x in f.targets { if x.live && x.ctx == ctx { count += 1 } }
-            if count >= 16 { return .Some(tool_bad("Close a tab first.")) }
+            if count >= 32 { return .Some(tool_bad("Close a tab first.")) }
             if open_target(mut f,ctx,"about:blank","") is .Some(t) { tab = f.targets[t].id.clone() }
             else { return .Some(tool_bad("Could not start tab. Try closing another tab.")) }
         }
@@ -175,16 +242,18 @@ priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:st
             text.push("$mark ${x.id} ${x.url} ${x.title}\n")
         }
         browser.tab = tab
+        let _ = tool_sync_tabs(f, mut browser)
         if text == "" { text = "No tabs. Use goto or tabs open." }
         return .Some(ToolResult { text:tool_slice(tool_mask(text,browser.masks),args),replay })
     }
     let t = find_target(f,tab) ?? std.u32.MAX
-    if t >= f.targets.len() || f.targets[t].ctx != ctx {
+    // Auto-recover transparently if the previous tab crashed or was closed.
+    if t >= f.targets.len() || !f.targets[t].live || f.targets[t].crashed || f.targets[t].ctx != ctx {
         t = open_target(mut f,ctx,"about:blank","") ?? std.u32.MAX
         if t >= f.targets.len() { return .Some(tool_bad("Cannot open a tab. Try again.")) }
         browser.tab = f.targets[t].id.clone()
     }
-    let url = if name == "search" { "${f.cfg.tool_policy.search}${tool_query(j_str(args,"query"))}" } else { j_str(args,"url") }
+    let url = if name == "search" { "${f.cfg.tool_policy.search}${tool_query(j_str(args,"query"))}" } else if name == "goto" { j_str(args,"url") } else { "" }
     if name is "goto" | "search" && !f.cfg.page.allow_origins.is_empty() && !f.cfg.page.allow_origins.contains(origin_of(url)) {
         return .Some(tool_bad("Blocked by --allow-origin. Choose an allowed site."))
     }
@@ -205,11 +274,14 @@ priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:st
         if !browser.masks.contains(value) { browser.masks.push(value.clone()) }
         credential = ",\"credential\":${q(value)},\"origin\":${q(current)}"
     }
-    if !browser.masks.is_empty() && name is "screenshot" | "evaluate" {
+    if strict && !browser.masks.is_empty() && name is "screenshot" | "evaluate" {
         return .Some(tool_bad("Images and arbitrary scripts are disabled in a browser that used a secret. Start a clean session."))
     }
+    let tab_count = tool_sync_tabs(f, mut browser)
     browser.active = f.targets[t].id.clone()
-    let msg = "{\"seq\":$seq,\"name\":${q(name)},\"url\":${q(url)},\"timeout\":$timeout,\"args\":${args.encode()}$credential}"
+    let url_part = if name == "search" { ",\"url\":${q(url)}" } else { "" }
+    let rec_part = if record { ",\"record\":true" } else { "" }
+    let msg = "{\"seq\":$seq,\"name\":${q(name)}$url_part,\"timeout\":$timeout,\"strict\":$strict,\"tabs\":$tab_count$rec_part,\"args\":${args.encode()}$credential}"
     to_page(mut f,t.to_u64(),FRAME_TOOL,f.targets[t].win,msg)
     .None
 }

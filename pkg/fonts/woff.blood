@@ -172,11 +172,12 @@ priv fn unpacked(b: [u8], limit: u64) -> Vec<u8> {
     let at = high
     while tries < 40 && high > low {
         tries += 1
-        match try brotli.decompress(b[..at], limit) {
-            .Ok(v) => return v.clone()
-            .Err(.TrailingGarbage) => high = at
-            .Err(.Truncated) => { if at == b.len() { return [] }; low = at + 1 }
-            .Err(_) => return []
+        try {
+            return brotli.decompress(b[..at], limit)?
+        } catch {
+            brotli.Error.TrailingGarbage => high = at
+            brotli.Error.Truncated => { if at == b.len() { return [] }; low = at + 1 }
+            _ => return []
         }
         at = if tries <= 3 && high > low { high - 1 } else { (low + high) / 2 }
     }
@@ -243,11 +244,12 @@ priv fn web_decode(b: [u8], two: bool) -> Vec<u8> fails { BadWebFont } {
 priv fn web_sum(b: [u8]) -> u32 {
     let sum: u32 = 0
     let p: u64 = 0
-    while p + 4 <= b.len() {
-        sum += rd32(b, p)
+    let n = b.len()
+    while p + 4 <= n {
+        sum += (b[p].to_u32() << 24) | (b[p + 1].to_u32() << 16) | (b[p + 2].to_u32() << 8) | b[p + 3].to_u32()
         p += 4
     }
-    for j in p..b.len() { sum += b[j].to_u32() << ((3 - (j - p)) * 8).to_u32() }
+    for j in p..n { sum += b[j].to_u32() << ((3 - (j - p)) * 8).to_u32() }
     sum
 }
 
@@ -255,7 +257,9 @@ priv fn sfnt_output(mut tabs: Vec<WebTable>, faces: Vec<WebFaceDir>, coll: bool)
     let p: u64 = if coll { 12 + faces.len() * 4 } else { 0 }
     let size = p
     for f in faces { size += 12 + f.keys.len() * 16 }
+    let header_end = size
     let head: u64 = 0
+    let tables_sum: u32 = 0
     for t in mut tabs {
         if !t.ready { fail BadWebFont {} }
         t.dest = size
@@ -267,6 +271,7 @@ priv fn sfnt_output(mut tabs: Vec<WebTable>, faces: Vec<WebFaceDir>, coll: bool)
         size += pad4(t.data.len())
         if size > WEB_LIMIT { fail BadWebFont {} }
         t.sum = web_sum(t.data)
+        tables_sum = tables_sum.wrapping_add(t.sum)
     }
     let out = Vec.zeroed_u8(size)
     if coll {
@@ -296,7 +301,8 @@ priv fn sfnt_output(mut tabs: Vec<WebTable>, faces: Vec<WebFaceDir>, coll: bool)
     }
     for t in tabs { out.copy_from_slice(t.dest, t.data, 0, t.data.len()) }
     if !coll && head != 0 {
-        let adj = 0xB1B0_AFBAu32.wrapping_sub(web_sum(out))
+        let whole = web_sum(out.view_of()[0..header_end]).wrapping_add(tables_sum)
+        let adj = 0xB1B0_AFBAu32.wrapping_sub(whole)
         put32(mut out, head + 8, adj)
     }
     out

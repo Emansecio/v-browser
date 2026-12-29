@@ -165,8 +165,12 @@ pub fn dispatch_event(mut rt: js.Runtime, target: Ref, h: Handle, trusted: bool)
     let input = trusted && rt.host.slots.event.cls[i] >= CLS_UI_EVENT && rt.host.slots.event.cls[i] <= CLS_UI_EVENT_END
     let began = if input { Performance_now(rt) } else { 0.0 }
     let activation = pre_activate(mut rt, h, name)
-    for j in 0..len { invoke_step(mut rt, h, event, name, len - j - 1, true) }
-    for j in 0..len { invoke_step(mut rt, h, event, name, j, false) }
+    let prop = base.own(handler_property(name))
+    let on_atom: Option<base.Atom> = if !rt.host.events.input.silent && !prop.is_empty() && prop.len() <= 64 {
+        rt.host.doc.atoms.find("on$prop")
+    } else { .None }
+    for j in 0..len { invoke_step(mut rt, h, event, name, prop, on_atom, len - j - 1, true) }
+    for j in 0..len { invoke_step(mut rt, h, event, name, prop, on_atom, j, false) }
     rt.host.slots.event.at[i].phase = 0
     rt.host.slots.event.at[i].current = js.NULL
     rt.host.slots.event.at[i].path = []
@@ -193,7 +197,7 @@ priv fn matching_listener(l: EventListenerRecord, capture: bool, name: str, time
     .Some((l.callback, l.handler, l.once, l.passive))
 }
 
-priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, pos: u64, capture: bool) {
+priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, prop: str, on_atom: Option<base.Atom>, pos: u64, capture: bool) {
     let i = h.ix
     let step = rt.host.slots.event.at[i].path[pos]
     let at_target = pos == 0 || step.invocation == step.target
@@ -203,7 +207,7 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
     rt.host.slots.event.at[i].target = target
     rt.host.slots.event.at[i].related = related
     if rt.host.slots.event.at[i].stopped { return }
-    sync_handler(mut rt, step.invocation, handler_property(name))
+    if on_atom is .Some(a) { sync_handler_atom(mut rt, step.invocation, prop, a) }
     if Event_is_trusted(rt, h) && (name is "animationstart" | "animationiteration" | "animationend" | "transitionend") {
         let old = legacy_type([], name, true)
         sync_handler(mut rt, step.invocation, handler_property(old))
@@ -220,12 +224,19 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
     if !alias.is_empty() { rt.host.slots.event.at[i].name = base.own(alias) }
     let key = event_key(step.invocation)
     let timed = step.invocation.cls >= CLS_SVG_ANIMATION_ELEMENT && step.invocation.cls <= CLS_SVG_ANIMATION_ELEMENT_END
+    let ran_any = false
+    let recheck = false
     for j in 0..end {
         // `document.open()` in a listener takes all listeners away.
-        if j >= rt.host.events.lists[k].len() || rt.host.events.index.lookup(key) != .Some(k) { break }
+        if recheck {
+            if j >= rt.host.events.lists[k].len() || rt.host.events.index.lookup(key) != .Some(k) { break }
+            recheck = false
+        }
         let .Some((cb, handler, once, passive)) = matching_listener(rt.host.events.lists[k][j], capture, delivered, timed) else { continue }
         rt.host.slots.event.at[i].passive = passive
         if !hears(rt, rt.host.slots.event.at[i].only, cb) { continue }
+        ran_any = true
+        recheck = true
         if once { forget_listener(mut rt.host.events, k, j) }
         let old = rt.host.events.current
         if !step.shadow { rt.host.events.current = event }
@@ -252,7 +263,7 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
         if rt.host.slots.event.at[i].immediate { break }
     }
     if !alias.is_empty() { rt.host.slots.event.at[i].name = base.own(name) }
-    if rt.host.events.depth == 1 { rt.host.events.lists[k].retain { l => !l.removed } }
+    if ran_any && rt.host.events.depth == 1 { rt.host.events.lists[k].retain { l => !l.removed } }
 }
 
 // HTML event handler names are lowercase even for the mixed-case aliases.

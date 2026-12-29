@@ -87,11 +87,11 @@ priv fn gpos_one(d: [u8], f: Font, mut b: Buf, cx: Cx, kind: u32, at: u64, i: u6
             } else { return NONE }
             i + 1
         }
-        2 => pair_pos(d, f, mut b, cx, at, fmt, i)
-        3 => cursive_pos(d, f, mut b, cx, at, i)
-        4 => mark_to_base(d, f, mut b, cx, at, i)
-        5 => mark_to_ligature(d, f, mut b, cx, at, i)
-        6 => mark_to_mark(d, f, mut b, cx, at, i)
+        2 => if b.items.len() < 2 { NONE } else { pair_pos(d, f, mut b, cx, at, fmt, i) }
+        3 => if b.items.len() < 2 { NONE } else { cursive_pos(d, f, mut b, cx, at, i) }
+        4 => if b.items.len() < 2 { NONE } else { mark_to_base(d, f, mut b, cx, at, i) }
+        5 => if b.items.len() < 2 { NONE } else { mark_to_ligature(d, f, mut b, cx, at, i) }
+        6 => if b.items.len() < 2 { NONE } else { mark_to_mark(d, f, mut b, cx, at, i) }
         7 => context_pos(d, f, mut b, cx, at, false, i)
         8 => context_pos(d, f, mut b, cx, at, true, i)
         _ => NONE
@@ -384,6 +384,7 @@ priv fn kern_class(d: [u8], at: u64, g: u32) -> u64 {
 }
 
 priv fn run_kern(d: [u8], f: Font, mut b: Buf, mask: u32) {
+    if b.items.len() < 2 { return }
     let cx = Cx { flag: 8, set_at: 0, mask, value: 0, zwnj: true, zwj: true, per_syll: false, pos: true, depth: 0 }
     let i: u64 = 0
     while i < b.items.len() {

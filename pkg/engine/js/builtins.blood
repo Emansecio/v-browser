@@ -159,8 +159,53 @@ priv fn builtin(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
                 let v = rt.arg(a, i)
                 if v.is_nullish() { continue }
                 let source = rt.to_object(v)?
-                for k in rt.own_keys(source.ix())? {
-                    if rt.get_own(source.ix(), k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                let at = source.ix()
+                let shape = rt.shape_of(at)
+                let s = rt.shapes[shape]
+                if s.class == CLASS_OBJECT && rt.heap[at] & HF_LAZY == 0 && s.flags & (SF_INDEXES | SF_DICT) == 0 && rt.elems(at) == 0 {
+                    let count = s.count
+                    let tbl = s.table
+                    let has_sym = false
+                    for j in 0u32..count {
+                        let p = rt.tables[tbl].props[j]
+                        let k = Key { bits: p.key }
+                        if k.is_symbol() {
+                            if rt.heap[k.ix()] & HF_PRIVATE == 0 { has_sym = true }
+                            continue
+                        }
+                        if !k.is_string() { continue }
+                        if rt.shape_of(at) == shape {
+                            if p.flags & ENUMERABLE == 0 { continue }
+                            let item = if p.flags & ACCESSOR == 0 {
+                                Value { bits: rt.heap[rt.slot_at(at, shape, p.slot)] }
+                            } else { rt.get(source, k)? }
+                            rt.set(o, k, item)?
+                        } else if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                            let item = rt.get(source, k)?
+                            rt.set(o, k, item)?
+                        }
+                    }
+                    if has_sym {
+                        for j in 0u32..count {
+                            let p = rt.tables[tbl].props[j]
+                            let k = Key { bits: p.key }
+                            if !k.is_symbol() || rt.heap[k.ix()] & HF_PRIVATE != 0 { continue }
+                            if rt.shape_of(at) == shape {
+                                if p.flags & ENUMERABLE == 0 { continue }
+                                let item = if p.flags & ACCESSOR == 0 {
+                                    Value { bits: rt.heap[rt.slot_at(at, shape, p.slot)] }
+                                } else { rt.get(source, k)? }
+                                rt.set(o, k, item)?
+                            } else if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                                let item = rt.get(source, k)?
+                                rt.set(o, k, item)?
+                            }
+                        }
+                    }
+                    continue
+                }
+                for k in rt.own_keys(at)? {
+                    if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
                         let item = rt.get(source, k)?
                         rt.set(o, k, item)?
                     }
@@ -197,12 +242,48 @@ priv fn object_string(mut rt: Runtime, this: Value) -> Value fails { Throw } {
 }
 
 priv fn object_list(mut rt: Runtime, o: Value, id: u32) -> Value fails { Throw } {
+    let at = o.ix()
+    let shape = rt.shape_of(at)
+    let s = rt.shapes[shape]
+    if id != 18 && s.class == CLASS_OBJECT && rt.heap[at] & HF_LAZY == 0 && s.flags & (SF_INDEXES | SF_DICT) == 0 && rt.elems(at) == 0 {
+        let count = s.count
+        let tbl = s.table
+        let result = rt.new_array([])
+        let want_sym = id == 24
+        for j in 0u32..count {
+            let p = rt.tables[tbl].props[j]
+            let k = Key { bits: p.key }
+            if want_sym {
+                if !k.is_symbol() || rt.heap[k.ix()] & HF_PRIVATE != 0 { continue }
+            } else {
+                if !k.is_string() { continue }
+            }
+            let name = Value { bits: p.key }
+            if id == 23 || id == 24 { rt.array_push(result, name); continue }
+            if rt.shape_of(at) == shape {
+                if p.flags & ENUMERABLE == 0 { continue }
+                let v = if id == 20 { name }
+                    else if p.flags & ACCESSOR == 0 { Value { bits: rt.heap[rt.slot_at(at, shape, p.slot)] } }
+                    else { rt.get(o, k)? }
+                if id == 22 { v = rt.new_array([name, v]) }
+                rt.array_push(result, v)
+            } else {
+                let .Some(d) = rt.get_own(at, k)? else { continue }
+                if d.flags & ENUMERABLE != 0 {
+                    let v = if id == 20 { name } else { rt.get(o, k)? }
+                    if id == 22 { v = rt.new_array([name, v]) }
+                    rt.array_push(result, v)
+                }
+            }
+        }
+        return result
+    }
     let result = if id == 18 { rt.new_object() } else { rt.new_array([]) }
-    for k in rt.own_keys(o.ix())? {
+    for k in rt.own_keys(at)? {
         if id != 18 && k.is_symbol() != (id == 24) { continue }
         let name = rt.key_value(k)
         if id == 23 || id == 24 { rt.array_push(result, name); continue }
-        let .Some(d) = rt.get_own(o.ix(), k)? else { continue }
+        let .Some(d) = rt.get_own(at, k)? else { continue }
         if id == 18 {
             let v = rt.from_descriptor(d)
             rt.define(result, k, v)

@@ -5,7 +5,7 @@ namespace app
 /// the service calls this only in a worker process.
 pub fn render(job: Job) -> Output needs { std.sys.Host, std.tasks.Tasks, std.sys.Env } {
     let single = web.WorkerFonts.new(false)
-    render_worker(job.clone(), mut single)
+    render_worker(job, mut single)
 }
 
 priv fn render_worker(job: Job, mut cache: web.WorkerFonts) -> Output needs { std.sys.Host, std.tasks.Tasks, std.sys.Env } {
@@ -24,7 +24,7 @@ priv fn render_worker(job: Job, mut cache: web.WorkerFonts) -> Output needs { st
     let trace_turns = job.timings && std.sys.Env.var("BLOOD_LOAD_TRACE") == .Some("1")
     config.trace_transport = trace_turns
     let ready = std.perf.now_ns()
-    let prime = !cache.has_ua() && job.what is .Screenshot | .Markdown | .Text
+    let prime = !cache.has_ua() && job.what is .Screenshot | .Markdown | .Text | .Links | .Extract | .Tables | .Render | .Pdf | .Evaluate
     let (out, finished) = net.with_io_prepared(config, { =>
         let start = std.perf.now_ns()
         let ua = if prime { css.UaCache.parse() } else { css.UaCache.empty() }
@@ -249,6 +249,7 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
         }
         .Markdown | .Text | .Links | .Extract | .Tables => {
             let start = std.perf.now_ns()
+            if !page.host.view.styled && !page.host.o.visuals { page.host.view.css.reader = true }
             page.host.ensure_style()
             if job.timings { page.host.clock.add("extraction style", (std.perf.now_ns() - start) / 1000) }
             page.host.clock.start()
@@ -365,6 +366,7 @@ priv fn net_config(job: Job) -> net.Config fails { web.LoadError } {
     let c = net.Config {
         windows_roots: std.os.target() is .Windows
         prefer_markdown: job.what is .Markdown && job.prefer_markdown
+        cache_bytes: 4_194_304
         user_agent: job.user_agent.clone(), insecure: job.insecure, allow_private: job.allow_private, allow_file: job.allow_file
         http2: job.http2, clock_ms: job.clock_ms, no_proxy: job.no_proxy.clone(), browser_proxy: job.browser_proxy, host_rules: job.host_rules.clone(), block_hosts: job.block_hosts.clone(), timeout_ms: job.timeout_ms
     }

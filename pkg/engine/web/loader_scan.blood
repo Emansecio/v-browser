@@ -48,7 +48,7 @@ pub fn Host.inserted(mut h: Host, top: base.NodeId) {
             if h.doc.is_element(at, base.atom.IMG) && h.o.scripts {
                 if !h.view.csp.is_empty() && h.doc.has_attr(at, base.atom.STYLE) { csp_style_attribute(mut h, at) }
                 image_connected(mut h, at, top)
-            } else { discover(mut h, at) }
+            } else { discover_inner(mut h, at, true) }
             queue_autofocus(mut h, at)
             if is_script(h.doc, at) { queue_script(mut h, at, false) }
         }
@@ -93,14 +93,24 @@ priv fn find_base(mut h: Host) {
     }
 }
 
+@inline
+priv fn is_loader_attr(name: base.Atom) -> bool {
+    name == base.atom.HREF || name == base.atom.SRC || name == base.atom.SRCSET || name == base.atom.SIZES ||
+    name == base.atom.SRCDOC || name == base.atom.POSTER || name == base.atom.DATA || name == base.atom.TYPE ||
+    name == base.atom.REL || name == base.atom.MEDIA || name == base.atom.DISABLED || name == base.atom.LOADING ||
+    name == base.atom.NAME || name == base.atom.CROSSORIGIN || name == base.atom.REFERRERPOLICY
+}
+
 /// An attribute of `n` changed: load again what it names.
 pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
     pop_attribute(mut h, n, name)
     if name == base.atom.STYLE && !h.view.csp.is_empty() { csp_style_attribute(mut h, n) }
     selection_attribute(mut h.doc, n, name)
     if name == base.atom.WIDTH || name == base.atom.HEIGHT { canvas_resized(mut h, n) }
-    let attached = connected(h.doc,n)
     let tag = h.doc.nodes[n.ix].name
+    let is_svg = h.doc.nodes[n.ix].ns is .Svg
+    if !is_svg && tag != base.atom.META && !is_loader_attr(name) { return }
+    let attached = connected(h.doc,n)
     if tag == base.atom.META && attached { h.view.phone_dirty = true }
     if name == base.atom.DISABLED && tag == base.atom.LINK && !h.doc.has_attr(n, name) { let _ = h.view.enabled_links.insert(n.ix) }
     // Attached or not, and also without a visual output: a script can wait for `load` before it inserts.
@@ -110,12 +120,12 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
         return
     }
     if !attached { return }
-    if h.doc.at(n).ns is .Svg { timing_attribute(mut h, n, name) }
+    if is_svg { timing_attribute(mut h, n, name) }
     if name == base.atom.HREF && tag == base.atom.BASE && h.doc.at(n).ns is .Html && h.doc.root_of(n) == h.doc.root {
         if h.view.base_node.is_none() { take_base(mut h, n) } else { find_base(mut h) }
         return
     }
-    if name == base.atom.HREF && h.doc.at(n).ns is .Svg {
+    if name == base.atom.HREF && is_svg {
         if tag == base.atom.USE { svg_instance(mut h,n) }
         if tag == base.atom.IMAGE { svg_image(mut h,n) }
         return
@@ -160,7 +170,7 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
             if h.view.sheets[i].owner == n { h.view.sheets[i].dead = true }
         }
         h.view.sheets_dirty = true
-        discover(mut h, n)
+        discover_inner(mut h, n, true)
         return
     }
     if tag == base.atom.SOURCE && (name == base.atom.SRCSET || name == base.atom.SIZES || name == base.atom.MEDIA || name == base.atom.TYPE) {
@@ -177,7 +187,7 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
         return
     }
     if name == base.atom.SRC || name == base.atom.SRCSET || name == base.atom.SIZES || name == base.atom.SRCDOC || name == base.atom.POSTER {
-        discover(mut h, n)
+        discover_inner(mut h, n, true)
     }
 }
 
@@ -198,24 +208,27 @@ priv fn same_sheet(h: Host, n: base.NodeId) -> bool {
 }
 
 /// Start what one element needs. Harmless to repeat: what is already loading isn't asked for again.
-priv fn discover(mut h: Host, n: base.NodeId) {
+priv fn discover(mut h: Host, n: base.NodeId) { discover_inner(mut h, n, false) }
+
+priv fn discover_inner(mut h: Host, n: base.NodeId, known_connected: bool) {
     if !h.view.csp.is_empty() && h.doc.has_attr(n, base.atom.STYLE) { csp_style_attribute(mut h, n) }
     let tag = h.doc.nodes[n.ix].name
     match h.doc.nodes[n.ix].ns {
         .Html => {}
         .Svg => {
-            if tag == base.atom.SVG && h.o.scripts && connected(h.doc,n) { start_svg_clock(mut h,n) }
-            if tag == base.atom.STYLE && connected(h.doc, n) { add_style(mut h, n, false) }
-            if tag == base.atom.USE && connected(h.doc,n) { svg_instance(mut h,n) }
-            if connected(h.doc, n) { note_timed(mut h, n) }
-            if tag == base.atom.IMAGE && connected(h.doc, n) { svg_image(mut h, n) }
+            if !known_connected && !connected(h.doc, n) { return }
+            if tag == base.atom.SVG && h.o.scripts { start_svg_clock(mut h,n) }
+            if tag == base.atom.STYLE { add_style(mut h, n, false) }
+            if tag == base.atom.USE { svg_instance(mut h,n) }
+            note_timed(mut h, n)
+            if tag == base.atom.IMAGE { svg_image(mut h, n) }
             return
         }
         _ => return
     }
     if tag == base.atom.DIALOG && h.doc.has_attr(n, base.atom.OPEN) { dialog_connected(mut h, n) }
     if tag == base.atom.IMG || tag == base.atom.INPUT || tag == base.atom.VIDEO {
-        if h.o.visuals && connected(h.doc, n) {
+        if h.o.visuals && (known_connected || connected(h.doc, n)) {
             // The scan also comes past what scripts made: `decide_images` has seen to that, or will.
             if tag == base.atom.IMG && undecided_image(h, n) { return }
             if tag == base.atom.IMG && waits_for_view(h, n) {
@@ -225,21 +238,23 @@ priv fn discover(mut h: Host, n: base.NodeId) {
             }
         }
     } else if tag == base.atom.LINK {
-        if h.o.styles && connected(h.doc, n) { add_link(mut h, n) }
+        if h.o.styles && (known_connected || connected(h.doc, n)) { add_link(mut h, n) }
     } else if tag == base.atom.STYLE {
-        if h.o.styles && connected(h.doc, n) { add_style(mut h, n, false) }
+        if h.o.styles && (known_connected || connected(h.doc, n)) { add_style(mut h, n, false) }
     } else if tag == base.atom.OBJECT || tag == base.atom.EMBED {
-        if connected(h.doc, n) { add_object(mut h, n) }
+        if known_connected || connected(h.doc, n) { add_object(mut h, n) }
     } else if tag == base.atom.IFRAME || tag == base.atom.FRAME {
-        if connected(h.doc, n) { add_frame(mut h, n) }
+        if known_connected || connected(h.doc, n) { add_frame(mut h, n) }
     } else if tag == base.atom.BASE && h.doc.root_of(n) == h.doc.root {
-        if h.doc.has_attr(n, base.atom.HREF) && connected(h.doc, n) && (h.view.base_node.is_none() || h.doc.precedes(n, h.view.base_node)) { take_base(mut h, n) }
+        if h.doc.has_attr(n, base.atom.HREF) && (known_connected || connected(h.doc, n)) && (h.view.base_node.is_none() || h.doc.precedes(n, h.view.base_node)) { take_base(mut h, n) }
     } else if tag == base.atom.META && h.doc.root_of(n) == h.doc.root {
         h.view.phone_dirty = true
-        if connected(h.doc, n) && std.text.eq_ignore_ascii_case(attr_or_empty(h.doc, n, base.atom.HTTP_EQUIV), "content-security-policy") { csp_meta(mut h, n) }
-        if connected(h.doc, n) && std.text.eq_ignore_ascii_case(attr_or_empty(h.doc, n, base.atom.HTTP_EQUIV), "refresh") && h.view.refresh is .None {
-            if parse_refresh(attr_or_empty(h.doc, n, base.atom.CONTENT)) is .Some(r) {
-                if h.resolve(r.url) is .Some(u) { h.view.refresh = .Some((r.seconds, u.clone())); h.view.arrival = .Replace }
+        if known_connected || connected(h.doc, n) {
+            if std.text.eq_ignore_ascii_case(attr_or_empty(h.doc, n, base.atom.HTTP_EQUIV), "content-security-policy") { csp_meta(mut h, n) }
+            if std.text.eq_ignore_ascii_case(attr_or_empty(h.doc, n, base.atom.HTTP_EQUIV), "refresh") && h.view.refresh is .None {
+                if parse_refresh(attr_or_empty(h.doc, n, base.atom.CONTENT)) is .Some(r) {
+                    if h.resolve(r.url) is .Some(u) { h.view.refresh = .Some((r.seconds, u.clone())); h.view.arrival = .Replace }
+                }
             }
         }
     }
@@ -464,11 +479,11 @@ priv fn start_sheet(mut h: Host, move slot: SheetSlot) -> u32 {
 /// Parse a sheet's text into its slot and start its imports.
 priv fn sheet_text(mut h: Host, ix: u32, text: str, base_url: str) {
     let start = now()
-    if h.o.visuals { h.view.sheets[ix].faces = face_rules(text, base_url) }
     let depth = h.view.sheets[ix].depth
-    let wanted = import_urls(text)
     h.view.sheets[ix].cascade_index = NO_SLOT
     h.view.sheets[ix].sheet = memo_sheet(mut h.font.assets,text,base_url,h.doc.quirks,h.o.reader)
+    if h.o.visuals { h.view.sheets[ix].faces = face_rules_of(h.view.sheets[ix].sheet, base_url) }
+    let wanted = import_urls_of(h.view.sheets[ix].sheet)
     h.cssom.editions += 1
     h.view.sheets[ix].edition = h.cssom.editions
     h.clock.add("css parse", (now() - start) / 1000)
@@ -682,6 +697,7 @@ priv fn may_import(text: str) -> bool {
 priv fn import_urls(text: str) -> Vec<(str, str, css.ImportParts)> {
     let out: Vec<(str, str, css.ImportParts)> = []
     if !may_import(text) { return out }
+    if !has_ascii_ci(text, "import") && !text.contains("\\") { return out }
     let s = css.tokenize(text)
     let end = s.toks.len().to_u32() - 1
     let i = unspace(s, 0, end)
@@ -700,6 +716,24 @@ priv fn import_urls(text: str) -> Vec<(str, str, css.ImportParts)> {
             }
         }
         i = unspace(s, i + 1, end)
+    }
+    out
+}
+
+priv fn import_urls_of(sheet: css.Sheet) -> Vec<(str, str, css.ImportParts)> {
+    let out: Vec<(str, str, css.ImportParts)> = []
+    for at in sheet.at_rules {
+        if !at.in_import_header || at.has_body || at.name != "import" || at.prelude.is_empty() { continue }
+        let s = css.tokenize(at.prelude)
+        let end = s.toks.len().to_u32() - 1
+        let a = unspace(s, 0, end)
+        if a >= end { continue }
+        let z = css.skip_one(s, a, end)
+        let path = if s.toks[a].kind is .Func && lower(css.tok_text(s, a)) == "url" { unspace(s, a + 1, z) } else { a }
+        if path < z && s.toks[path].kind is .Url | .Str {
+            let parts = css.import_parts(s.text[s.toks[a].ufrom_start()..s.toks[end].ufrom_start()])
+            out.push((css.tok_text(s, path), parts.media.clone(), move parts))
+        }
     }
     out
 }

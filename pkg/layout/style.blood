@@ -176,6 +176,8 @@ pub struct Cached {
     pub w: f32, pub h: f32, pub cw: f32, pub ch: f32, pub def: bool, pub out: f32, pub content: f32 = 0.0
     /// Measured as if the box's own height were auto.
     pub loose: bool = false
+    /// 0 unknown, 1 subtree independent of parent definite height, 2 depends on parent height.
+    pub h_dep: u8 = 0
 }
 
 /// One of a box's earlier sizes, and where the one before it is in `Ctx.history`.
@@ -291,6 +293,7 @@ pub struct Ctx {
     pub w: Vec<Work>
     pub measures:Vec<Cached> = []
     pub history:Vec<Remembered> = []
+    priv dep_stack:Vec<u32> = []
     /// Boxes laid out so far, again counted again. See `Ctx.spent`.
     pub work:u64 = 0
     /// The place of each box in `t.grids`.
@@ -373,7 +376,9 @@ pub fn Ctx.dim(c: Ctx, d: css.Dim, whole: f32) -> f32 {
     }
 }
 
+@inline
 pub fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline
 pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
 /// `v`, or `other` when `v` is NaN.
@@ -381,6 +386,7 @@ pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 pub fn or_else(v: f32, other: f32) -> f32 { if v.is_nan() { other } else { v } }
 
 /// `x` when it's an ordinary number, else 0; and never so big that sums lose their meaning.
+@inline
 pub fn sane(x: f32) -> f32 {
     if x.is_nan() { return 0.0 }
     if x > 33_554_428.0 { return 33_554_428.0 }
@@ -391,14 +397,18 @@ pub fn sane(x: f32) -> f32 {
 /// A length as Chrome lays it out: whole 64ths of a px, cut towards zero. What misses a whole one only by
 /// the rounding before it counts as that: single precision, or an easing kept as text with six digits
 /// (an animation's 299.9998).
+@inline
 priv fn in_units(x: f32) -> f32 {
     let v = x * 64.0
     let near = v.round()
     (if (v - near).abs() < 0.03 { near } else if v < 0.0 { v.ceil() } else { v.floor() }) / 64.0
 }
 
+@inline
 priv fn is_pct(l: css.Len) -> bool { l is .Pct(_) | .Calc { .. } | .Expr(_) }
+@inline
 priv fn dim_pct(d: css.Dim) -> bool { d is .Len(l) && is_pct(l) }
+@inline
 priv fn auto_pct(d: css.LenAuto) -> bool { d is .Len(l) && is_pct(l) }
 
 /// Match paint's device-pixel border widths before measuring any

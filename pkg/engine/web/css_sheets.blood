@@ -234,7 +234,7 @@ priv fn flatten(mut h: Host, id: u32) {
         h.cssom.sheets[id].flat = .Some(move flat)
         return
     }
-    if h.o.visuals { h.view.sheets[slot].faces = face_rules(text, from) }
+    if h.o.visuals { h.view.sheets[slot].faces = face_rules_of(flat, from) }
     h.view.sheets[slot].sheet = move flat
     h.view.sheets[slot].edition = h.cssom.editions
 }
@@ -467,20 +467,14 @@ pub fn CSSStyleSheet_replace(mut rt: js.Runtime, this: Handle, text: str) -> js.
 
 // -- Rules in a sheet or a group ------------------------------------------------------------------------
 
-priv fn rules_in(h: Host, of: RulesOf) -> Vec<u32> {
-    match of { .None => [], .Sheet(s) => h.cssom.sheets[s].rules.clone(), .Rule(r) => h.cssom.rules[r].kids.clone() }
+priv fn rules_len(h: Host, of: RulesOf) -> u64 {
+    match of { .None => 0, .Sheet(s) => h.cssom.sheets[s].rules.len(), .Rule(r) => h.cssom.rules[r].kids.len() }
 }
-priv fn put_rules(mut h: Host, of: RulesOf, move list: Vec<u32>) {
+priv fn rule_at_index(h: Host, of: RulesOf, index: u64) -> Option<u32> {
     match of {
-        .None => {}
-        .Sheet(s) => {
-            h.cssom.sheets[s].rules = move list
-            touch(mut h, s)
-        }
-        .Rule(r) => {
-            h.cssom.rules[r].kids = move list
-            touch(mut h, h.cssom.rules[r].sheet)
-        }
+        .None => .None
+        .Sheet(s) => if index < h.cssom.sheets[s].rules.len() { .Some(h.cssom.sheets[s].rules[index]) } else { .None }
+        .Rule(r) => if index < h.cssom.rules[r].kids.len() { .Some(h.cssom.rules[r].kids[index]) } else { .None }
     }
 }
 priv fn grouping_context(h:Host,rule:u32) -> str {
@@ -493,8 +487,8 @@ priv fn grouping_context(h:Host,rule:u32) -> str {
     "group"
 }
 pub fn insert_rule(mut rt: js.Runtime, of: RulesOf, text: str, index: u32) -> u32 fails { js.Throw } {
-    let list = rules_in(rt.host, of)
-    if index > list.len() { fail dom_error(mut rt, "IndexSizeError", "The index provided ($index) is larger than the maximum index (${list.len()}).") }
+    let len = rules_len(rt.host, of)
+    if index > len { fail dom_error(mut rt, "IndexSizeError", "The index provided ($index) is larger than the maximum index ($len).") }
     let parent = if of is .Rule(r) { r } else { NO_SLOT }
     let kind = if parent == NO_SLOT { "" } else { grouping_context(rt.host,parent) }
     let raw = css.parse_rule(text, kind)
@@ -509,46 +503,63 @@ pub fn insert_rule(mut rt: js.Runtime, of: RulesOf, text: str, index: u32) -> u3
     let .Some(one) = raw else { fail dom_error(mut rt, "SyntaxError", "Failed to parse the rule '$text'.") }
     let sheet = match of { .Sheet(s) => s, .Rule(r) => rt.host.cssom.rules[r].sheet, .None => NO_SLOT }
     if one.name == "import" && sheet != NO_SLOT && rt.host.cssom.sheets[sheet].made { fail dom_error(mut rt, "SyntaxError", "Can't insert @import rules into a constructed stylesheet.") }
-    if parent == NO_SLOT { order_ok(mut rt, list, one.name, one.block, index)? }
+    if parent == NO_SLOT { order_ok(mut rt, of, len, one.name, one.block, index)? }
     let id = keep_rule(mut rt.host, one, sheet, parent)
-    let next: Vec<u32> = []
-    for i in 0..list.len() {
-        if i == index.to_u64() { next.push(id) }
-        next.push(list[i])
+    match of {
+        .None => {}
+        .Sheet(s) => {
+            if index.to_u64() == len { rt.host.cssom.sheets[s].rules.push(id) }
+            else { let _ = try rt.host.cssom.sheets[s].rules.insert(index.to_u64(), id) }
+            touch(mut rt.host, s)
+        }
+        .Rule(r) => {
+            if index.to_u64() == len { rt.host.cssom.rules[r].kids.push(id) }
+            else { let _ = try rt.host.cssom.rules[r].kids.insert(index.to_u64(), id) }
+            touch(mut rt.host, rt.host.cssom.rules[r].sheet)
+        }
     }
-    if index.to_u64() == list.len() { next.push(id) }
-    put_rules(mut rt.host, of, move next)
     index
 }
 /// `@layer a;` may stand anywhere, imports before namespaces, and both before everything else.
-priv fn order_ok(mut rt: js.Runtime, list: [u32], name: str, block: bool, index: u32) fails { js.Throw } {
+priv fn order_ok(mut rt: js.Runtime, of: RulesOf, len: u64, name: str, block: bool, index: u32) fails { js.Throw } {
     let rank: u32 = if name == "layer" && !block { 0 } else if name == "import" { 1 } else if name == "namespace" { 2 } else { 3 }
-    for i in 0..list.len() {
-        let r: view RuleNode = rt.host.cssom.rules[list[i]]
+    // Appending an ordinary rule (rank 3) at the end, or inserting `@layer a;` (rank 0) anywhere,
+    // can never violate @import/@namespace ordering.
+    if rank == 0 || (rank == 3 && index.to_u64() == len) { return }
+    for i in 0..len {
+        let rid = rule_at_index(rt.host, of, i) ?? continue
+        let r: view RuleNode = rt.host.cssom.rules[rid]
         let other: u32 = if r.name == "layer" && !r.block { 0 } else if r.name == "import" { 1 } else if r.name == "namespace" { 2 } else { 3 }
-        if other == 0 || rank == 0 { continue }
+        if other == 0 { continue }
         if name == "namespace" && other == 3 { fail dom_error(mut rt, "InvalidStateError", "Failed to insert the rule") }
         let before = i < index.to_u64()
         if before && other > rank || !before && other < rank { fail dom_error(mut rt, "HierarchyRequestError", "Failed to insert the rule") }
     }
 }
 pub fn delete_rule(mut rt: js.Runtime, of: RulesOf, index: u32) fails { js.Throw } {
-    let list = rules_in(rt.host, of)
-    if index >= list.len() { fail dom_error(mut rt, "IndexSizeError", if list.is_empty() { "Style sheet is empty (length 0)." } else { "The index provided ($index) is larger than the maximum index (${list.len() - 1})." }) }
-    if rt.host.cssom.rules[list[index]].name == "namespace" {
-        for r in list {
+    let len = rules_len(rt.host, of)
+    if index >= len { fail dom_error(mut rt, "IndexSizeError", if len == 0 { "Style sheet is empty (length 0)." } else { "The index provided ($index) is larger than the maximum index (${len - 1})." }) }
+    let rid = rule_at_index(rt.host, of, index.to_u64()) ?? return
+    if rt.host.cssom.rules[rid].name == "namespace" {
+        for i in 0..len {
+            let r = rule_at_index(rt.host, of, i) ?? continue
             let n: view str = rt.host.cssom.rules[r].name
             if n != "namespace" && n != "import" && n != "layer" { fail dom_error(mut rt, "InvalidStateError", "Failed to delete the rule") }
         }
     }
-    drop_rule(mut rt.host, list[index])
-    let _ = try list.remove(index.to_u64())
-    put_rules(mut rt.host, of, move list)
+    drop_rule(mut rt.host, rid)
+    match of {
+        .None => {}
+        .Sheet(s) => { let _ = try rt.host.cssom.sheets[s].rules.remove(index.to_u64()); touch(mut rt.host, s) }
+        .Rule(r) => { let _ = try rt.host.cssom.rules[r].kids.remove(index.to_u64()); touch(mut rt.host, rt.host.cssom.rules[r].sheet) }
+    }
 }
-pub fn CSSRuleList_length(rt: js.Runtime, this: Handle) -> u32 { rules_in(rt.host, rt.host.slots.css_rule_list.at[this.ix].of).len().to_u32() }
+pub fn CSSRuleList_length(rt: js.Runtime, this: Handle) -> u32 { rules_len(rt.host, rt.host.slots.css_rule_list.at[this.ix].of).to_u32() }
 pub fn CSSRuleList_item(mut rt: js.Runtime, this: Handle, index: u32) -> Handle {
-    let list = rules_in(rt.host, rt.host.slots.css_rule_list.at[this.ix].of)
-    if index >= list.len() { NO_HANDLE } else { rule_handle(mut rt, list[index]) }
+    match rule_at_index(rt.host, rt.host.slots.css_rule_list.at[this.ix].of, index.to_u64()) {
+        .Some(rid) => rule_handle(mut rt, rid)
+        .None => NO_HANDLE
+    }
 }
 
 // -- MediaList -------------------------------------------------------------------------------------------

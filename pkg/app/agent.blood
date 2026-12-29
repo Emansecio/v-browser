@@ -65,15 +65,17 @@ priv fn agent_start(args:Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Host, 
     let cfg = tool_config(opts.flags)?
     let signals = std.sys.Signals.open([.Term,.Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let f = Front { cfg:move cfg,poller:std.sys.Poll.open()?,port:0,browser_id:uuid(),by_sid:Map.new(),env:[],scratch:std.bytes.Bytes.zeroed(262144) }
+    let f = Front { cfg:move cfg,poller:std.sys.Poll.open()?,port:0,browser_id:uuid(),by_sid:Map.new(),env:safe_page_env(),scratch:std.bytes.Bytes.zeroed(262144) }
     defer {
         for t in 0..f.targets.len() { stop_page(mut f,t) }
+        while !f.spares.is_empty() { discard_spare(mut f,0) }
         for k in 0..f.dead.len() { let pid = f.dead[k]; let st = std.sys.SpawnStatus { value:0 }; let _ = std.sys.ProcSys.wait(pid,mut st,0) ?? 0 }
         std.sys.Poll.close(mut f.poller) ?? ()
     }
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
         std.sys.Poll.register_fd(mut f.poller,fd,std.sys.Token { raw:TAG_SIGNAL },std.sys.Interest.of(.Readable))?
     }
+    prime_pool(mut f)
     f.sessions.push(Sess { live:false,sid:"",kind:.Browser,peer:std.u64.MAX })
     let browser = tool_browser(mut f) ?? fail bad("Could not start browser")
     let a = Agent { browser,trace:opts.trace,opts }
@@ -101,10 +103,13 @@ priv fn agent_reply(mut f:Front,t:u64,v:std.json.Value) {
 
 priv fn agent_poll(mut f:Front,signals:std.sys.SignalWatcher,wait:u64) -> bool needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { std.sys.IoError } {
     reap(mut f)
+    expire_spares(mut f)
+    assign_waiters(mut f)
     // Frames to pages wait in their buffers until the loop sleeps, here as in `front_loop`.
     flush_owed(mut f)
+    let span = if !f.queue.is_empty() { std.num.min(wait, 2_000_000) } else { wait }
     let events:Vec<std.sys.PollEvent> = []
-    let _ = std.sys.Poll.wait(mut f.poller,mut events,.Some(wait))?
+    let _ = std.sys.Poll.wait(mut f.poller,mut events,.Some(span))?
     for e in events {
         let tag = e.token.raw
         if tag == TAG_INPUT { f.local_input = true; continue }
@@ -115,9 +120,12 @@ priv fn agent_poll(mut f:Front,signals:std.sys.SignalWatcher,wait:u64) -> bool n
                 return false
             }
         }
+        if tag & TAG_SPARE != 0 { spare_event(mut f, e); continue }
         let t = tag & 0xFF_FFFF
         if tag & TAG_TARGET != 0 && t < f.targets.len() && f.targets[t].tag == tag && f.targets[t].fd >= 0 { page_event(mut f,t,e) }
     }
+    assign_waiters(mut f)
+    flush_owed(mut f)
     true
 }
 
@@ -132,7 +140,7 @@ priv fn agent_call(mut f:Front,mut a:Agent,signals:std.sys.SignalWatcher,name:st
         let why = tool_validate(t,args)
         if why != "" || !agent_allowed(f.cfg.tool_policy,name) || !a.browser.masks.is_empty() { return tool_bad("Search disabled or invalid arguments.") }
         let origins = f.cfg.page.allow_origins.clone(); f.local_result = .Some(agent_search(mut a,origins,signals,args))
-    } else { f.local_result = tools_call(mut f,mut a.browser,seq,name,args) }
+    } else { f.local_result = tools_call(mut f,mut a.browser,seq,name,args,a.recording) }
     f.local_target = a.browser.active.clone()
     let note = agent_note(name,!a.trace && a.opts.verbosity != "quiet")
     while f.local_result.is_none() {
@@ -156,7 +164,9 @@ priv fn agent_call(mut f:Front,mut a:Agent,signals:std.sys.SignalWatcher,name:st
     if !a.cancelled { a.stuck = "" }
     f.local_call = 0
     let raw = std.mem.take(mut f.local_result) ?? return tool_bad("Missing result")
-    let r = tool_output(a.browser,raw)
+    let popup_note = tool_popup_note(f, mut a.browser)
+    let r = tool_output(a.browser,move raw)
+    if popup_note != "" { r.text.push(tool_mask(popup_note,a.browser.masks)) }
     if !a.hidden.is_empty() { r.text = tool_mask(r.text,a.hidden) }
     if !r.failed && a.recording { agent_record(mut a,name,args,r.replay) }
     if a.trace {

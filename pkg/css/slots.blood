@@ -20,7 +20,7 @@ priv fn reach(st:Styles, mut live:Vec<bool>, mut todo:Vec<u32>, id:u32) {
     todo.push(id)
     while todo.try_pop() is .Some(at) {
         let r = st.resolved[at]
-        for next in [r.parent,r.var_source,r.var_parent,st.family.lookup(at) ?? NO_STYLE,st.starts.lookup(at) ?? NO_STYLE] {
+        for next in [r.parent,r.inh_key,r.var_source,r.var_parent,st.family.lookup(at) ?? NO_STYLE,st.starts.lookup(at) ?? NO_STYLE] {
             if next < live.len() && !live[next] { live[next] = true; todo.push(next) }
         }
     }

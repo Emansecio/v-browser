@@ -334,6 +334,8 @@ pub linear struct Runtime {
     pub random: u64
     /// Set from supplied TZif bytes before running scripts. UTC unless configured.
     pub date_zone: js.date.Zone = js.date.Zone.utc()
+    /// Reusable bytecode compiler scratch state (non-reentrant).
+    priv builder: Builder = Builder {}
 }
 
 // -- Arguments ------------------------------------------------------------------------------------
@@ -464,7 +466,8 @@ pub fn Runtime.global(rt: Runtime) -> Value { rt.proto(P_GLOBAL) }
 
 /// `{}`.
 pub fn Runtime.new_object(mut rt: Runtime) -> Value {
-    let shape = rt.root_shape(rt.proto(P_OBJECT).ix(), CLASS_OBJECT, 0, 4)
+    let cached = if rt.realm < rt.realms.len() { rt.realms[rt.realm].object_shape } else { 0 }
+    let shape = if cached != 0 { cached } else { rt.root_shape(rt.proto(P_OBJECT).ix(), CLASS_OBJECT, 0, 4) }
     Value.object(rt.new_cell(shape))
 }
 
@@ -491,7 +494,8 @@ pub fn Runtime.new_array(mut rt: Runtime, items: [Value]) -> Value {
 
 /// An array of length `n`, all holes, with room for them.
 pub fn Runtime.new_array_sized(mut rt: Runtime, n: u32) -> Value {
-    let shape = rt.root_shape(rt.proto(P_ARRAY).ix(), CLASS_ARRAY, 1, 0)
+    let cached = if rt.realm < rt.realms.len() { rt.realms[rt.realm].array_shape } else { 0 }
+    let shape = if cached != 0 { cached } else { rt.root_shape(rt.proto(P_ARRAY).ix(), CLASS_ARRAY, 1, 0) }
     let o = rt.new_cell(shape)
     rt.set_array_len(o, n)
     if n > 0 && n <= 0x0010_0000 {
@@ -687,12 +691,17 @@ const NATIVE_SAFE: u32 = 2
 priv const NATIVE_NODE_GETTER: u32 = 4
 
 priv fn native_cell(mut rt: Runtime, m: u32, id: u32, len: u32, flags: u32, name: Value, state: [Value]) -> Value {
-    let shape = rt.root_shape(rt.proto(P_FUNCTION).ix(), CLASS_NATIVE, 2 + state.len().to_u32(), 0)
+    let n = state.len()
+    let shape = if n < 5 && rt.realm < rt.realms.len() && rt.realms[rt.realm].native_shapes[n] != 0 {
+        rt.realms[rt.realm].native_shapes[n]
+    } else {
+        rt.root_shape(rt.proto(P_FUNCTION).ix(), CLASS_NATIVE, 2 + n.to_u32(), 0)
+    }
     let o = rt.new_cell(shape)
     let raw = m.to_u64() | (id.to_u64() << 12) | (std.num.min(len, 255).to_u64() << 28) | (flags.to_u64() << 36) | (rt.realm.to_u64() << 40)
     rt.set_val(o + 2, Value.raw(raw))
     rt.set_val(o + 3, name)
-    for i in 0..state.len() { rt.set_val(o + 4 + i.to_u32(), state[i]) }
+    for i in 0..n { rt.set_val(o + 4 + i.to_u32(), state[i]) }
     rt.heap[o] |= HF_LAZY
     Value.object(o)
 }

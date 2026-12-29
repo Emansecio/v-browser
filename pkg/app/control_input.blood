@@ -93,20 +93,22 @@ priv fn click_contains(d: dom.Document, root: base.NodeId, target: base.NodeId) 
 
 /// Check the intended frame path, not just the innermost hit. A covering
 /// iframe in any of these documents is an overlay, not a frame to enter.
-priv fn click_reachable(mut p: web.Page, a: NodeAt, center: base.Point) -> bool fails { DriverError } {
+priv fn click_reachable(mut p: web.Page, a: NodeAt, center: base.Point) -> Option<(NodeAt, base.Point)> fails { DriverError } {
     defer { p.host.enter(p.top) }
     let path: Vec<NodeAt> = [a]
     let doc = a.doc
     while doc != p.top {
-        if path.len() > 32 { return false }
+        if path.len() > 32 { return .None }
         p.host.enter(doc)
         doc = p.host.view.parent
-        if doc == web.NO_SLOT { return false }
+        if doc == web.NO_SLOT { return .None }
         path.push(NodeAt { doc, node: p.host.view.owner })
     }
     let local = center
     let covered = false
     let i = path.len()
+    let hit_node = NodeAt { doc: p.top, node: base.NO_NODE }
+    let hit_local = center
     while i > 0 {
         i -= 1
         let expected = path[i]
@@ -128,24 +130,26 @@ priv fn click_reachable(mut p: web.Page, a: NodeAt, center: base.Point) -> bool 
                     if click_contains(p.host.doc, expected.node, n) { underneath = true; break }
                 }
             }
-            if !underneath { return false }
+            if !underneath { return .None }
             covered = true
         }
+        hit_node = NodeAt { doc: expected.doc, node: target }
+        hit_local = local
         // Even a covered frame may have a clipped target inside it. Give
         // scrolling a chance to expose that target before reporting an overlay.
-        if i != 0 { local = web.into_frame(mut p.host, expected.node, local) ?? return false }
+        if i != 0 { local = web.into_frame(mut p.host, expected.node, local) ?? return .None }
     }
     if covered { fail wd_error("element click intercepted", "Another element covers the center") }
-    true
+    .Some((hit_node, hit_local))
 }
 
 /// Intersecting the viewport isn't enough: an ancestor's scrollport can
 /// still clip the target. Recompute the center after scrolling.
-priv fn click_center(mut p: web.Page, a: NodeAt) -> base.Point fails { DriverError } {
+priv fn click_center(mut p: web.Page, a: NodeAt) -> (base.Point, NodeAt, base.Point) fails { DriverError } {
     for attempt in 0..2 {
         if attempt != 0 { control_scroll(mut p, a) }
         let .Some(center) = (try element_center(mut p, a)).ok() else { continue }
-        if click_reachable(mut p, a, center)? { return center }
+        if click_reachable(mut p, a, center)? is .Some((hn, hl)) { return (center, hn, hl) }
     }
     fail inactive()
 }
@@ -200,10 +204,30 @@ priv fn element_input(mut c: Cdp, mut p: web.Page, a: NodeAt, action: str, v: st
     } else { false }
     if action == "clear" && (cannot_clear || disabled || readonly || !(tag is "input" | "textarea") && !editable) { fail wd_error("invalid element state", "Not editable") }
     if action == "click" {
-        let center = click_center(mut p, a)?
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            let msg = "{\"type\":\"$kind\",\"x\":${num(center.x.to_f64())},\"y\":${num(center.y.to_f64())},\"button\":\"left\",\"clickCount\":1}"
-            mouse_command(mut c, mut p, std.json.Value.parse(msg) ?? .Null) ?? fail inactive()
+        let (center, hn, hl) = click_center(mut p, a)?
+        if c.input.touch_mouse {
+            for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+                let msg = "{\"type\":\"$kind\",\"x\":${num(center.x.to_f64())},\"y\":${num(center.y.to_f64())},\"button\":\"left\",\"clickCount\":1}"
+                mouse_command(mut c, mut p, std.json.Value.parse(msg) ?? .Null) ?? fail inactive()
+            }
+            return "null"
+        }
+        let cached: Option<(NodeAt, base.Point)> = .Some((hn, hl))
+        for step in 0..3 {
+            let doc_id = match cached { .Some((na, _)) => na.doc, .None => p.top }
+            p.host.enter(doc_id)
+            let s0 = p.host.doc.shape
+            let sc0 = p.host.view.scroll
+            let kind = match step { 0 => "mouseMoved", 1 => "mousePressed", _ => "mouseReleased" }
+            let btns: u16 = if step == 1 { 1 } else { 0 }
+            let pair = mouse_dispatch_hit(mut c, mut p, kind, center.x, center.y, 0, btns, 1, cached)
+            if step < 2 {
+                if pair.0.doc < p.host.documents() {
+                    p.host.enter(pair.0.doc)
+                    let unchanged = !p.host.view.layout_dirty && p.host.view.styled && p.host.doc.shape == s0 && p.host.view.scroll == sc0 && !p.host.view.gone
+                    cached = if unchanged { .Some(pair) } else { .None }
+                } else { cached = .None }
+            }
         }
         return "null"
     }

@@ -141,6 +141,8 @@ pub struct Document {
     pub modified: f64 = 0.0
     /// Goes up on every change. Styles, layout and live collections compare it to know they're stale.
     pub version: u64 = 0
+    /// Goes up on every real DOM/content/attribute/non-visual state change (excludes transient :hover/:focus/:active).
+    pub content_version: u64 = 0
     /// Goes up only when a node gets another place: child lists and lists by tag depend on nothing else.
     pub shape: u64 = 0
     /// Goes up only when an element gets another place, which text put into a page does not change.
@@ -158,6 +160,8 @@ pub struct Document {
     pub places: Vec<Place> = []
     /// By atom: the first element with that `id`, in no order and in the tree or not.
     priv id_heads: Vec<base.NodeId> = []
+    /// Cached atoms for WebIDL reflected attributes (indexed by REFLECTED entry id).
+    pub reflect_atoms: Vec<base.Atom> = []
     /// Documents scripts made, by the index of their node.
     pub more: Map<u32, DocInfo> = Map.new()
     /// A table can separate a control from the parser's form element pointer.
@@ -267,6 +271,7 @@ priv fn unlink(mut d: Document, n: base.NodeId) {
     d.nodes[n.ix].prev = base.NO_NODE
     d.nodes[n.ix].next = base.NO_NODE
     d.version += 1
+    d.content_version += 1
     d.shape += 1
     if d.nodes[n.ix].kind is .Element { d.elements += 1 }
     if d.log_mutations { d.changes.push(.Children { target: parent, added: [], removed: [n], prev, next }); changed_at(mut d, parent, PLACE_CHILDREN) }
@@ -297,6 +302,7 @@ pub fn Document.insert(mut d: Document, parent: base.NodeId, n: base.NodeId, bef
     if before.is_some() { d.nodes[before.ix].prev = n } else { d.nodes[parent.ix].last = n }
     d.nodes[parent.ix].kids += 1
     d.version += 1
+    d.content_version += 1
     d.shape += 1
     if d.nodes[n.ix].kind is .Element { d.elements += 1 }
     if d.log_mutations { d.changes.push(.Children { target: parent, added: [n], removed: [], prev, next: before }); changed_at(mut d, parent, PLACE_CHILDREN) }
@@ -309,6 +315,7 @@ pub fn Document.set_text(mut d: Document, n: base.NodeId, text: str) {
     let up = d.nodes[n.ix].parent
     if up.is_some() && d.nodes[up.ix].name == base.atom.STYLE { d.style_edits += 1 }
     d.version += 1
+    d.content_version += 1
     if d.log_mutations { d.changes.push(.Text { target: n, old: move old }); changed_at(mut d, n, PLACE_TEXT) }
 }
 
@@ -376,6 +383,7 @@ pub fn Document.set_attr_in(mut d: Document, n: base.NodeId, name: base.Atom, sp
     }
     if ns is .None { index_attr(mut d, n, name, value) }
     d.version += 1
+    d.content_version += 1
     if name == base.atom.STYLE && ns is .None {
         d.inline_version = d.version
         d.inline_target = n
@@ -396,6 +404,7 @@ pub fn Document.remove_attr_in(mut d: Document, n: base.NodeId, name: base.Atom,
             let _ = try d.nodes[n.ix].attrs.remove(i)
             if ns is .None { index_attr(mut d, n, name, "") }
             d.version += 1
+            d.content_version += 1
             if name == base.atom.STYLE && ns is .None {
                 d.inline_version = d.version
                 d.inline_target = n
@@ -410,12 +419,13 @@ priv fn index_attr(mut d: Document, n: base.NodeId, name: base.Atom, value: str)
     if name == base.atom.ID {
         let a = d.atoms.intern(value)
         reindex_id(mut d, n, a)
-    }
-    if (name == base.atom.NAME || name == base.atom.ID) && !value.is_empty() {
-        let a = d.atoms.intern(value)
-        d.names.insert(a.ix)
-    }
-    if name == base.atom.CLASS {
+        if !value.is_empty() { let _ = d.names.insert(a.ix) }
+    } else if name == base.atom.NAME {
+        if !value.is_empty() {
+            let a = d.atoms.intern(value)
+            let _ = d.names.insert(a.ix)
+        }
+    } else if name == base.atom.CLASS {
         let list = tokens(mut d.atoms, value)
         d.nodes[n.ix].classes = move list
     }

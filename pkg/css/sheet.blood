@@ -16,7 +16,7 @@ pub struct Sheet {
     pub same: u32 = OWN_RULES
 }
 /// Kept even for rules consumed outside style resolution (fonts, imports, printing, animations).
-pub struct AtRule { priv layer_name: str = "", priv conditions: Vec<(str,str)> = [], pub name: str, pub prelude: str, pub body: str, pub text: str }
+pub struct AtRule { priv layer_name: str = "", pub conditions: Vec<(str,str)> = [], pub has_body: bool = false, pub in_import_header: bool = false, pub name: str, pub prelude: str, pub body: str, pub text: str }
 pub struct Rule {
     pub selector_text: str
     pub selectors: SelectorList
@@ -110,13 +110,19 @@ priv fn nested(s: Src, start: u32, stop: u32, parent: str) -> str {
     out
 }
 priv fn only_opening(list: [AtRule]) -> bool {
-    for at in list { if !(at.name is "charset" | "import" | "namespace") && !(at.name == "layer" && at.body.is_empty()) { return false } }
+    for at in list { if !(at.name is "charset" | "import" | "namespace") && !(at.name == "layer" && !at.has_body) { return false } }
+    true
+}
+
+priv fn only_import_header(list: [AtRule]) -> bool {
+    for at in list { if !(at.name is "charset" | "import") && !(at.name == "layer" && !at.has_body) { return false } }
     true
 }
 
 priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx, depth: u32) {
     if depth > 24 { return }
     let b = Block {}
+    let seen_non_import = false
     let i = start
     while i < stop {
         // Outside any block a stray `}` or `;` is part of the next rule's prelude, and spoils that rule.
@@ -135,6 +141,7 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
             end = if s.toks[i - 1].kind is .RBrace { i - 1 } else { i }
         } else if i < stop { i += 1 }
         if !body && !at {
+            if depth == 0 { seen_non_import = true }
             if !ctx.parent.is_empty() {
                 let one = parse_decl(s, a, z)
                 if move one is .Some(d) {
@@ -149,8 +156,10 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
         if !b.declarations.is_empty() { flush(mut sheet, s, ctx.clone(), mut b) }
         let next = ctx.clone()
         if at {
-            let name = to_lower(tok_text(s, a))
+            let name = tok_lower(s, a)
             let pre = span_text(s, a + 1, z)
+            let is_header_at = depth == 0 && !body && (name is "charset" | "import" | "layer")
+            if depth == 0 && !is_header_at { seen_non_import = true }
             // `@namespace` counts only before everything but `@charset`, `@import` and names of layers.
             if name == "namespace" && (depth > 0 || body || !sheet.rules.is_empty() || !only_opening(sheet.at_rules)) { continue }
             if ctx.parent != "" && !ctx.scope_body && (!body || !(name == "layer" || name == "media" || name == "container" ||
@@ -161,7 +170,9 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
                 let .Some(names) = layer_names(s,a+1,z,body) else { continue }
                 layers = move names
             }
-            sheet.at_rules.push(AtRule { layer_name: ctx.layer_name.clone(), conditions: ctx.conditions.clone(), name: name.clone(), prelude: pre.clone(), body: if body && !(s.reader && name is "media" | "supports" | "container") { span_text(s, z + 1, end) } else { "" }, text: if s.reader { "" } else { span_text(s, a, i) } })
+            let in_import_header = depth == 0 && !body && name == "import" && !seen_non_import
+            let grouping = name is "media" | "supports" | "container" | "layer" | "scope" | "starting-style"
+            sheet.at_rules.push(AtRule { layer_name: ctx.layer_name.clone(), conditions: ctx.conditions.clone(), has_body: body, in_import_header, name: name.clone(), prelude: pre.clone(), body: if body && !grouping { span_text(s, z + 1, end) } else { "" }, text: if s.reader || grouping { "" } else { span_text(s, a, i) } })
             if name == "layer" {
                 for part in layers {
                     let layer = part.clone()
@@ -195,6 +206,7 @@ priv fn rules(mut sheet: Sheet, s: Src, start: u32, stop: u32, move ctx: RuleCtx
                 next.conditions.push((move name, move pre))
             } else { continue }
         } else {
+            if depth == 0 { seen_non_import = true }
             next.from = a
             next.to = if ctx.parent == "" { end_trim(s,a,z) } else { 0 }
             if ctx.scope_body {

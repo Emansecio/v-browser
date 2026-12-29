@@ -17,6 +17,7 @@ pub fn install_bindings(mut rt: js.Runtime, worker: bool) {
     rt.exotic_mod = js.ExoticMod { f: web.bind.exotic }
     let mask = if worker { IN_WORKER } else { IN_WINDOW }
     let g = rt.global()
+    rt.make_dict(g.ix())
     let m = rt.host.bindings.modules[0]
     let insecure = rt.host.doc.url.starts_with("http:") && !WindowOrWorkerGlobalScope_is_secure_context(rt.host.doc)
     for i in 1..IFACES.len() {

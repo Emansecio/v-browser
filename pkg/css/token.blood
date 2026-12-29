@@ -603,6 +603,17 @@ pub fn tok_text(s: Src, i: u32) -> str {
     base.own(s.text[t.from..t.to])
 }
 
+/// Decoded ASCII-lowercased text of token `i`, avoiding double allocation on unescaped tokens.
+priv fn tok_lower(s: Src, i: u32) -> str {
+    let t = s.toks[i]
+    if t.esc && !(t.kind is .Dim) {
+        let u = unescape(s.text, t.from.to_u64(), t.to.to_u64())
+        return if has_upper(u) { to_lower(u) } else { move u }
+    }
+    let raw: view str = s.text[t.from..t.to]
+    if has_upper(raw) { to_lower(raw) } else { base.own(raw) }
+}
+
 /// Whether token `i` is named `low`, ignoring case.
 priv fn tok_is(s: Src, i: u32, low: str) -> bool {
     let t = s.toks[i]

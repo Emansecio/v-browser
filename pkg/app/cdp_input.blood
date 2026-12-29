@@ -112,6 +112,44 @@ priv fn mouse_command(mut c: Cdp, mut p: web.Page, v: std.json.Value) fails { Cd
     if !wheeled { p.wheel_outer(a.doc, j_num(v, "deltaX", 0.0).to_f32(), j_num(v, "deltaY", 0.0).to_f32()) }
 }
 
+/// Direct pointer dispatch for native clicks (zero JSON format/parse) that reuses
+/// a pre-validated `(NodeAt, local_point)` hit when layout, DOM shape, and scroll are unchanged.
+priv fn mouse_dispatch_hit(mut c: Cdp, mut p: web.Page, kind: str, x: f32, y: f32, button: i32, buttons: u16, count: i32, hit_in: Option<(NodeAt, base.Point)>) -> (NodeAt, base.Point) {
+    let (a, at) = match hit_in {
+        .Some(pair) => pair
+        .None => hit_at(mut p, x, y)
+    }
+    let q = web.Pointer { at, button: button.to_i16(), buttons, count }
+    c.input.x = x
+    c.input.y = y
+    if c.input.over != a.doc && c.input.over < p.host.documents() {
+        if p.open_heap(c.input.over) is .Some(h) { web.user_move(mut p.runtimes[h.ix], base.NO_NODE, q); p.close_heap(h) }
+    }
+    c.input.over = a.doc
+    let viewport = p.host.inner_size()
+    let h = p.open_heap(a.doc) ?? return (a, at)
+    if kind == "mouseMoved" && q.buttons == 0 && (x < 0.0 || y < 0.0 || x >= viewport.w || y >= viewport.h) {
+        web.user_move(mut p.runtimes[h.ix], base.NO_NODE, q)
+        p.close_heap(h)
+        return (a, at)
+    }
+    match kind {
+        "mouseMoved" => web.user_move(mut p.runtimes[h.ix], a.node, q)
+        "mousePressed" => {
+            c.touched = true
+            c.input.pressed_doc = .Some(a.doc)
+            web.user_down(mut p.runtimes[h.ix], a.node, q)
+        }
+        "mouseReleased" => {
+            c.input.pressed_doc = .None
+            web.user_up(mut p.runtimes[h.ix], a.node, q)
+        }
+        _ => {}
+    }
+    p.close_heap(h)
+    (a, at)
+}
+
 /// The document that has the keyboard: the innermost frame whose element has the focus.
 priv fn key_doc(mut p: web.Page) -> u32 {
     let doc: u32 = p.top

@@ -44,10 +44,14 @@ pub shareable extern service Sys {
     @target(os: "linux")
     fn sendfile(output:i32,input:i32,mut offset:i64,count:u64) -> i64 fails { std.os.Errno } = "sendfile";
     fn getpagesize() -> i32 = "getpagesize";
+    fn getppid_posix() -> i32 = "getppid";
     @target(os: "macos")
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut info: TaskInfo, size: i32) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn mach_timebase_info(mut info: MachTimebase) -> i32 = "mach_timebase_info";
     @target(os: "linux")
     fn prctl(op: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
+    fn getrlimit(what: i32, mut limit: Rlimit) -> i32 = "getrlimit";
     fn setrlimit(what: i32, limit: Rlimit) -> i32 = "setrlimit";
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
     fn recv(fd: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv";
@@ -60,8 +64,11 @@ pub shareable extern service Sys {
 @derive(Copy) @repr(C)
 pub struct Rlimit { cur: u64, max: u64 }
 
+@derive(Copy) @repr(C)
+pub struct MachTimebase { numer: u32, denom: u32 }
+
 /// Darwin sys/proc_info.h: proc_taskinfo starts with two byte counts,
-/// followed by four more uint64_t and twelve int32_t fields.
+/// followed by pti_total_user, pti_total_system, and the rest.
 @derive(Copy) @repr(C)
 pub struct TaskInfo { virtual_bytes: u64, resident_bytes: u64, rest: [u64; 10] }
 
@@ -72,6 +79,28 @@ const PR_SET_DUMPABLE: i32 = 4
 const PR_SET_NO_NEW_PRIVS: i32 = 38
 const RLIMIT_DATA: i32 = 2
 const RLIMIT_CORE: i32 = 4
+/// macOS defaults to a 256 soft FD limit (RLIMIT_NOFILE = 8 on Darwin, 7 on Linux).
+const RLIMIT_NOFILE: i32 = if std.os.target() is .MacOs { 8 } else { 7 }
+
+/// Raise the soft open-file-descriptor limit on macOS/Linux so concurrent tabs,
+/// HTTP/2 sockets, and worker pipes never hit macOS's tiny 256 FD default.
+priv fn raise_nofile() needs { Sys } {
+    if std.os.target() is .Windows { return }
+    let lim = Rlimit { cur: 0, max: 0 }
+    if Sys.getrlimit(RLIMIT_NOFILE, mut lim) != 0 { return }
+    let want: u64 = 10240
+    let target = if lim.max == 0 || lim.max > want { want } else { lim.max }
+    if lim.cur < target {
+        let _ = Sys.setrlimit(RLIMIT_NOFILE, Rlimit { cur: target, max: lim.max })
+    }
+}
+
+/// On macOS there is no PR_SET_PDEATHSIG; detect parent death so workers never leak.
+priv fn parent_alive(orig_ppid: i32) -> bool needs { Sys } {
+    if orig_ppid <= 1 { return true }
+    let now_ppid = Sys.getppid_posix()
+    now_ppid == orig_ppid && now_ppid > 1
+}
 
 /// Fills `into` from descriptor 0. False at end of input or on an error.
 priv fn read_full(mut into: [u8]) -> bool needs { Sys } {
@@ -114,10 +143,17 @@ priv fn write_frame(body: [u8]) -> bool needs { Sys } {
 /// Keep the large body in its original allocation. Only the two
 /// length fields and the JSON metadata need to be assembled.
 priv fn write_answer(o:Output) -> bool needs { Sys } {
-    if o.body.len() < 16384 { return write_frame(o.encode()) }
     let head = output_head(o)
-    let size = 4+head.len()+o.body.len()
+    let size = 4 + head.len() + o.body.len()
     if size > MAX_FRAME { return false }
+    if o.body.len() < 16384 {
+        let b = std.bytes.Bytes.with_capacity(4 + size)
+        b.push_u32_le(size.to_u32())
+        b.push_u32_le(head.len().to_u32())
+        b.push_str(head)
+        b.push_bytes(o.body)
+        return write_full(b)
+    }
     let prefix = std.bytes.Bytes.with_capacity(8+head.len())
     prefix.push_u32_le(size.to_u32())
     prefix.push_u32_le(head.len().to_u32())

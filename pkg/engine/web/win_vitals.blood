@@ -66,7 +66,7 @@ priv fn entry_element(rt: js.Runtime, this: Handle) -> js.Value {
 
 // -- The largest picture or block of text in the window, until a person does something --
 priv fn largest_entry(mut rt: js.Runtime) {
-    if rt.host.platform.realm.timing.touched || !(rt.host.view.phase is .Interactive | .Complete) { return }
+    if !rt.host.o.visuals || rt.host.platform.realm.timing.touched || !(rt.host.view.phase is .Interactive | .Complete) { return }
     if rt.host.view.scroll.y != 0.0 || rt.host.view.scroll.x != 0.0 { return }
     let version = rt.host.doc.version.wrapping_add(rt.host.cssom.moves)
     if version == rt.host.platform.realm.timing.largest_version { return }

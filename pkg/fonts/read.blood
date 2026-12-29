@@ -8,8 +8,7 @@ priv fn rd8(d: [u8], at: u64) -> u32 { if at < d.len() { d[at].to_u32() } else {
 
 @inline
 priv fn rd16(d: [u8], at: u64) -> u32 {
-    let n = d.len()
-    if at < n && at + 1 < n { (d[at].to_u32() << 8) | d[at + 1].to_u32() } else { 0 }
+    if at + 2 <= d.len() { (d[at].to_u32() << 8) | d[at + 1].to_u32() } else { 0 }
 }
 
 @inline
@@ -19,10 +18,16 @@ priv fn rdi16(d: [u8], at: u64) -> i32 { rd16(d, at).to_i16().to_i32() }
 priv fn rdi8(d: [u8], at: u64) -> i32 { rd8(d, at).to_i8().to_i32() }
 
 @inline
-priv fn rd24(d: [u8], at: u64) -> u32 { (rd8(d, at) << 16) | rd16(d, at + 1) }
+priv fn rd24(d: [u8], at: u64) -> u32 {
+    if at + 3 <= d.len() { (d[at].to_u32() << 16) | (d[at + 1].to_u32() << 8) | d[at + 2].to_u32() } else { (rd8(d, at) << 16) | rd16(d, at + 1) }
+}
 
 @inline
-priv fn rd32(d: [u8], at: u64) -> u32 { (rd16(d, at) << 16) | rd16(d, at + 2) }
+priv fn rd32(d: [u8], at: u64) -> u32 {
+    if at + 4 <= d.len() {
+        (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+    } else { (rd16(d, at) << 16) | rd16(d, at + 2) }
+}
 
 /// An offset or a count, ready for address arithmetic.
 @inline

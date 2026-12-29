@@ -6,6 +6,8 @@ namespace js.parse
 pub struct NameInfo {
     /// The first 8 bytes, zero-padded, so most comparisons never touch the text.
     word: u64
+    /// Length in bytes so short-name probes avoid reading `strs[id]`.
+    len: u32
     /// Newest ref to this name that no closed scope has claimed. Older ones follow through
     /// `Ref.binding`.
     pending: u32
@@ -19,6 +21,8 @@ pub struct Names {
     mask: u64 = 0
     info: Vec<NameInfo> = []
     strs: Vec<js.ast.StrRange> = []
+    /// Single-byte ASCII identifier cache, preserved across lazy reparses.
+    one: [u32; 128] = [0; 128]
 }
 
 priv const NIL: u32 = 0xFFFF_FFFF
@@ -70,18 +74,16 @@ priv fn names_put(mut n: Names, src: [u8], extra: [u8], tag: u32, at: u64, len: 
         if slot == 0 { break }
         if slot >> 32 == want {
             let id = (slot & 0xFFFF_FFFF) - 1
-            if n.info[id].word == word {
+            if n.info[id].word == word && n.info[id].len.to_u64() == len {
+                if len <= 8 { return id.to_u32() }
                 let r = n.strs[id]
-                if r.len == len {
-                    if len <= 8 { return id.to_u32() }
-                    let from = (r.from & 0x7FFF_FFFF).to_u64()
-                    let same = if r.from >= IN_EXTRA {
-                        extra[from..from + len].eq(t[at..at + len])
-                    } else {
-                        src[from..from + len].eq(t[at..at + len])
-                    }
-                    if same { return id.to_u32() }
+                let from = (r.from & 0x7FFF_FFFF).to_u64()
+                let same = if r.from >= IN_EXTRA {
+                    extra[from..from + len].eq(t[at..at + len])
+                } else {
+                    src[from..from + len].eq(t[at..at + len])
                 }
+                if same { return id.to_u32() }
             }
         }
         i = (i + 1) & n.mask
@@ -89,7 +91,7 @@ priv fn names_put(mut n: Names, src: [u8], extra: [u8], tag: u32, at: u64, len: 
     let id = n.strs.len()
     n.slots[i] = (want << 32) | (id + 1)
     n.strs.push(js.ast.StrRange { from: at.to_u32() | tag, len: len.to_u32() })
-    n.info.push(NameInfo { word, pending: NIL, bind: NIL })
+    n.info.push(NameInfo { word, len: len.to_u32(), pending: NIL, bind: NIL })
     if id * 2 >= n.mask { names_grow(mut n, src, extra) }
     id.to_u32()
 }

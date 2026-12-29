@@ -64,10 +64,15 @@ priv fn skipping(p: Parser) -> bool { p.replay && p.cur.funcs != p.target }
 
 /// Step over function `cur.funcs`, or over the arrow function `f`. Leaves the token after it.
 priv fn step_over(mut p: Parser, f: u32) fails { Bad } {
-    p.cur = p.spans[f.to_u64()].end
+    let s = p.spans[f.to_u64()]
+    if s.end.bindings > s.first.bindings {
+        p.skipped_binds.push((s.first.bindings, s.end.bindings))
+    }
+    p.cur = s.end
     let to = p.funcs[f.to_u64()].to
     p.at = to.to_u64()
     p.tok.to = to
+    p.has_peek = false
     next_token(mut p)?
 }
 
@@ -129,10 +134,19 @@ priv fn reclose_scope(mut p: Parser) -> bool {
 
 /// Lists of the bindings of the scopes that were opened, in the order they were declared.
 priv fn relist(mut p: Parser, first: u32, end: u32) {
+    if p.undo.scopes.is_empty() { return }
     let at: Vec<u32> = Vec.filled(p.undo.scopes.len(), 0)
-    let find = Vec.with_capacity<u32>((end - first).to_u64())
-    for b in first.to_u64()..end.to_u64() {
-        let sid = p.bindings[b].scope
+    let pairs: Vec<(u32, u32)> = []
+    let skip_i: u64 = 0
+    let b = first
+    while b < end {
+        while skip_i < p.skipped_binds.len() && b >= p.skipped_binds[skip_i].1 { skip_i += 1 }
+        if skip_i < p.skipped_binds.len() && b >= p.skipped_binds[skip_i].0 {
+            b = p.skipped_binds[skip_i].1
+            skip_i += 1
+            continue
+        }
+        let sid = p.bindings[b.to_u64()].scope
         // They were opened in the order of their numbers.
         let lo: u64 = 0
         let hi = p.undo.scopes.len()
@@ -142,8 +156,9 @@ priv fn relist(mut p: Parser, first: u32, end: u32) {
         }
         if lo < p.undo.scopes.len() && p.undo.scopes[lo].0 == sid {
             at[lo] += 1
-            find.push(lo.to_u32())
-        } else { find.push(NIL) }
+            pairs.push((lo.to_u32(), b))
+        }
+        b += 1
     }
     for k in 0..at.len() {
         let n = at[k]
@@ -154,10 +169,9 @@ priv fn relist(mut p: Parser, first: u32, end: u32) {
         for _ in 0u32..n { p.lists.push(0) }
         at[k] = list + 1
     }
-    for i in 0..find.len() {
-        let k = find[i]
-        if k == NIL { continue }
-        p.lists[at[k].to_u64()] = first + i.to_u32()
+    for pair in pairs {
+        let k = pair.0.to_u64()
+        p.lists[at[k].to_u64()] = pair.1
         at[k] += 1
     }
 }
@@ -208,7 +222,7 @@ pub fn reparse(mut t: js.ast.Program, f: u32) -> Option<Undo> {
         is_module: t.is_module, goal: if t.is_module { .Module } else { .Script }, options: Options { web_compat: true }
         depth: 0, cover_err: NIL, cover_proto: false, last_yield: 0, last_await: 0, last_await_name: 0, last_eval: NIL
         sloppy_evals: [], strict_bad: NIL, octal_at: NIL, dup_param: NIL, share_params: false, has_top_await: false
-        err_msg: "", err_pos: 0, one: [0; 128], buf: [], raw: []
+        err_msg: "", err_pos: 0, buf: [], raw: []
         names: std.mem.replace(mut t.names, Names {}), extra: std.mem.take(mut t.extra), nodes: std.mem.take(mut t.nodes)
         lists: std.mem.take(mut t.lists), nums: std.mem.take(mut t.nums), funcs: std.mem.take(mut t.funcs)
         classes: std.mem.take(mut t.classes), members: std.mem.take(mut t.members), scopes: std.mem.take(mut t.scopes)

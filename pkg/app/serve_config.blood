@@ -54,8 +54,8 @@ priv fn config(m: cli.Matches) -> ServerConfig needs { std.sys.Host, std.os.Libc
     if !warm && has(m,"warm-workers") { fail bad("choose --warm-workers or --cold-workers") }
     let resident = number(m,"workers",if warm { std.num.min(8,cpus) } else { 4 },1,64)?
     // Only the automatic pool can grow implicitly. An explicit process
-    // budget (including -j) is a hard limit. Linux can observe CPU stalls.
-    let elastic = warm && !has(m,"workers") && std.os.target() is .Linux
+    // budget (including -j) is a hard limit. Linux and macOS observe CPU stalls.
+    let elastic = warm && !has(m,"workers") && std.os.target() is .Linux | .MacOs
     let in_flight = number(m,"in-flight",if elastic { 3*resident } else { resident },resident,64)?
     ServerConfig {
         in_flight, host, port: number(m, "port", 9222, 1, 65535)?.to_u16(), token, private_networks

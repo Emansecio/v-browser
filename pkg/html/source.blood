@@ -94,7 +94,9 @@ fn Source.take(mut s: Source, mut out: str, ended: bool) -> bool {
     if s.tentative {
         // One piece at a time, and the next only when the parser has used this one.
         if out.len() > 0 { return news }
-        for i in 0..s.piece.len() { if s.piece[i] >= 128 { s.ascii_so_far = false } }
+        if s.ascii_so_far {
+            for i in 0..s.piece.len() { if s.piece[i] >= 128 { s.ascii_so_far = false; break } }
+        }
         // A cursor, not a copy of the remaining suffix for every piece.
         let end = std.num.min(s.raw.len(), s.consumed + GUESS_PIECE)
         if !(s.guess is .Never) {
@@ -117,7 +119,7 @@ fn Source.take(mut s: Source, mut out: str, ended: bool) -> bool {
         s.piece_cr = s.cr
         let text: str = ""
         s.decoder.push(s.piece, ended && s.raw.len() == 0, mut text)
-        push_newlines(mut out, text, mut s.cr)
+        if out.len() == 0 && !s.cr && scan1(text, 0, '\r') == text.len() { out = move text } else { push_newlines(mut out, text, mut s.cr) }
         return news
     }
     let raw = std.mem.take(mut s.raw)

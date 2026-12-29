@@ -321,6 +321,7 @@ priv fn fast_tag(mut p: Parser, mut doc: dom.Document, text: str, at: u64) -> u6
         let name_from = i
         while i < n && is_attr_byte(b[i]) { i += 1 }
         if i >= n || b[i] == 0 { return 0 }
+        if i - name_from == 21 { p.saw_custom_reg = true }
         let attr = intern_lower(mut p, mut doc, text, name_from, i)
         while i < n && is_space(b[i]) { i += 1 }
         if i >= n { return 0 }
@@ -393,6 +394,13 @@ priv fn intern_lower(mut p: Parser, mut doc: dom.Document, text: str, from: u64,
     let hi:u64 = 0
     if len <= 8 { lo &= std.u64.MAX >> ((8-len)*8) }
     else { hi = std.bytes.load_u64_le(b,to-8) }
+    if p.names.is_empty() {
+        if text.len() < 1024 && p.segments.len() == 1 && p.ended {
+            return intern_long(mut doc, text[from..to])
+        }
+        p.names.reserve(NAME_SLOTS)
+        for _ in 0..NAME_SLOTS { p.names.push(CachedName {}) }
+    }
     let slot = ((lo ^ hi.rotate_left(23) ^ len << 60).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54)
     let e = p.names[slot]
     if e.lo == lo && e.hi == hi && e.len == len { return e.atom }
@@ -436,6 +444,7 @@ priv fn end_piece(mut p: Parser, mut doc: dom.Document) {
     } else if p.attr_open {
         p.attr_open = false
         let s = p.name.to_str() ?? ""
+        if s.len() == 21 { p.saw_custom_reg = true }
         let name = doc.atoms.intern(s)
         if first_time(mut p, name) { p.attrs.push(dom.Attr { name, value: p.val.to_str() ?? "" }) }
         p.name.clear()

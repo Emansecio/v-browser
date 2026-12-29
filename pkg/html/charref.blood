@@ -37,23 +37,40 @@ const MAX_REF_NAME: u64 = 32
 priv fn read_ref(t: [u8], next: u8, in_attr: bool) -> Ref {
     if t.len() < 2 { return NO_REF }
     if t[1] == '#' { return read_numeric(t) }
+    let end: u64 = 1
+    while end < t.len() && end <= MAX_REF_NAME && is_alnum(t[end]) { end += 1 }
+    if end == 1 { return NO_REF }
+    let has_semi = end < t.len() && t[end] == ';'
+    if in_attr && !has_semi {
+        let after = if end < t.len() { t[end] } else { next }
+        if after == '=' || is_alnum(after) { return NO_REF }
+    }
+    if has_semi {
+        let h: u32 = 0
+        for j in 1..end { h = h.wrapping_mul(31).wrapping_add(t[j].to_u32()) }
+        let e = find_name(t[1..end], h)
+        if e != 0 {
+            let v = ENT_VALUE[e - 1]
+            return Ref { used: end + 1, c1: (v & 0xFF_FFFF).to_u32(), c2: ((v >> 24) & 0xFF_FFFF).to_u32() }
+        }
+        if in_attr { return NO_REF }
+    }
     let best = NO_REF
     let h: u32 = 0
     let i: u64 = 1
-    while i < t.len() && i <= MAX_REF_NAME && is_alnum(t[i]) {
+    while i < end {
         h = h.wrapping_mul(31).wrapping_add(t[i].to_u32())
         i += 1
-        let semi = i < t.len() && t[i] == ';'
         let e = find_name(t[1..i], h)
         if e != 0 {
             let v = ENT_VALUE[e - 1]
-            if semi || (v >> 48) != 0 {
-                best = Ref { used: if semi { i + 1 } else { i }, c1: (v & 0xFF_FFFF).to_u32(), c2: ((v >> 24) & 0xFF_FFFF).to_u32() }
+            if (v >> 48) != 0 {
+                best = Ref { used: i, c1: (v & 0xFF_FFFF).to_u32(), c2: ((v >> 24) & 0xFF_FFFF).to_u32() }
             }
         }
     }
     if best.used == 0 { return best }
-    if in_attr && t[best.used - 1] != ';' {
+    if in_attr {
         let after = if best.used < t.len() { t[best.used] } else { next }
         if after == '=' || is_alnum(after) { return NO_REF }
     }

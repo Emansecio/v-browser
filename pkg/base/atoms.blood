@@ -13,14 +13,30 @@ pub const NO_ATOM: Atom = Atom { ix: 0 }
 pub struct Atoms {
     priv names: Vec<str>
     priv ids: Map<str, u32>
+    priv hashes: Vec<u32>
+}
+
+@inline
+@overflow(wrap)
+priv fn atom_hash_lower(s: str) -> u32 {
+    let b: [u8] = s
+    let h: u32 = 2166136261
+    for i in 0..b.len() {
+        let c = b[i]
+        let lo = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        h = (h ^ lo.to_u32()) * 16777619
+    }
+    h ^ (h >> 15)
 }
 
 pub fn Atoms.new() -> Atoms {
-    let t = Atoms { names: Vec.with_capacity(1024), ids: Map.new() }
+    let t = Atoms { names: Vec.with_capacity(1024), ids: Map.new(), hashes: Vec.with_capacity(1024) }
     t.names.push("")
     t.ids.insert("", 0)
+    t.hashes.push(atom_hash_lower(""))
     for i in 0..KNOWN_ATOMS.len() {
         let n: str = KNOWN_ATOMS[i].clone()
+        t.hashes.push(atom_hash_lower(n))
         t.ids.insert(n.clone(), t.names.len().to_u32())
         t.names.push(move n)
     }
@@ -31,6 +47,7 @@ pub fn Atoms.new() -> Atoms {
 pub fn Atoms.intern(mut t: Atoms, name: str) -> Atom {
     if t.ids.get_view(name) is .Some(ix) { return Atom { ix: ix.to_owned() } }
     let ix = t.names.len().to_u32()
+    t.hashes.push(atom_hash_lower(name))
     t.names.push(own(name))
     t.ids.insert(own(name), ix)
     Atom { ix }
@@ -43,6 +60,12 @@ pub fn Atoms.find(t: Atoms, name: str) -> Option<Atom> {
 }
 
 pub fn Atoms.text(t: Atoms, a: Atom) -> view str { t.names[a.ix] }
+
+@inline
+pub fn Atoms.hash_lower(t: Atoms, a: Atom) -> u32 { t.hashes[a.ix] }
+
+@inline
+pub fn Atoms.len(t: Atoms) -> u64 { t.names.len() }
 
 test "known atoms keep their numbers and new ones are added once" {
     let t = Atoms.new()

@@ -360,34 +360,49 @@ priv fn key_of(c:Compound) -> u32 {
 }
 
 /// `outer`: the key of the compound that a one-compound list inside it is about, as in `.a:not(:has(b))`.
-priv fn watch_structure(mut all:Vec<Watch>, s:Selector, outer:u32, subjects:[u32], mine:bool) {
+priv fn watch_structure(mut all:Vec<Watch>, mut wmap:Map<u64,Vec<u32>>, s:Selector, outer:u32, subjects:[u32], mine:bool) {
     for i in 0..s.parts.len() {
         let c = s.parts[i]
         let itself = mine && i+1 == s.parts.len()
         let subject = key_of(c)
         if subject == 0 && s.parts.len() == 1 { subject = outer }
         for t in c.tests {
-            if t.k == kw.FOCUS_WITHIN { add_watch(mut all,Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(STATE)] }) }
+            if t.k == kw.FOCUS_WITHIN { add_watch(mut all, mut wmap, Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(STATE)] }) }
             for sub in t.sub.items {
-                if t.k != kw.HAS { watch_structure(mut all,sub,subject,subjects,itself && sub.parts.len() == 1); continue }
+                if t.k != kw.HAS { watch_structure(mut all, mut wmap, sub,subject,subjects,itself && sub.parts.len() == 1); continue }
                 let w = Watch { subject,itself,subjects:subjects.to_vec(),side:sub.parts.len() < 2 || sub.parts[1].comb is '+' | '~' }
                 argument(mut w,sub,true)
                 w.names.sort()
                 w.names.dedup()
-                add_watch(mut all,move w)
+                add_watch(mut all, mut wmap, move w)
             }
         }
     }
 }
-priv fn add_watch(mut all:Vec<Watch>, move w:Watch) {
-    for i in 0..all.len() {
-        if all[i].subject == w.subject && all[i].itself == w.itself && all[i].side == w.side && all[i].any == w.any && all[i].names == w.names &&
-            all[i].subjects.is_empty() == w.subjects.is_empty() {
-            for name in w.subjects { if !all[i].subjects.contains(name) { all[i].subjects.push(name) } }
-            return
+@overflow(wrap)
+priv fn watch_hash(w: Watch) -> u64 {
+    let h: u64 = 14695981039346656037
+    h = (h ^ w.subject.to_u64()) * 1099511628211
+    let flags: u64 = (if w.itself { 1 } else { 0 }) | (if w.side { 2 } else { 0 }) | (if w.any { 4 } else { 0 }) | (if w.subjects.is_empty() { 8 } else { 0 })
+    h = (h ^ flags) * 1099511628211
+    for nm in w.names { h = (h ^ nm.to_u64()) * 1099511628211 }
+    h
+}
+priv fn add_watch(mut all:Vec<Watch>, mut wmap:Map<u64,Vec<u32>>, move w:Watch) {
+    let key = watch_hash(w)
+    if wmap.get_view(key) is .Some(idxs) {
+        for idx in idxs.view_of() {
+            let i = idx.to_u64()
+            if all[i].subject == w.subject && all[i].itself == w.itself && all[i].side == w.side && all[i].any == w.any && all[i].names == w.names &&
+                all[i].subjects.is_empty() == w.subjects.is_empty() {
+                for name in w.subjects { if !all[i].subjects.contains(name) { all[i].subjects.push(name) } }
+                return
+            }
         }
     }
+    let pos = all.len().to_u32()
     all.push(move w)
+    wmap.push_entry(key, pos)
 }
 
 priv fn argument(mut w:Watch, s:Selector, relative:bool) {
@@ -426,10 +441,10 @@ priv fn argument(mut w:Watch, s:Selector, relative:bool) {
 /// Add the names of an element.
 priv fn names_of(d:dom.Document, n:base.NodeId, mut out:Set<u32>) {
     let el = d.at(n)
-    out.insert(hash_lower(d.atoms.text(el.name)))
-    if el.id != base.NO_ATOM { out.insert(hash_lower(d.atoms.text(el.id))) }
-    for cl in el.classes { out.insert(hash_lower(d.atoms.text(cl))) }
-    for at in el.attrs { out.insert(hash_lower(d.atoms.text(at.name))) }
+    out.insert(d.atoms.hash_lower(el.name))
+    if el.id != base.NO_ATOM { out.insert(d.atoms.hash_lower(el.id)) }
+    for cl in el.classes { out.insert(d.atoms.hash_lower(cl)) }
+    for at in el.attrs { out.insert(d.atoms.hash_lower(at.name)) }
     if el.flags & (dom.F_HOVER | dom.F_FOCUS | dom.F_ACTIVE | dom.F_POPOVER_OPEN | dom.F_MODAL | dom.F_CHECKED_DIRTY) != 0 { let _ = out.insert(hash_lower(STATE)) }
 }
 
@@ -457,7 +472,7 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
     for change in changes {
         match change {
             .Attr { target,name,old,.. } => {
-                names.insert(hash_lower(d.atoms.text(name)))
+                names.insert(d.atoms.hash_lower(name))
                 if name == base.atom.CLASS || name == base.atom.ID {
                     if old is .Some(v) { word_names(v,mut names) }
                     if d.attr(target,name) is .Some(v) { word_names(v,mut names) }
@@ -705,7 +720,7 @@ priv fn wanted(mut p:Plan, d:dom.Document, a:base.Atom) -> u8 {
     let i = a.ix.to_u64()
     while p.known.len() <= i { p.known.push(0) }
     if p.known[i] == 0 {
-        let name = hash_lower(d.atoms.text(a))
+        let name = d.atoms.hash_lower(a)
         p.known[i] = 1 | (if p.only.contains(name) { 2 } else { 0 }) | (if p.inside.contains(name) { 4 } else { 0 })
     }
     p.known[i]
@@ -865,7 +880,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
             continue
         }
         if deep { plan.deep.insert(n.ix) }
-        if !deep && !below && changes[i] is .Attr { target,.. } && target == n {
+        if !deep && !below && ((changes[i] is .Attr { target,.. } && target == n) || (changes[i] is .State { target,.. } && target == n)) {
             if !plan.alone.contains(n) { plan.alone.push(n) }
             continue
         }
@@ -904,10 +919,10 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
 /// Element `n` has a name that `reads` knows. Whom that concerns is inside of `inside`.
 priv fn place_changed(reads:Map<u32,Subjects>, d:dom.Document, n:base.NodeId, inside:base.NodeId, mut plan:Plan) {
     let el = d.at(n)
-    let names:Vec<u32> = [hash_lower(d.atoms.text(el.name))]
-    if el.id != base.NO_ATOM { names.push(hash_lower(d.atoms.text(el.id))) }
-    for cl in el.classes { names.push(hash_lower(d.atoms.text(cl))) }
-    for at in el.attrs { names.push(hash_lower(d.atoms.text(at.name))) }
+    let names:Vec<u32> = [d.atoms.hash_lower(el.name)]
+    if el.id != base.NO_ATOM { names.push(d.atoms.hash_lower(el.id)) }
+    for cl in el.classes { names.push(d.atoms.hash_lower(cl)) }
+    for at in el.attrs { names.push(d.atoms.hash_lower(at.name)) }
     for name in names {
         let .Some(s) = reads.get_view(name) else { continue }
         for x in s.names { plan.only.insert(x) }
@@ -1033,6 +1048,7 @@ priv fn note_outline(mut e:Engine, o:Outline) {
     if o.general || o.layered && !e.layers_kept { e.sheets_new = true }
     // Whatever a shadow tree's sheet says, it says to the host and what is in it.
     if o.tree.is_some() { e.sheet_trees.push(o.tree); return }
+    if e.sheets_new { return }
     if o.whole { e.sheets_whole = true }
     for name in o.names { e.sheet_names.insert(name) }
     for name in o.insides { e.sheet_insides.insert(name) }
@@ -1040,8 +1056,8 @@ priv fn note_outline(mut e:Engine, o:Outline) {
 
 priv fn has_name(names:Set<u32>, d:dom.Document, n:base.NodeId) -> bool {
     let el = d.at(n)
-    if names.contains(hash_lower(d.atoms.text(el.name))) || el.id != base.NO_ATOM && names.contains(hash_lower(d.atoms.text(el.id))) { return true }
-    for cl in el.classes { if names.contains(hash_lower(d.atoms.text(cl))) { return true } }
-    for at in el.attrs { if names.contains(hash_lower(d.atoms.text(at.name))) { return true } }
+    if names.contains(d.atoms.hash_lower(el.name)) || el.id != base.NO_ATOM && names.contains(d.atoms.hash_lower(el.id)) { return true }
+    for cl in el.classes { if names.contains(d.atoms.hash_lower(cl)) { return true } }
+    for at in el.attrs { if names.contains(d.atoms.hash_lower(at.name)) { return true } }
     false
 }

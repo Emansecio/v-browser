@@ -28,7 +28,7 @@ priv fn zone_edge(mut db: fonts.FontDb, face: fonts.FaceId, ch: u32, top: bool) 
 /// Sample the actual overshoot. OS/2's sxHeight alone misses it: o is
 /// normally a little taller than x even though the two should align at 14px.
 priv fn read_zones(mut db: fonts.FontDb, face: fonts.FaceId) -> Zones {
-    if face.ix < db.face_count() && db.info(face).covers(0x4E00) {
+    if face.ix < db.face_count() && db.covers(face, 0x4E00) {
         return Zones { ideographs:true,unhinted_small:small_cjk(db.info(face)),..Zones.default() }
     }
     let x = zone_edge(mut db,face,'x',true)

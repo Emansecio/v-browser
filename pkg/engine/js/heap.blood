@@ -35,6 +35,8 @@ pub const HF_WIDE: u64 = 0x0100_0000_0000
 pub const HF_ROPE: u64 = 0x0200_0000_0000
 /// Interned: equal text means equal cell, and it isn't an array index.
 pub const HF_ATOM: u64 = 0x0400_0000_0000
+/// Strings: every code unit is proven < 128 (valid UTF-8 without rescanning).
+pub const HF_ASCII: u64 = 0x0800_0000_0000
 /// Symbols: a private name. BigInts: negative.
 pub const HF_PRIVATE: u64 = 0x0100_0000_0000
 pub const HF_NEG: u64 = 0x0100_0000_0000
@@ -360,9 +362,6 @@ priv fn drain_marks(mut rt: Runtime) {
         let at = rt.marks[n]
         rt.marks.truncate(n)
         let h = rt.heap[at]
-        if !rt.private_slots.is_empty() && (h >> 32).to_u8() >= CLASS_OBJECT {
-            if rt.private_slots.lookup(at) is .Some(record) { rt.mark(record) }
-        }
         match (h >> 32).to_u8() {
             KIND_LIST => mark_words(mut rt, at + 1, at + 1 + h.to_u32())
             KIND_STRING => {
@@ -383,7 +382,6 @@ priv fn drain_marks(mut rt: Runtime) {
             KIND_FREE => {}
             CLASS_WEAK_REF => {
                 // The target in slot 0 isn't marked; `clear_weak` looks at it later.
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
                 rt.mark_cell(w.to_u32())
                 rt.mark_cell((w >> 32).to_u32())
@@ -392,7 +390,6 @@ priv fn drain_marks(mut rt: Runtime) {
             }
             CLASS_WEAK_MAP => {
                 // Slot 0 is the table, a list of key, value pairs. See `mark_ephemerons`.
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
                 rt.mark_cell(w.to_u32())
                 rt.mark_cell((w >> 32).to_u32())
@@ -402,7 +399,6 @@ priv fn drain_marks(mut rt: Runtime) {
             _ => {
                 let kind = (h >> 32).to_u8()
                 if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL || kind == CLASS_GLOBAL { web.trace_binding(mut rt, at) }
-                mark_shape(mut rt, h.to_u32())
                 let w = rt.heap[at + 1]
                 rt.mark_cell(w.to_u32())
                 rt.mark_cell((w >> 32).to_u32())
@@ -426,6 +422,20 @@ priv fn mark_ephemerons(mut rt: Runtime) {
     let again = true
     while again {
         again = false
+        if !rt.private_slots.is_empty() {
+            let live_records: Vec<Value> = []
+            for at in rt.private_slots.keys_view() {
+                if rt.heap[at] & HF_MARK != 0 {
+                    if rt.private_slots.lookup(at) is .Some(rec) && !is_marked(rt, rec) {
+                        live_records.push(rec)
+                    }
+                }
+            }
+            if !live_records.is_empty() {
+                for rec in live_records { rt.mark(rec) }
+                again = true
+            }
+        }
         let k: u64 = 0
         while k < rt.weak.len() {
             let o = rt.weak[k]
@@ -633,7 +643,7 @@ priv fn heap_pressure(rt: Runtime) -> bool {
 }
 
 /// Syntax beyond this goes with a full collection. Whatever runs later is parsed again on its own.
-priv const SYNTAX_KEPT: u64 = 16_777_216
+priv const SYNTAX_KEPT: u64 = 4_194_304
 
 priv fn shed_syntax(mut rt: Runtime) {
     if rt.metadata_bytes < SYNTAX_KEPT && !rt.gc_stress { return }
@@ -667,6 +677,14 @@ priv fn collection(mut rt: Runtime, partial: bool) {
     for i in 0..rt.atoms.len() {
         let c = rt.atoms[i]
         if c != 0 && rt.heap[c] & HF_MARK == 0 { rt.atoms[i] = DEAD_ATOM }
+    }
+    if !rt.response_cells.is_empty() {
+        let heap: view Vec<u64> = rt.heap
+        rt.response_cells.retain { at, _ => heap[at] & HF_MARK != 0 }
+    }
+    if !rt.private_slots.is_empty() {
+        let heap: view Vec<u64> = rt.heap
+        rt.private_slots.retain { at, _ => heap[at] & HF_MARK != 0 }
     }
     sweep(mut rt)
     rt.gc_count += 1
@@ -746,8 +764,6 @@ priv fn sweep(mut rt: Runtime) {
             live += n.to_u64()
         } else {
             let kind = (h >> 32).to_u8()
-            if kind == KIND_STRING && !rt.response_cells.is_empty() { let _ = rt.response_cells.remove(at) }
-            if kind >= CLASS_OBJECT && !rt.private_slots.is_empty() { let _ = rt.private_slots.remove(at) }
             if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL { web.free_binding(mut rt, at) }
             if kind == CLASS_ARRAY_BUFFER { finalize_buffer(mut rt, at) }
             if run == 0 { run = at }
@@ -819,6 +835,11 @@ priv fn compact_text(mut rt: Runtime) {
         to += end - from
     }
     rt.latin.truncate(to)
+    if rt.latin.cap() > std.num.max(to * 4, 262_144) {
+        let shrunk: Vec<u8> = Vec.with_capacity(std.num.max(to * 2, 65_536))
+        shrunk.push_bytes(rt.latin)
+        rt.latin = move shrunk
+    }
     std.slice.sort_u64(mut rt.live_wide)
     to = 0
     from = 0
@@ -843,6 +864,11 @@ priv fn compact_text(mut rt: Runtime) {
         to += end - from
     }
     rt.wide.truncate(to)
+    if rt.wide.cap() > std.num.max(to * 4, 131_072) {
+        let shrunk: Vec<u16> = Vec.with_capacity(std.num.max(to * 2, 32_768))
+        for k in 0..rt.wide.len() { shrunk.push(rt.wide[k]) }
+        rt.wide = move shrunk
+    }
 }
 
 const NO_WORDS: [u64; 256] = [0; 256]

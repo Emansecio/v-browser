@@ -2,6 +2,10 @@
 namespace app
 
 priv fn capture(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str needs { std.tasks.Tasks } fails { CdpError } {
+    "{\"data\":\"${capture_b64(mut c, mut p, v)?}\"}"
+}
+
+priv fn capture_b64(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str needs { std.tasks.Tasks } fails { CdpError } {
     let clip: Option<base.Rect> = .None
     let scale: f64 = 1.0
     if j_has(v, "clip") {
@@ -31,7 +35,7 @@ priv fn capture(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str needs { s
         let area = p.screenshot_clip(web.ShotOptions { clip, transparent })?
         if !small && format != "jpeg" && move tall_shot(mut p, area, transparent) is .Some(tall) {
             p.host.o.scale = was
-            return "{\"data\":\"${std.enc.base64_str(tall.png, .Standard)}\"}"
+            return std.enc.base64_str(tall.png, .Standard)
         }
         screenshot(mut p, area, transparent)?
     }
@@ -41,25 +45,25 @@ priv fn capture(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str needs { s
             if small {
                 let w = std.num.max((m.w.to_f64() * scale).round().to_u32(), 1)
                 let h = std.num.max((m.h.to_f64() * scale).round().to_u32(), 1)
-                return finish_shot(c, format, v, quality, smaller(m, w, h))?
+                return finish_shot_b64(c, format, v, quality, smaller(m, w, h))?
             }
-            finish_shot(c, format, v, quality, move m)?
+            finish_shot_b64(c, format, v, quality, move m)?
         }
         .Err(e) => fail cdp_fail("Unable to capture screenshot: ${e.message}")
     }
 }
 
-priv fn finish_shot(c: Cdp, format: str, v: std.json.Value, quality: f64, move m: raster.Bitmap) -> str needs { std.tasks.Tasks } fails { CdpError } {
+priv fn finish_shot_b64(c: Cdp, format: str, v: std.json.Value, quality: f64, move m: raster.Bitmap) -> str needs { std.tasks.Tasks } fails { CdpError } {
     if !(format is "jpeg" | "webp") && m.px.len() <= 67108864 {
         let bytes = delivery_png(move m,c.transparent) catch { _ => fail cdp_fail("Unable to capture screenshot") }
-        return "{\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}"
+        return std.enc.base64_str(bytes, .Standard)
     }
     let raster.Bitmap { w, h, px } = move m
     if c.transparent { web.unpremultiply(mut px) }
     if format == "webp" && j_has(v, "quality") { coarsen(mut px, quality) }
     let img = image.Image { w, h, pixels: move px }
     let bytes = try { if format == "jpeg" { image.jpeg_encode(img, std.f64.clamp(quality, 1.0, 100.0).to_u32())? } else if format == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? } } catch { _ => fail cdp_fail("Unable to capture screenshot") }
-    "{\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}"
+    std.enc.base64_str(bytes, .Standard)
 }
 
 /// A picture made smaller: each pixel is the mean of the area it covers.

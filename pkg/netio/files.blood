@@ -141,7 +141,7 @@ priv fn list_fonts(c: Config, mut watch: Watch) -> Vec<FontFile> needs { std.sys
     let seen: Set<str> = Set.new()
     if dirs.is_empty() && !(std.os.target() is .Windows) {
         if std.os.target() is .MacOs {
-            dirs = ["/System/Library/Fonts", "/Library/Fonts", "/Network/Library/Fonts", "${c.home}/Library/Fonts"]
+            dirs = ["/System/Library/Fonts", "/Library/Fonts", "${c.home}/Library/Fonts"]
         } else {
             font_config(c, c.font_config, mut dirs, mut seen, mut watch, 0)
             if dirs.is_empty() { dirs = ["/usr/share/fonts", "/usr/local/share/fonts", "${c.home}/.fonts", "${c.data_home}/fonts"] }

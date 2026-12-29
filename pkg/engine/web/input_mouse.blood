@@ -65,9 +65,9 @@ priv fn mouse_notify(mut rt: js.Runtime, node: base.NodeId, name: str, detail: i
 priv fn input_ancestors(d: dom.Document, from: base.NodeId) -> Vec<base.NodeId> {
     let list: Vec<base.NodeId> = []
     let n = from
-    while n.is_some() && d.at(n).kind is .Element {
-        list.push(n)
-        n = d.at(n).parent
+    while n.is_some() {
+        if d.at(n).kind is .Element { list.push(n) }
+        n = flat_parent(d, n)
     }
     list
 }

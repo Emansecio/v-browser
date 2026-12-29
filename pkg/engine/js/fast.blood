@@ -192,6 +192,6 @@ priv fn method_lookup(mut rt: Runtime, site: u32, receiver: Value) -> Value fail
     if at != 0 { return rt.val(at) }
     let key = rt.sites[site].key
     let value = rt.get(receiver, key)?
-    fill_site(mut rt, site, receiver)
+    fill_site(mut rt, site, receiver, false)
     value
 }

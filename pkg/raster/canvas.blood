@@ -187,6 +187,27 @@ pub fn Canvas.clip_rect(mut c: Canvas, r: base.Rect) {
     c.clip_path(p, .NonZero)
 }
 
+priv fn fill_bytes(mut dst: [u8], v: u8) {
+    let n = dst.len()
+    let at: u64 = 0
+    let vec = std.simd.u8x32.splat(v)
+    while at + 128 <= n {
+        std.simd.u8x32.store(vec, mut dst, at)
+        std.simd.u8x32.store(vec, mut dst, at + 32)
+        std.simd.u8x32.store(vec, mut dst, at + 64)
+        std.simd.u8x32.store(vec, mut dst, at + 96)
+        at += 128
+    }
+    while at + 32 <= n {
+        std.simd.u8x32.store(vec, mut dst, at)
+        at += 32
+    }
+    while at < n {
+        dst[at] = v
+        at += 1
+    }
+}
+
 pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
     if path_box(p) is .Some(r) && upright(c.m, r) is .Some(b) {
         c.clip.cut(b.x0, b.y0, b.x1, b.y1)
@@ -212,8 +233,8 @@ pub fn Canvas.clip_path(mut c: Canvas, p: Path, rule: FillRule) {
         for r in c.scan.runs {
             if r.v == FROM_COV {
                 let _ = std.slice.copy_from(mut mask.a[at + r.x0.to_u64()..at + r.x1.to_u64()], c.scan.cov[r.x0.to_u64()..r.x1.to_u64()])
-            } else {
-                for i in r.x0..r.x1 { mask.a[at + i.to_u64()] = r.v.to_u8() }
+            } else if r.v != 0 {
+                fill_bytes(mut mask.a[at + r.x0.to_u64()..at + r.x1.to_u64()], r.v.to_u8())
                 if r.v == 255 && r.x1 - r.x0 > best.x1 - best.x0 { best = r }
             }
         }
@@ -673,6 +694,25 @@ pub fn Canvas.pop_tinted_layer(mut c: Canvas, tint: Option<[f32;4]>) {
         }
     }
     for f in filters { top = apply_filter(move top, f, tx, ty) }
+    // Zero-copy fast path for plain opaque-alpha SrcOver layers with rectangular clip.
+    if c.half.is_empty() && c.clip.mask == NO_MASK && !c.clip.soft && blend is .SrcOver && alpha == 255 && tint.is_none() {
+        let x0 = imax(c.clip.x0, imax(part.x0, tx))
+        let y0 = imax(c.clip.y0, imax(part.y0, ty))
+        let x1 = imin(c.clip.x1, imin(part.x1, tx + top.w.to_i32()))
+        let y1 = imin(c.clip.y1, imin(part.y1, ty + top.h.to_i32()))
+        if x1 > x0 && y1 > y0 {
+            c.touch(x0, y0, x1, y1)
+            let len = (x1 - x0).to_u64() * 4
+            let sx = (x0 - tx).to_u64() * 4
+            let sw = top.w.to_u64() * 4
+            for y in y0..y1 {
+                let sat = (y - ty).to_u64() * sw + sx
+                over_row(mut row_of(mut c.bm, c.ox, c.oy, x0, x1, y), top.px[sat..sat + len])
+            }
+        }
+        if plain { c.reuse(move top, used, tx, ty) }
+        return
+    }
     let ink = Ink {
         sh: Shader { kind: .Image, inv: base.Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0 - tx.to_f32(), f: 0.0 - ty.to_f32() } }
         tex: Texture { x0: 0, y0: 0, x1: top.w.to_i32(), y1: top.h.to_i32(), clamp: false }

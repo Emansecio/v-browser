@@ -63,6 +63,15 @@ priv fn json_parse(mut rt: Runtime, b: [u8], reviver: Value, response: u64 = 0) 
     while at < b.len() {
         let t = json_token(mut rt, b, at)?
         at = t.end
+        let array = rt.class_of(holder) == CLASS_ARRAY
+        if !array && holder != root && key.bits == 0 && t.kind is .String && !t.escaped {
+            let slice = b[t.start + 1..t.end - 1]
+            let (h, ok) = hash_ascii(slice)
+            if ok {
+                key = key_ascii_bytes(mut rt, slice, h).1
+                continue
+            }
+        }
         let v = match t.kind {
             .Eof => break
             .Comma | .Colon => continue
@@ -79,7 +88,6 @@ priv fn json_parse(mut rt: Runtime, b: [u8], reviver: Value, response: u64 = 0) 
                 }
             }
         }
-        let array = rt.class_of(holder) == CLASS_ARRAY
         if array {
             key = Key.index(rt.array_len(holder.ix()))
             rt.array_push(holder, v)

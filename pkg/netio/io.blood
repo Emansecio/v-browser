@@ -338,9 +338,11 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
         }
         while true {
             match move cmds.try_recv() {
-                .Ok(c) => io.command(c.clone())
-                .Err(.Empty) => break
-                .Err(.Closed) => { io.quit = true; break }
+                .Ok(c) => io.command(move c)
+                .Err(e) => {
+                    if e is .Closed { io.quit = true }
+                    break
+                }
             }
             if io.quit { break }
         }

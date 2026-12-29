@@ -19,7 +19,7 @@ priv struct Client {
     charge:u64 = 0
     relay:Relay = Relay {}
     session: str = "", job: str = "", json: bool = false, close: bool = false
-    tx: std.bytes.Bytes, sent: u64 = 0
+    tx: std.bytes.Bytes, sent: u64 = 0, writable: bool = false
 }
 
 priv fn empty_client() -> Client {
@@ -84,10 +84,56 @@ priv fn unlink(mut s:Server,i:u64) {
 }
 
 priv fn watch(mut s: Server, i: u64) needs { std.sys.Poll } {
-    let c: view Client = s.clients[i]
+    let fd = s.clients[i].fd
+    if fd < 0 { return }
+    let want_w = s.clients[i].sent < s.clients[i].tx.len() || s.clients[i].relay.file >= 0
+    if s.clients[i].writable == want_w { return }
     let interest = std.sys.Interest.of(.Readable)
-    if c.sent < c.tx.len() || c.relay.file >= 0 { interest = interest.with(.Writable) }
-    std.sys.Poll.modify(mut s.poller, c.fd, std.sys.Token { raw: c.tag }, interest) ?? ()
+    if want_w { interest = interest.with(.Writable) }
+    std.sys.Poll.modify(mut s.poller, fd, std.sys.Token { raw: s.clients[i].tag }, interest) ?? return
+    s.clients[i].writable = want_w
+}
+
+priv fn flush_client(mut s: Server, i: u64) needs { std.sys.Host, std.sys.ProcSys, Sys } {
+    let fd = s.clients[i].fd
+    if fd < 0 { return }
+    while s.clients[i].sent < s.clients[i].tx.len() {
+        let at = s.clients[i].sent
+        let end = s.clients[i].tx.len()
+        let n: i64 = try { Sys.send(fd, s.clients[i].tx.view_range(at, end), MSG_NOSIGNAL | MSG_DONTWAIT)? } catch {
+            std.os.Errno { code } => if code == std.os.EINTR { 0 } else if code == std.os.EAGAIN { -1 } else { -2 }
+        }
+        if n == -1 { watch(mut s, i); return }
+        if n < 0 { drop_client(mut s, i); return }
+        s.clients[i].sent += n.to_u64()
+    }
+    while s.clients[i].relay.file >= 0 {
+        let n = relay_write(mut s.clients[i].relay, fd)
+        if n == 0 { drop_client(mut s, i); return }
+        if n < 0 { watch(mut s, i); return }
+        if s.clients[i].relay.transferred < s.clients[i].relay.length { continue }
+        release_relay(mut s.clients[i].relay)
+    }
+    if s.clients[i].tx.len() > 65536 { s.clients[i].tx = std.bytes.Bytes.new() } else { s.clients[i].tx.clear() }
+    s.clients[i].sent = 0
+    if s.clients[i].phase is .Writing {
+        if s.clients[i].close || s.stopping != 0 { drop_client(mut s, i); return }
+        s.serial += 1
+        let c = empty_client()
+        c.tag = s.clients[i].tag
+        c.id = s.serial
+        c.fd = fd
+        c.writable = s.clients[i].writable
+        c.started = std.perf.now_ns()
+        c.deadline = c.started + s.cfg.io_ns
+        c.rx = std.mem.replace(mut s.clients[i].rx, std.bytes.Bytes.new())
+        s.retained -= s.clients[i].charge
+        s.clients[i] = move c
+        watch(mut s, i)
+        if s.clients[i].rx.len() > 0 { parse_client(mut s, i) }
+        return
+    }
+    watch(mut s, i)
 }
 
 priv fn record(mut s: Server, i: u64, status: u16) needs { std.sys.Stdio } {
@@ -118,7 +164,7 @@ priv fn drop_client(mut s: Server, i: u64) needs { std.sys.Host, std.sys.ProcSys
     s.connections -= 1
 }
 
-priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs { std.sys.Host } {
+priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     let id = s.clients[i].id
     if s.clients[i].phase is .Queued { unlink(mut s,i) }
     s.clients[i].phase = .Writing
@@ -138,16 +184,16 @@ priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs
     s.clients[i].tx.push_bytes(body)
     account(mut s,i)
     record(mut s, i, status)
-    watch(mut s, i)
+    flush_client(mut s, i)
 }
 
-priv fn reject(mut s: Server, i: u64, status: u16, code: str, why: str) needs { std.sys.Host } {
+priv fn reject(mut s: Server, i: u64, status: u16, code: str, why: str) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     let capped = why.floor_char_boundary(std.num.min(4096, why.len()))
     let b = error_body(code, why[..capped], "${s.clients[i].id}")
     respond(mut s, i, status, "application/json", b)
 }
 
-priv fn invalid(mut s: Server, i: u64, status: u16, why: str) needs { std.sys.Host } {
+priv fn invalid(mut s: Server, i: u64, status: u16, why: str) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     s.clients[i].close = true
     reject(mut s, i, status, "http_error", why)
 }
@@ -175,7 +221,7 @@ priv fn dispatch(mut s: Server) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     }
 }
 
-priv fn answer(mut s: Server, i: u64, end: End, mut relay:Relay) needs { std.sys.Host } {
+priv fn answer(mut s: Server, i: u64, end: End, mut relay:Relay) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     if end is .Answer(o) {
         if !o.ok() { reject(mut s, i, fail_status(o.fail), fail_code(o.fail), o.message); return }
         if s.clients[i].session != "" && !save_session(mut s, i, o) {
@@ -264,9 +310,9 @@ priv fn parse_client(mut s: Server, i: u64) needs { std.sys.Host, std.sys.ProcSy
                 if (head.length ?? 0) > s.cfg.body_limit { invalid(mut s, i, 413, "body too large"); return }
                 if head.expect_continue {
                     s.clients[i].tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
-                    watch(mut s, i)
+                    flush_client(mut s, i)
                 }
-                s.clients[i].head = .Some(head.clone())
+                s.clients[i].head = .Some(move head)
             }
         }
     }
@@ -284,8 +330,12 @@ priv fn parse_client(mut s: Server, i: u64) needs { std.sys.Host, std.sys.ProcSy
     } else {
         let n = h.length ?? 0
         if s.clients[i].rx.len() < n { return }
-        s.clients[i].body.push_bytes(s.clients[i].rx.view_range(0, n))
-        s.clients[i].rx.consume(n)
+        if s.clients[i].rx.len() == n && s.clients[i].body.is_empty() {
+            s.clients[i].body = std.mem.replace(mut s.clients[i].rx, std.bytes.Bytes.new())
+        } else {
+            s.clients[i].body.push_bytes(s.clients[i].rx.view_range(0, n))
+            s.clients[i].rx.consume(n)
+        }
     }
     if s.clients[i].rx.len() == 0 { s.clients[i].rx = std.bytes.Bytes.new() }
     let .Some(head) = std.mem.take(mut s.clients[i].head) else { return }
@@ -297,56 +347,25 @@ priv fn client_event(mut s: Server, i: u64, e: std.sys.PollEvent) needs { std.sy
     defer account(mut s,i)
     if e.error || e.hangup { drop_client(mut s, i); return }
     if e.readable {
-        let n: i64 = try { Sys.recv(fd, mut s.scratch.slice_mut(0, 65536), MSG_DONTWAIT)? } catch {
-            std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { -1 } else { 0 }
-        }
-        if n == 0 { drop_client(mut s, i); return }
-        if n > 0 {
+        for _k in 0..16 {
+            let n: i64 = try { Sys.recv(fd, mut s.scratch.slice_mut(0, 65536), MSG_DONTWAIT)? } catch {
+                std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { -1 } else { 0 }
+            }
+            if n < 0 { break }
+            if n == 0 { drop_client(mut s, i); return }
             if s.clients[i].phase is .Reading && s.clients[i].scanned == 0 && s.clients[i].head.is_none() {
                 s.clients[i].started = std.perf.now_ns()
             }
             if buffered(s,i) + n.to_u64() > BUFFER_LIMIT { drop_client(mut s, i); return }
             s.clients[i].rx.push_bytes(s.scratch.view_range(0, n.to_u64()))
+            if n < 65536 { break }
+        }
+        if s.clients[i].rx.len() > 0 {
             if s.clients[i].phase is .Reading { parse_client(mut s, i) }
             else if s.clients[i].rx.len() > s.cfg.body_limit + MAX_HEAD { drop_client(mut s, i); return }
         }
     }
-    if !e.writable { return }
-    let at = s.clients[i].sent
-    let end = s.clients[i].tx.len()
-    if at == end && s.clients[i].relay.file < 0 { return }
-    if at < end {
-        let n: i64 = try { Sys.send(fd, s.clients[i].tx.view_range(at, end), MSG_NOSIGNAL | MSG_DONTWAIT)? } catch {
-            std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { -1 } else { 0 }
-        }
-        if n < 0 { return }
-        if n == 0 { drop_client(mut s, i); return }
-        s.clients[i].sent += n.to_u64()
-        if s.clients[i].sent < end { return }
-    }
-    if s.clients[i].relay.file >= 0 {
-        let n = relay_write(mut s.clients[i].relay,fd)
-        if n == 0 { drop_client(mut s,i); return }
-        if n < 0 || s.clients[i].relay.transferred < s.clients[i].relay.length { return }
-        release_relay(mut s.clients[i].relay)
-    }
-    s.clients[i].tx = std.bytes.Bytes.new()
-    s.clients[i].sent = 0
-    if s.clients[i].phase is .Writing {
-        if s.clients[i].close || s.stopping != 0 { drop_client(mut s, i); return }
-        s.serial += 1
-        let c = empty_client()
-        c.tag = s.clients[i].tag
-        c.id = s.serial
-        c.fd = fd
-        c.started = std.perf.now_ns()
-        c.deadline = c.started + s.cfg.io_ns
-        c.rx = std.mem.replace(mut s.clients[i].rx, std.bytes.Bytes.new())
-        s.retained -= s.clients[i].charge
-        s.clients[i] = move c
-        if s.clients[i].rx.len() > 0 { parse_client(mut s, i) }
-    }
-    watch(mut s, i)
+    if e.writable && s.clients[i].fd >= 0 { flush_client(mut s, i) }
 }
 
 priv fn accept_clients(mut s: Server, listener: std.os.Fd) needs { std.sys.Host, Sys } {

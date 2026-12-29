@@ -22,7 +22,7 @@ priv enum Reading { Head, Body }
 /// How long an unused connection is kept.
 priv const IDLE_NS: u64 = 60_000_000_000
 /// Between the starts of two dials (RFC 8305 §5).
-priv const STAGGER_NS: u64 = 250_000_000
+priv const STAGGER_NS: u64 = 50_000_000
 /// More than this left of a body nobody wants, and the connection is closed instead.
 priv const DRAIN_MAX: u64 = 65_536
 priv const READ_SIZE: u64 = 131_072

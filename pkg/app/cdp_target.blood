@@ -161,16 +161,15 @@ priv fn page_crashed(mut f: Front, t: u64) needs { std.sys.Host, std.sys.ProcSys
         if f.sessions[s].target == t.to_u32() && f.sessions[s].kind is .Page { tell(mut f, s.to_u32(), "Inspector.targetCrashed", "{}") }
         if f.sessions[s].discover { tell(mut f, s.to_u32(), "Target.targetCrashed", "{\"targetId\":\"$id\",\"status\":\"crashed\",\"errorCode\":0}") }
     }
-    // Its socket closes a moment before it can be waited for.
+    // Reap non-blockingly if already exited; otherwise defer to `reap()` on the event loop
+    // instead of blocking every other tab and client for up to 50 ms.
     let st = std.sys.SpawnStatus { value: 0 }
     let r: i32 = 0
-    let tries: u64 = 0
-    while f.targets[t].pid > 0 && r == 0 && tries < 50 {
+    if f.targets[t].pid > 0 {
         r = std.sys.ProcSys.wait(f.targets[t].pid, mut st, 1) ?? -1
-        if r == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
-        tries += 1
+        if r == 0 { f.dead.push(f.targets[t].pid) }
+        f.targets[t].pid = 0
     }
-    if r != 0 { f.targets[t].pid = 0 }
     let how = if r > 0 { status_text(st.value) } else { "it closed its pipe" }
     if !f.cfg.tool_policy.enabled { std.sys.Stdio.eprintln("blood-browser: a page process ended unexpectedly, $how: ${origin_for_log(f.targets[t].url)}") }
     if sole_driver(f, f.targets[t].ctx).is_some() || f.targets[t].addon != "" || f.cfg.tool_policy.enabled { close_target(mut f, t.to_u32()); return }
@@ -586,6 +585,19 @@ priv fn front_command(mut f: Front, s: u32, method: str, params: std.json.Value)
 priv fn window_came(mut f: Front, at: u64, win: u32, body: [u8]) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     let v = std.json.decode_value_bytes(body, 32) catch { std.json.Bad { .. } => return }
     if j_str(v, "op") != "window" { return }
+    if f.cfg.tool_policy.enabled {
+        let tabs: u64 = 0
+        let live: u64 = 0
+        for x in f.targets {
+            if !x.live { continue }
+            live += 1
+            if x.ctx == f.targets[at].ctx { tabs += 1 }
+        }
+        if tabs >= 16 || live >= 128 {
+            to_page(mut f, at, FRAME_CTL, win, "{\"op\":\"close_window\"}")
+            return
+        }
+    }
     let n = f.targets.len()
     f.targets.push(Target {
         id: j_str(v, "id"), tab: hex_id(), ctx: f.targets[at].ctx.clone(), opener: j_str(v, "opener"), url: if j_bool(v,"pending",false) { "" } else { "about:blank" }

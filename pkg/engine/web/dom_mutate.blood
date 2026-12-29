@@ -221,10 +221,18 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
     let prev = rt.host.doc.at(n).prev
     let next = rt.host.doc.at(n).next
     let custom = rt.host.dom.custom.active()
-    let connected = custom && rt.host.doc.is_connected(n)
+    let was_connected = rt.host.doc.is_connected(n)
+    let connected = custom && was_connected
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
+    let nd = rt.host.doc.at(n)
+    let plain_leaf = nd.first.is_none() && nd.shadow.is_none() &&
+        nd.name != base.atom.STYLE && nd.name != base.atom.LINK &&
+        nd.name != base.atom.IFRAME && nd.name != base.atom.FRAME &&
+        nd.name != base.atom.OBJECT && nd.name != base.atom.EMBED &&
+        nd.name != base.atom.DIALOG &&
+        nd.flags & (dom.F_POPOVER_OPEN | dom.F_FULLSCREEN | dom.F_MODAL) == 0
     rt.host.doc.remove(n)
-    clear_detached_modals(mut rt.host)
+    if was_connected && !plain_leaf { clear_detached_modals(mut rt.host) }
     if rt.host.doc.shadows > 0 { slots_removed(mut rt, parent, n, slot) }
     if connected { custom_removed(mut rt, n) }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
@@ -232,8 +240,10 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool) {
         transient_watches(mut rt, n, parent)
         if record { record_children(mut rt, parent, [], [n], prev, next) }
     }
-    rt.host.after_removal()
-    if rt.host.view.base_node.is_some() && !rt.host.doc.is_connected(rt.host.view.base_node) { find_base(mut rt.host) }
+    if was_connected && !plain_leaf { rt.host.after_removal() }
+    if was_connected && rt.host.view.base_node.is_some() &&
+        (!plain_leaf || rt.host.view.base_node == n) &&
+        !rt.host.doc.is_connected(rt.host.view.base_node) { find_base(mut rt.host) }
     if rt.host.doc.is_element(n, base.atom.SOURCE) { rt.host.sources_changed(parent); queue_images(mut rt) }
     if rt.host.doc.is_element(n, base.atom.IMG) { image_left(mut rt.host, n, parent); queue_images(mut rt) }
     children_changed(mut rt, parent)

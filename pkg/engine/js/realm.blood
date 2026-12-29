@@ -106,16 +106,28 @@ priv fn init_intrinsics(mut rt: Runtime) {
     let array_text = rt.get(rt.proto(P_ARRAY), js.sym.TO_STRING) ?? UNDEFINED
     rt.define_flags(rt.proto(P_TYPED_ARRAY), js.sym.TO_STRING, array_text, HIDDEN)
     install_promise(mut rt)
+    let r = rt.realm
+    rt.realms[r].object_shape = rt.root_shape(rt.proto(P_OBJECT).ix(), CLASS_OBJECT, 0, 4)
+    rt.realms[r].array_shape = rt.root_shape(rt.proto(P_ARRAY).ix(), CLASS_ARRAY, 1, 0)
+    rt.realms[r].fn_shape = rt.root_shape(rt.proto(P_FUNCTION).ix(), CLASS_FUNCTION, 6, 0)
+    rt.realms[r].async_fn_shape = rt.root_shape(rt.proto(P_ASYNC_FUNCTION).ix(), CLASS_FUNCTION, 6, 0)
+    rt.realms[r].promise_shape = rt.root_shape(rt.proto(P_PROMISE).ix(), CLASS_PROMISE, 6, 0)
+    for k in 0u32..5 {
+        rt.realms[r].native_shapes[k.to_u64()] = rt.root_shape(rt.proto(P_FUNCTION).ix(), CLASS_NATIVE, 2 + k, 0)
+    }
+    rt.realms[r].async_gen_shape = rt.root_shape(0, CLASS_GENERATOR, 8, 0)
     install_lib(mut rt)
     js.wasm.install(mut rt)
 }
 
 priv fn init_atoms(mut rt: Runtime) {
     let empty = string_cell(mut rt, 0, 0, false)
+    rt.heap[empty.ix()] |= HF_ASCII
     rt.consts.push(empty)
     for i in 0u32..256 {
         rt.latin.push(i.to_u8())
         let c = string_cell(mut rt, i, 1, false)
+        if i < 128 { rt.heap[c.ix()] |= HF_ASCII }
         rt.consts.push(c)
     }
     for s in js.sym.NAMES {

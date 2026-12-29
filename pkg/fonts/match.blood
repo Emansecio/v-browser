@@ -89,8 +89,11 @@ priv fn generic_names_for(folded: str, mac: bool) -> Vec<str> {
             "sans-serif" | "sans" => return ["helvetica", "helvetica neue", "arial"]
             "monospace" => return ["courier", "courier new", "menlo"]
             "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" =>
-                return [".apple system ui", ".sf ns", ".sf ns text", "sf pro", "sf pro text", "helvetica neue", "helvetica"]
+                return [".applesystemuifont", ".apple system ui", ".sf ns", ".sf ns text", "sf pro", "sf pro text", "helvetica neue", "helvetica"]
+            "ui-serif" => return ["new york", "times", "times new roman"]
+            "ui-rounded" => return [".sf ns rounded", "sf pro rounded", ".applesystemuifont", ".apple system ui", "helvetica neue"]
             "ui-monospace" => return [".sf ns mono", "sf mono", "menlo", "courier"]
+            "math" => return ["stix two math", "cambria math", "apple symbols"]
             "emoji" => return ["apple color emoji"]
             _ => {}
         }
@@ -477,7 +480,7 @@ priv fn FontDb.choose_language(mut db:FontDb,q:Query,ch:u32,lang:str,primary:boo
         if native == "noto sans devanagari" && q.weight >= 600 && face.ix < db.faces.len() &&
             db.faces[face.ix].rule.is_none() && db.nearest("noto sans",q.weight.to_f32(),q.slant,q.stretch) is .Some(heavy) &&
             db.faces[face.ix].entry == heavy && !db.stack(q).contains(face) &&
-            db.nearest("noto sans",400.0,.Normal,100.0) is .Some(regular) && db.entries[regular].info.covers(ch) {
+            db.nearest("noto sans",400.0,.Normal,100.0) is .Some(regular) && db.entry_covers(regular, ch) {
             return db.styled(regular,q.weight.to_f32(),q.slant,q.stretch)
         }
         return face
@@ -530,7 +533,7 @@ priv fn FontDb.select_in(mut db: FontDb, q: Query, ch: u32, lang: str, primary:b
     if !(std.os.target() is .MacOs) && q.families.len() == 1 && q.families[0] == "monospace" && lang.len() >= 2 {
         let family = fixed_locale(lang)
         if family != "" && db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e)
-            && (ch == 32 || db.entries[e].info.covers(ch)) {
+            && (ch == 32 || db.entry_covers(e, ch)) {
             return db.styled(e,q.weight.to_f32(),q.slant,q.stretch)
         }
     }
@@ -547,9 +550,9 @@ priv fn FontDb.select_in(mut db: FontDb, q: Query, ch: u32, lang: str, primary:b
         }
         if primary || (ch == 32 && p.web.is_none()) || db.has_glyph(p.face, ch) { return p.face }
     }
-    if east_asian(ch) && !(std.os.target() is .MacOs) {
+    if east_asian(ch) {
         let family = cjk_fallback(q,lang)
-        if db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e) && db.entries[e].info.covers(ch) {
+        if db.nearest(family,q.weight.to_f32(),q.slant,q.stretch) is .Some(e) && db.entry_covers(e, ch) {
             return db.styled(e,q.weight.to_f32(),q.slant,q.stretch)
         }
     }
@@ -589,6 +592,20 @@ priv fn cjk_region(tag: str) -> str {
 
 priv fn cjk_fallback(q:Query,lang:str) -> str {
     let suffix = cjk_region(std.text.lower(lang[..lang.floor_char_boundary(std.num.min(32,lang.len()))]))
+    if std.os.target() is .MacOs {
+        let want_serif = false
+        for f in q.families {
+            if f == "serif" || f == "ui-serif" { want_serif = true; break }
+            if f == "sans-serif" || f == "system-ui" || f == "ui-sans-serif" { break }
+        }
+        return match suffix {
+            "kr" => if want_serif { "applemyungjo" } else { "apple sd gothic neo" }
+            "tc" => if want_serif { "songti tc" } else { "pingfang tc" }
+            "hk" => if want_serif { "songti tc" } else { "pingfang hk" }
+            "sc" => if want_serif { "songti sc" } else { "pingfang sc" }
+            _ => if want_serif { "hiragino mincho pron" } else { "hiragino sans" }
+        }
+    }
     for f in q.families {
         if f == "serif" { return "noto serif cjk $suffix" }
         if f == "monospace" && suffix == "jp" { return "noto sans mono cjk jp" }
@@ -620,7 +637,7 @@ priv fn FontDb.fall_back(mut db: FontDb, stack: u32, q: Query, ch: u32) -> FaceI
         ensure_order(mut db, stack, q)
         for j in 0..db.stacks[stack].order.len() {
             let e = db.stacks[stack].order[j]
-            if db.entries[e].info.covers(ch) {
+            if db.entry_covers(e, ch) {
                 found = db.styled(e, q.weight.to_f32(), q.slant, q.stretch)
                 break
             }
@@ -648,14 +665,41 @@ priv fn FontDb.fall_back(mut db: FontDb, stack: u32, q: Query, ch: u32) -> FaceI
 /// the regular widths. Extra faces stay in the list, regular ones first: coverage differs between weights.
 priv fn ensure_order(mut db: FontDb, stack: u32, q: Query) {
     if !db.stacks[stack].order.is_empty() { return }
-    let order: Vec<u32> = []
+    let mac = std.os.target() is .MacOs
+    if !mac && !db.default_order.is_empty() && db.default_order_entries == db.entries.len() {
+        db.stacks[stack].order = db.default_order.clone()
+        return
+    }
+    let n_entries = db.entries.len()
+    let order: Vec<u32> = Vec.with_capacity(n_entries)
+    let seen: Vec<bool> = Vec.with_capacity(n_entries)
+    for _ in 0..n_entries { seen.push(false) }
     // Resolve script families by style before the PostScript-name tie
     // breaker: otherwise Bold sorts before Regular even for normal text.
-    let mac = std.os.target() is .MacOs
     if mac {
         for family in ["helvetica", "apple symbols", "apple color emoji", "pingfang sc", "hiragino sans", "apple sd gothic neo"] {
-            if db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) is .Some(e) { order.push(e) }
+            if db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) is .Some(e) {
+                order.push(e)
+                if e.to_u64() < n_entries { seen[e.to_u64()] = true }
+            }
         }
+        if db.mac_tail_entries != n_entries || db.mac_tail.is_empty() {
+            let all: Vec<u32> = Vec.with_capacity(n_entries)
+            for i in 0..n_entries {
+                if !db.files[db.entries[i].file].web { all.push(i.to_u32()) }
+            }
+            all.sort_by { a, b => db.entries[a].info.postscript.cmp(db.entries[b].info.postscript) }
+            let tail: Vec<u32> = Vec.with_capacity(all.len())
+            for e in all { if db.entries[e].info.weight_min < 600.0 { tail.push(e) } }
+            for e in all { if db.entries[e].info.weight_min >= 600.0 { tail.push(e) } }
+            db.mac_tail = move tail
+            db.mac_tail_entries = n_entries
+        }
+        for e in db.mac_tail {
+            if e.to_u64() < n_entries && !seen[e.to_u64()] { order.push(e) }
+        }
+        db.stacks[stack].order = move order
+        return
     }
     for family in ["noto sans", "noto sans arabic", "noto sans armenian", "noto sans bengali",
         "noto sans devanagari", "noto sans ethiopic", "noto sans georgian", "noto sans gujarati",
@@ -666,18 +710,20 @@ priv fn ensure_order(mut db: FontDb, stack: u32, q: Query) {
         "dejavu math tex gyre", "dejavu sans mono", "dejavu serif", "liberation mono",
         "lato", "noto sans mono", "noto sans symbols2", "noto sans symbols 2", "noto serif cjk jp", "noto sans symbols",
         "d050000l", "standard symbols ps", "noto color emoji"] {
-        let found = if mac { db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) } else { db.nearest(family, 400.0, .Normal, 100.0) }
-        if found is .Some(e) { order.push(e) }
+        if db.nearest(family, 400.0, .Normal, 100.0) is .Some(e) {
+            order.push(e)
+            if e.to_u64() < n_entries { seen[e.to_u64()] = true }
+        }
     }
     let rest: Vec<u32> = []
-    for i in 0..db.entries.len() {
-        if !db.files[db.entries[i].file].web && !order.contains(i.to_u32()) { rest.push(i.to_u32()) }
+    for i in 0..n_entries {
+        if !db.files[db.entries[i].file].web && !seen[i] { rest.push(i.to_u32()) }
     }
     rest.sort_by { a, b => db.entries[a].info.postscript.cmp(db.entries[b].info.postscript) }
-    if mac { for e in rest { order.push(e) } } else {
-        for e in rest { if db.entries[e].info.weight_min < 600.0 { order.push(e) } }
-        for e in rest { if db.entries[e].info.weight_min >= 600.0 { order.push(e) } }
-    }
+    for e in rest { if db.entries[e].info.weight_min < 600.0 { order.push(e) } }
+    for e in rest { if db.entries[e].info.weight_min >= 600.0 { order.push(e) } }
+    db.default_order = order.clone()
+    db.default_order_entries = n_entries
     db.stacks[stack].order = move order
 }
 
@@ -697,7 +743,7 @@ pub fn FontDb.fallback_order(mut db: FontDb, q: Query, ch: u32) -> Vec<FaceId> {
     ensure_order(mut db,s,q)
     for j in 0..db.stacks[s].order.len() {
         let e = db.stacks[s].order[j]
-        if db.entries[e].info.covers(ch) {
+        if db.entry_covers(e, ch) {
             let id = db.styled(e, q.weight.to_f32(), q.slant, q.stretch)
             if !out.contains(id) { out.push(id) }
         }
@@ -747,13 +793,13 @@ pub fn FontDb.emoji_in(mut db: FontDb, normal: FaceId, ch: u32, families: Vec<st
         else { ["noto color emoji", "apple color emoji", "segoe ui emoji"] }
     for family in names {
         if db.nearest(family, 400.0, .Normal, 100.0) is .Some(e)
-            && db.entries[e].info.color && db.entries[e].info.covers(ch) {
+            && db.entries[e].info.color && db.entry_covers(e, ch) {
             return db.styled(e, 400.0, slant, 100.0)
         }
     }
     for e in 0..db.entries.len() {
         let i = db.entries[e]
-        if i.info.color && !db.files[i.file].web && i.info.covers(ch) {
+        if i.info.color && !db.files[i.file].web && db.entry_covers(e.to_u32(), ch) {
             return db.styled(e.to_u32(), 400.0, slant, 100.0)
         }
     }

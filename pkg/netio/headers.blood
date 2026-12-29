@@ -57,10 +57,20 @@ priv fn fetch_mode(m: net.Mode, d: net.Dest) -> str {
     match m { .Navigate => "navigate", .SameOrigin => "same-origin", .NoCors => "no-cors", .Cors => "cors" }
 }
 
-priv fn priority_for(d: net.Dest) -> str {
+priv fn priority_for(d: net.Dest, p: net.Priority) -> str {
+    let u: u32 = match d {
+        .Document | .Frame => 0, .Style => 0, .Script | .Worker => 1, .Font => 1
+        .Fetch | .Xhr => 1, .Image => 4, .Media => 5, _ => 3
+    }
+    let adj = match p {
+        .High => if u > 0 { u - 1 } else { 0 }
+        .Low => if u < 6 { u + 1 } else { u }
+        .Auto => u
+    }
     match d {
-        .Document | .Frame => "u=0, i", .Style => "u=0", .Script => "u=1", .Font => "u=1"
-        .Image => "u=2, i", .Fetch | .Xhr => "u=1, i", _ => ""
+        .Document | .Frame | .Image | .Fetch | .Xhr => "u=$adj, i"
+        .Style | .Script | .Worker | .Font => "u=$adj"
+        _ => ""
     }
 }
 
@@ -142,15 +152,15 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
         let r = request_referer(i.req,p,i.url)
         if !r.is_empty() { mine.push(net.Header { name: "referer", value: move r }) }
     }
-    // Brotli and Zstandard only over TLS, where no old middlebox can mangle them, and not for a
-    // stream a script reads: they are decoded at the end.
-    let live = i.req.stream && (i.req.dest == .Fetch || i.req.dest == .Xhr)
+    // Brotli and Zstandard decode only at EOF today; request streaming gzip for any streaming
+    // response (including Document/Frame HTML) so incremental parsing and subresource discovery start immediately.
+    let live = i.req.stream
     let ranged = i.req.headers.any({ h => std.text.eq_ignore_ascii_case(h.name,"range") })
     mine.push(net.Header { name: "accept-encoding", value: if ranged { "identity" } else if secure && !live { "gzip, deflate, br, zstd" } else if live { "gzip" } else { "gzip, deflate" } })
     if !i.config.accept_language.is_empty() { mine.push(net.Header { name: "accept-language", value: net.own(i.config.accept_language) }) }
     if !i.cookie.is_empty() { mine.push(net.Header { name: "cookie", value: net.own(i.cookie) }) }
     if i.h2 {
-        let p = priority_for(i.req.dest)
+        let p = priority_for(i.req.dest, i.req.priority)
         if !p.is_empty() { mine.push(net.Header { name: "priority", value: p }) }
     }
     for m in move mine {

@@ -49,17 +49,34 @@ pub fn line_breaks(text: str) -> Vec<u8> {
     line_breaks_with(text, LineBreakOptions {})
 }
 
+pub fn line_breaks_into(text: str, mut out: Vec<u8>) {
+    line_breaks_with_into(text, LineBreakOptions {}, mut out)
+}
+
 pub fn line_breaks_with(text: str, o: LineBreakOptions) -> Vec<u8> {
     let b: [u8] = text
     let out = Vec.zeroed_u8(b.len())
+    line_breaks_fill(text, b, o, mut out)
+    out
+}
+
+pub fn line_breaks_with_into(text: str, o: LineBreakOptions, mut out: Vec<u8>) {
+    let b: [u8] = text
+    let n = b.len()
+    out.clear()
+    out.resize_u8(n, 0)
+    line_breaks_fill(text, b, o, mut out)
+}
+
+priv fn line_breaks_fill(text: str, b: [u8], o: LineBreakOptions, mut out: Vec<u8>) {
     if o.strictness == .Anywhere {
         anywhere(text, mut out)
-        return out
+        return
     }
 
     if !o.plain && ascii_until(b, 0) == b.len() {
         ascii_breaks(b, 0, b.len(), o.every_space, o.word_break == .BreakAll, mut out)
-        return out
+        return
     }
     let s = LineBreaker { cls: Vec.with_capacity(b.len()), off: Vec.with_capacity(b.len()) }
     let has_sa = s.classify(b, o)
@@ -70,7 +87,6 @@ pub fn line_breaks_with(text: str, o: LineBreakOptions) -> Vec<u8> {
             css_breaks(b, o, mut out)
         }
     }
-    out
 }
 
 // ---------------------------------------------------------------- ASCII

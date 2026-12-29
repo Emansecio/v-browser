@@ -13,7 +13,8 @@ priv const G_TAIL: u32 = 9
 priv const G_RETURNING: u32 = 10
 
 priv fn start_async(mut rt: Runtime) -> Value {
-    let g = rt.new_object_with(NULL, CLASS_GENERATOR, 8)
+    let cached = if rt.realm < rt.realms.len() { rt.realms[rt.realm].async_gen_shape } else { 0 }
+    let g = if cached != 0 { Value.object(rt.new_cell(cached)) } else { rt.new_object_with(NULL, CLASS_GENERATOR, 8) }
     let p = rt.new_promise()
     rt.set_hidden(g, G_STATE, Value.raw(G_RUNNING.to_u64()))
     rt.set_hidden(g, G_PROMISE, p)

@@ -60,7 +60,20 @@ pub fn Engine.restyle_nodes(mut e: Engine, mut doc: dom.Document, mut st: Styles
     if crowded(e,st) { reuse_slots(mut e,mut st) }
     let plan = Plan { alone:move alone,frame:true,why:W_FRAME }
     e.last_why = W_FRAME
-    for n in tops { plan.deep.insert(n.ix) }
+    for x in nodes {
+        let n = if x.ix >= st.of_node.len() || st.of_node[x.ix] == NO_STYLE { base.NO_NODE } else { outer_host(doc, x) }
+        if n.is_none() || n == x { continue }
+        plan.forced.insert(x.ix)
+        let at = x
+        loop {
+            let root = doc.root_of(at)
+            if root == doc.root { break }
+            let host = doc.at(root).host
+            if host.is_none() { break }
+            plan.forced.insert(host.ix)
+            at = host
+        }
+    }
     plan.roots = move tops
     walk(mut e, mut doc, mut st, mut plan)
 }

@@ -16,11 +16,56 @@ pub struct FaceRule {
     pub written: Vec<(str, str)> = []
 }
 
+priv fn has_ascii_ci(text: str, needle_lower: str) -> bool {
+    let h: [u8] = text
+    let n: [u8] = needle_lower
+    let nlen = n.len()
+    if nlen == 0 || h.len() < nlen { return false }
+    let first = n[0]
+    let first_up = first - 32
+    let limit = h.len() - nlen + 1
+    for i in 0..limit {
+        let c = h[i]
+        if c != first && c != first_up { continue }
+        let ok = true
+        for j in 1..nlen {
+            let b = h[i + j]
+            let lo = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+            if lo != n[j] { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
 priv fn face_rules(text: str, url: str) -> Vec<FaceRule> {
     let rules: Vec<FaceRule> = []
     if !text.contains("@") { return rules }
+    // A @font-face rule must spell "font-face" (case-insensitively) or use a CSS backslash escape.
+    if !has_ascii_ci(text, "font-face") && !text.contains("\\") { return rules }
     let s = css.tokenize(text)
     scan_faces(s, 0, s.toks.len().to_u32() - 1, url, [], 0, mut rules)
+    rules
+}
+
+priv fn face_rules_of(sheet: css.Sheet, url: str) -> Vec<FaceRule> {
+    let rules: Vec<FaceRule> = []
+    for at in sheet.at_rules {
+        if !at.has_body || at.name != "font-face" || !at.prelude.is_empty() { continue }
+        let ok = true
+        let media: Vec<str> = []
+        for cond in at.conditions {
+            if cond.0 != "media" { ok = false; break }
+            media.push(cond.1.clone())
+        }
+        if !ok { continue }
+        let s = css.tokenize(at.body)
+        let rule = descriptors(s, 0, s.toks.len().to_u32() - 1, url)
+        if !rule.face.family.is_empty() && !rule.sources.is_empty() {
+            rule.media = move media
+            rules.push(move rule)
+        }
+    }
     rules
 }
 

@@ -297,7 +297,7 @@ priv fn insert_element(mut p: Parser, mut doc: dom.Document, name: base.Atom, ns
     let at = place(p, doc)
     if may_insert(doc, at, n) {
         let parent: view dom.Node = doc.nodes[at.parent.ix]
-        let deferred = !doc.nodes[n.ix].attrs.is_empty() && doc.atoms.find("customelementregistry") is .Some(key) && doc.has_attr(n, key)
+        let deferred = p.saw_custom_reg && !doc.nodes[n.ix].attrs.is_empty() && doc.atoms.find("customelementregistry") is .Some(key) && doc.has_attr(n, key)
         if deferred || parent.flags & dom.F_NULL_REGISTRY != 0 || (parent.kind is .Fragment && parent.host.is_some() && parent.flags & dom.F_SHADOW_ROOT == 0) {
             doc.nodes[n.ix].flags |= dom.F_NULL_REGISTRY
         }

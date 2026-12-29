@@ -152,12 +152,53 @@ fn shade_row(s: Shader, x: i32, y: i32, n: u64, mut out: [u8]) {
     let py = y.to_f32() + 0.5
     let gx = s.inv.a * px + s.inv.c * py + s.inv.e
     let gy = s.inv.b * px + s.inv.d * py + s.inv.f
+    let dith = dither8(x.to_u32(), y.to_u32())
+    // Vertical linear gradient: constant `t` along the entire scanline, and the 8x8 dither
+    // repeats every 8 pixels. Compute once and broadcast the 32-byte tile across the row.
+    if s.kind is .Linear && s.inv.a == 0.0 && n > 0 {
+        let tv = match s.spread {
+            .Pad => splat8(gx)
+            .Repeat => fract8(splat8(gx))
+            .Reflect => {
+                let u = splat8(gx - 1.0)
+                let w = u - splat8(2.0) * floor8(u * splat8(0.5)) - splat8(1.0)
+                vmax(w, splat8(0.0) - w)
+            }
+        }
+        let near: u64 = 0
+        store_grad(s, tv, dith, mut near, mut out, 0)
+        if n > 8 {
+            let tile = std.simd.u32x8.load(out, 0)
+            let at: u64 = 8
+            while at + 24 < n {
+                std.simd.u32x8.store(tile, mut out, at * 4)
+                std.simd.u32x8.store(tile, mut out, (at + 8) * 4)
+                std.simd.u32x8.store(tile, mut out, (at + 16) * 4)
+                std.simd.u32x8.store(tile, mut out, (at + 24) * 4)
+                at += 32
+            }
+            while at < n {
+                std.simd.u32x8.store(tile, mut out, at * 4)
+                at += 8
+            }
+        }
+        return
+    }
     let step = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
     let sx = step * splat8(s.inv.a)
     let sy = step * splat8(s.inv.b)
-    let dith = dither8(x.to_u32(), y.to_u32())
     let at: u64 = 0
     let near: u64 = 0
+    let lo_v = splat8(s.at[0])
+    let hi_v = splat8(s.at[1])
+    let fr = splat8(s.f[0].r)
+    let fg = splat8(s.f[0].g)
+    let fb = splat8(s.f[0].b)
+    let fa = splat8(s.f[0].a)
+    let br = splat8(s.b[0].r)
+    let bg = splat8(s.b[0].g)
+    let bb = splat8(s.b[0].b)
+    let ba = splat8(s.b[0].a)
     while at < n {
         let o = at.to_f32()
         let vx = splat8(gx + o * s.inv.a) + sx
@@ -178,7 +219,23 @@ fn shade_row(s: Shader, x: i32, y: i32, n: u64, mut out: [u8]) {
                 vmax(w, splat8(0.0) - w)
             }
         }
-        store_grad(s, t, dith, mut near, mut out, at * 4)
+        let hit = (t >= lo_v) & (t < hi_v)
+        if !std.simd.boolx8.all(hit) {
+            near = interval(s.at, std.simd.f32x8.lane(t, 0))
+            lo_v = splat8(s.at[near])
+            hi_v = splat8(s.at[near + 1])
+            let f = s.f[near]
+            let b = s.b[near]
+            fr = splat8(f.r); fg = splat8(f.g); fb = splat8(f.b); fa = splat8(f.a)
+            br = splat8(b.r); bg = splat8(b.g); bb = splat8(b.b); ba = splat8(b.a)
+            hit = (t >= lo_v) & (t < hi_v)
+        }
+        if std.simd.boolx8.all(hit) {
+            let p = Px8 { r: fr * t + br, g: fg * t + bg, b: fb * t + bb, a: fa * t + ba }
+            finish_grad(s.straight, p, dith, mut out, at * 4)
+        } else {
+            store_grad(s, t, dith, mut near, mut out, at * 4)
+        }
         at += 8
     }
 }
@@ -231,8 +288,13 @@ priv fn finish_grad(straight: bool, p: Px8, dith: simd<f32, 8>, mut out: [u8], a
     let q = if straight { Px8 { r: p.r * p.a, g: p.g * p.a, b: p.b * p.a, a: p.a } } else { p }
     // Never brighter than its alpha, or the pixel wouldn't be a colour.
     let z = splat8(0.0)
-    let d = Px8 { r: vmax(z, vmin(q.r + dith, q.a)), g: vmax(z, vmin(q.g + dith, q.a)), b: vmax(z, vmin(q.b + dith, q.a)), a: q.a }
-    store_px8(d, mut out, at)
+    let a = clamp01(q.a)
+    let k = splat8(255.0)
+    let r = f32_byte(vmax(z, vmin(q.r + dith, a)) * k)
+    let g = f32_byte(vmax(z, vmin(q.g + dith, a)) * k)
+    let b = f32_byte(vmax(z, vmin(q.b + dith, a)) * k)
+    let ab = f32_byte(a * k)
+    std.simd.u32x8.store(r | (g << 8) | (b << 16) | (ab << 24), mut out, at)
 }
 
 /// The interval holding `t`; the last one for NaN.

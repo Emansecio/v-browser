@@ -409,6 +409,7 @@ pub fn Ctx.height_limits(c: Ctx, b: u32, ch: f32) -> (f32, f32) {
     (fmax(lo, c.bp_y(b)), fmax(hi, fmax(lo, c.bp_y(b))))
 }
 
+@inline
 pub fn within(v: f32, r: (f32, f32)) -> f32 { fmax(fmin(v, r.1), r.0) }
 
 /// Border box height that follows from border box width `w` by the preferred ratio.
@@ -715,6 +716,39 @@ priv fn intrinsic_limit(d:css.Dim) -> bool { d is .MinContent | .MaxContent | .F
 /// No page that people made comes near.
 pub fn Ctx.spent(c: Ctx) -> bool { c.work > 40_000 + 40 * c.t.boxes.len() }
 
+/// Whether any box inside `b` can change its layout when `b` gains a definite height `ph`.
+priv fn depends_on_ph(mut c: Ctx, b: u32, slot: u32) -> bool {
+    let cached = c.measures[slot].h_dep
+    if cached != 0 { return cached == 2 }
+    c.dep_stack.clear()
+    let at = c.t.boxes[b].first
+    while at != NONE {
+        if !(c.t.boxes[at].kind is .Text) { c.dep_stack.push(at) }
+        at = c.t.boxes[at].next
+    }
+    let steps: u32 = 0
+    while c.dep_stack.try_pop() is .Some(x) {
+        steps += 1
+        if steps > 256 { c.measures[slot].h_dep = 2; return true }
+        if c.has(x, W_OOF) { c.measures[slot].h_dep = 2; return true }
+        let xl = c.st(x)
+        let bad_pos = !(xl.position is .Static) && (!(xl.position is .Relative) || auto_pct(xl.inset[0]) || auto_pct(xl.inset[2]))
+        if xl.pct_height || bad_pos || xl.aspect > 0.0 || !(c.tx(x).mode is .HorizontalTb) {
+            c.measures[slot].h_dep = 2
+            return true
+        }
+        let xk = c.t.boxes[x].kind
+        if xk is .Table | .TableCell | .Grid { c.measures[slot].h_dep = 2; return true }
+        let ch = c.t.boxes[x].first
+        while ch != NONE {
+            if !(c.t.boxes[ch].kind is .Text) { c.dep_stack.push(ch) }
+            ch = c.t.boxes[ch].next
+        }
+    }
+    c.measures[slot].h_dep = 1
+    false
+}
+
 /// Lay out `b` and everything in it at border box width `w`. `h` is its border box height when the
 /// parent decides it, else NaN; `def` says percentages inside may refer to that `h`. `cw` and `ch`
 /// are the containing block's sizes. Sets the size, not the position.
@@ -727,6 +761,24 @@ pub fn Ctx.layout_box(mut c: Ctx, b: u32, w: f32, h: f32, def: bool, cw: f32, ch
         // The caller may have changed the edges and expects them reset.
         if c.resuming { c.edges(b,cw) }
         return
+    }
+    if slot != NONE && !h.is_nan() && !loose && !c.quirks {
+        let k = c.measures[slot]
+        let l = c.st(b)
+        let kind = c.t.boxes[b].kind
+        let block_ok = kind is .Block && (l.align_content is .Normal | .Auto) && l.column_count == 0 && l.column_width is .Auto && l.line_clamp == 0
+        let flex_ok = kind is .Flex && (h - k.out).abs() < 0.001
+        if !k.out.is_nan() && k.w == w && k.h.is_nan() && !k.def && !k.loose &&
+            (!l.pct_edges || same(k.cw, cw)) &&
+            (block_ok || flex_ok) &&
+            l.height is .Auto && l.aspect == 0.0 &&
+            !c.contained(b) && !c.turned(b) && !c.has(b, W_RUBY | W_BUTTON | W_FIELDSET) &&
+            !depends_on_ph(mut c, b, slot) {
+            if c.resuming { c.edges(b, cw) }
+            c.t.boxes[b].h = h
+            remember(mut c, b, Cached { w, h, cw, ch, def, out: h, content: k.content, loose: false, h_dep: 1 })
+            return
+        }
     }
     c.edges(b, cw)
     c.t.boxes[b].w = w

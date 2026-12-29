@@ -16,15 +16,24 @@ pub fn ce_leave(mut rt: js.Runtime, saved: u32) {
     }
 }
 
-pub fn call_reflect(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool {
-    let a = js.Args { base, argc }
+pub fn call_reflect(mut rt: js.Runtime, id: u32, sp: u32, argc: u32) -> bool {
+    let a = js.Args { base: sp, argc }
     let i = id >> 1
     let d = web.REFLECTED[i]
     rt.ret = try {
         let n = this_node(mut rt, a, d.lo, d.hi)?
         // Token lists stay the same object, like other [SameObject] members.
         if d.kind == 12 && id & 1 == 0 && cached(mut rt, a, 0x0100_0000 | id) { return true }
-        let key = rt.host.doc.atoms.intern(d.attr)
+        let key = if i.to_u64() < rt.host.doc.reflect_atoms.len() && rt.host.doc.reflect_atoms[i] != base.NO_ATOM {
+            rt.host.doc.reflect_atoms[i]
+        } else {
+            let a = rt.host.doc.atoms.intern(d.attr)
+            if rt.host.doc.reflect_atoms.len() <= i.to_u64() {
+                while rt.host.doc.reflect_atoms.len() <= i.to_u64() { rt.host.doc.reflect_atoms.push(base.NO_ATOM) }
+            }
+            rt.host.doc.reflect_atoms[i] = a
+            a
+        }
         if id & 1 == 0 {
             read_attr(mut rt, n, key, d)
         } else {
@@ -48,9 +57,9 @@ priv fn read_attr(mut rt: js.Runtime, n: base.NodeId, key: base.Atom, d: web.Ref
     let value = rt.host.doc.attr(n, key)
     if d.kind == 1 { return boolean(value.is_some()) }
     let present = value.is_some()
-    let s = match value { .Some(t) => base.own(t), .None => "" }
+    let s: view str = match value { .Some(t) => t, .None => "" }
     match d.kind {
-        0 | 15 => rt.str(s)
+        0 | 15 => if s.is_empty() { js.EMPTY_STRING } else { rt.str(s) }
         4 => {
             if !present { return js.EMPTY_STRING }
             let url = web.hook_resolve_url(mut rt, n, s)
@@ -58,13 +67,13 @@ priv fn read_attr(mut rt: js.Runtime, n: base.NodeId, key: base.Atom, d: web.Ref
         }
         5 | 11 => {
             let k: view str = keyword(d.text, s, present)
-            if k == "\x01" { js.NULL } else { rt.str(k) }
+            if k == "\x01" { js.NULL } else if k.is_empty() { js.EMPTY_STRING } else { rt.str(k) }
         }
         9 | 14 => {
             let x = std.num.parse_f64(s.trim()) ?? std.f64.NAN
             if !x.is_finite() || (d.kind == 14 && x <= 0.0) { number(std.num.parse_f64(d.text) ?? 0.0) } else { number(x) }
         }
-        10 => if present { rt.str(s) } else { js.NULL }
+        10 => if !present { js.NULL } else if s.is_empty() { js.EMPTY_STRING } else { rt.str(s) }
         _ => int(reflected_integer(d, s))
     }
 }

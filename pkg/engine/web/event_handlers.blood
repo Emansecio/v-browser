@@ -57,9 +57,14 @@ priv fn handler_source(h: Host, r: Ref, name: str, a: base.Atom) -> base.NodeId 
 /// original listener position across edits and .onclick assignments.
 priv fn sync_handler(mut rt: js.Runtime, r: Ref, name: str) {
     if rt.host.events.input.silent { return }
-    if name.is_empty() || name.len() > 64 || handler_target(rt.host.doc, r, name) != r { return }
+    if name.is_empty() || name.len() > 64 { return }
     let key = "on$name"
     let .Some(a) = rt.host.doc.atoms.find(key) else { return }
+    sync_handler_atom(mut rt, r, name, a)
+}
+
+priv fn sync_handler_atom(mut rt: js.Runtime, r: Ref, name: str, a: base.Atom) {
+    if rt.host.events.input.silent || handler_target(rt.host.doc, r, name) != r { return }
     let n = handler_source(rt.host, r, name, a)
     if n.is_none() || rt.host.doc.at(n).owner != rt.host.doc.root { return }
     let present = rt.host.doc.has_attr(n, a)

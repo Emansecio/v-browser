@@ -115,7 +115,15 @@ pub fn Runtime.unit_key(mut rt: Runtime, unit: u32, id: u32) -> Key {
 
 @inline(never)
 priv fn make_name(mut rt: Runtime, unit: u32, id: u32) {
-    let text = rt.units[unit].tree.str(id).to_vec()
+    let raw = rt.units[unit].tree.str(id)
+    let (h, ok) = hash_ascii(raw)
+    if ok {
+        let (v, k) = key_ascii_bytes(mut rt, raw, h)
+        rt.units[unit].keys[id] = k
+        rt.units[unit].names[id] = if k.is_index() { v } else { Value { bits: k.bits } }
+        return
+    }
+    let text = raw.to_vec()
     let v = rt.str_wtf8(text)
     let k = rt.key_of(v)
     rt.units[unit].keys[id] = k
@@ -141,7 +149,13 @@ priv fn closure(mut rt: Runtime, number: u32, env: Value) -> Value {
     let info = rt.funcs[number]
     let id = rt.units[info.unit].tree.funcs[info.index].name
     let name = if id == NIL { EMPTY_STRING } else { rt.unit_name(info.unit, id) }
-    let f = rt.new_object_with(rt.proto(function_proto(rt.units[info.unit].tree.funcs[info.index])), CLASS_FUNCTION, 6)
+    let proto_id = function_proto(rt.units[info.unit].tree.funcs[info.index])
+    let shape: u32 = if rt.realm < rt.realms.len() {
+        if proto_id == P_FUNCTION { rt.realms[rt.realm].fn_shape }
+        else if proto_id == P_ASYNC_FUNCTION { rt.realms[rt.realm].async_fn_shape }
+        else { 0 }
+    } else { 0 }
+    let f = if shape != 0 { Value.object(rt.new_cell(shape)) } else { rt.new_object_with(rt.proto(proto_id), CLASS_FUNCTION, 6) }
     rt.set_hidden(f, 0, Value.raw(number.to_u64()))
     rt.set_hidden(f, 1, env)
     rt.set_hidden(f, 4, name)
@@ -303,16 +317,16 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
                 else { rt.stack[base + (c & 0x7FFF_FFFF)] }
             let result = EMPTY
-            if x.is_int() && y.is_int() {
-                let left = x.as_int()
-                let right = y.as_int()
+            if ((x.bits ^ INT_BITS) | (y.bits ^ INT_BITS)) >> 48 == 0 {
+                let left = x.bits.to_i32()
+                let right = y.bits.to_i32()
                 result = match k {
                     0 | 1 | 2 => {
                         let l = left.to_i64()
                         let r = right.to_i64()
                         let n = if k == 0 { l + r } else if k == 1 { l - r } else { l * r }
                         if k == 2 && n == 0 && (left | right) < 0 { Value.double(-0.0) }
-                        else if n.to_i32().to_i64() == n { Value.int(n.to_i32()) }
+                        else if n.to_i32().to_i64() == n { Value { bits: INT_BITS | n.to_u32().to_u64() } }
                         else { Value.double(n.to_f64()) }
                     }
                     3 => Value.num(left.to_f64() / right.to_f64())
@@ -320,24 +334,24 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         if right == 0 { NAN }
                         else {
                             let r = left.to_i64() % right.to_i64()
-                            if left < 0 && r == 0 { Value.double(-0.0) } else { Value.int(r.to_i32()) }
+                            if left < 0 && r == 0 { Value.double(-0.0) } else { Value { bits: INT_BITS | r.to_u32().to_u64() } }
                         }
                     }
-                    6 => Value.int((left.to_u32() << (right.to_u32() & 31)).to_i32())
-                    7 => Value.int(left >> (right & 31))
+                    6 => Value { bits: INT_BITS | (left.to_u32() << (right.to_u32() & 31)).to_u64() }
+                    7 => Value { bits: INT_BITS | (left >> (right & 31)).to_u32().to_u64() }
                     8 => Value.uint((left.to_u32() >> (right.to_u32() & 31)).to_u64())
-                    9 => Value.int(left & right)
-                    10 => Value.int(left | right)
-                    11 => Value.int(left ^ right)
-                    12 | 14 => Value.bool(left == right)
-                    13 | 15 => Value.bool(left != right)
-                    16 => Value.bool(left < right)
-                    17 => Value.bool(left <= right)
-                    18 => Value.bool(left > right)
-                    19 => Value.bool(left >= right)
+                    9 => Value { bits: INT_BITS | (left & right).to_u32().to_u64() }
+                    10 => Value { bits: INT_BITS | (left | right).to_u32().to_u64() }
+                    11 => Value { bits: INT_BITS | (left ^ right).to_u32().to_u64() }
+                    12 | 14 => if left == right { TRUE } else { FALSE }
+                    13 | 15 => if left != right { TRUE } else { FALSE }
+                    16 => if left < right { TRUE } else { FALSE }
+                    17 => if left <= right { TRUE } else { FALSE }
+                    18 => if left > right { TRUE } else { FALSE }
+                    19 => if left >= right { TRUE } else { FALSE }
                     _ => EMPTY
                 }
-            } else if x.is_number() && y.is_number() {
+            } else if x.bits < SPECIAL_BITS && y.bits < SPECIAL_BITS {
                 let left = x.as_num()
                 let right = y.as_num()
                 result = match k {
@@ -345,32 +359,35 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     1 => Value.num(left - right)
                     2 => Value.num(left * right)
                     3 => Value.num(left / right)
-                    12 | 14 => Value.bool(left == right)
-                    13 | 15 => Value.bool(left != right)
-                    16 => Value.bool(left < right)
-                    17 => Value.bool(left <= right)
-                    18 => Value.bool(left > right)
-                    19 => Value.bool(left >= right)
+                    12 | 14 => if left == right { TRUE } else { FALSE }
+                    13 | 15 => if left != right { TRUE } else { FALSE }
+                    16 => if left < right { TRUE } else { FALSE }
+                    17 => if left <= right { TRUE } else { FALSE }
+                    18 => if left > right { TRUE } else { FALSE }
+                    19 => if left >= right { TRUE } else { FALSE }
                     _ => EMPTY
                 }
             } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
-            if result.is_empty() {
+            if result.bits == EMPTY.bits {
                 rt.frames[fi].pc = pc
                 result = binary(mut rt, k, x, y)?
             }
             if !branch { rt.stack[dst] = result }
-            else if result == FALSE { pc = b }
+            else if result.bits == FALSE.bits { pc = b }
             continue
         }
         match op {
             LOOP_LT => {
                 let x = rt.stack[dst]
-                if x.is_int() && x.as_int() != 2147483647 {
-                    rt.stack[dst] = Value.int(x.as_int() + 1)
+                let left = if (x.bits >> 48) == TAG_INT && x.bits.to_i32() != 2147483647 {
+                    let nv = Value { bits: INT_BITS | (x.bits.to_i32() + 1).to_u32().to_u64() }
+                    rt.stack[dst] = nv
+                    nv
                 } else {
                     rt.frames[fi].pc = pc
                     let v = step_slow(mut rt, x, 0)?
                     rt.stack[dst] = v
+                    v
                 }
                 rt.fuel -= 1
                 if rt.fuel <= 0 {
@@ -378,12 +395,12 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     rt.safepoint()
                     rt.poll()?
                     rt.refuel()
+                    left = rt.stack[dst]
                 }
-                let left = rt.stack[dst]
                 // Written out for the usual forms: this runs on every turn of a counted loop.
-                let right = if c < 128 { rt.stack[base + c] } else if c < RHS_CONST { Value.int((c - 128).to_i32()) } else { operand(rt, base, c) }
-                if left.is_int() && right.is_int() {
-                    if left.as_int() < right.as_int() { pc = b }
+                let right = if c < 128 { rt.stack[base + c] } else if c < RHS_CONST { Value { bits: INT_BITS | (c - 128).to_u64() } } else { operand(rt, base, c) }
+                if ((left.bits ^ INT_BITS) | (right.bits ^ INT_BITS)) >> 48 == 0 {
+                    if left.bits.to_i32() < right.bits.to_i32() { pc = b }
                 } else {
                     rt.frames[fi].pc = pc
                     if binary(mut rt, 16, left, right)? == TRUE { pc = b }
@@ -391,9 +408,9 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
             }
             STEP_LOCAL => {
                 let x = rt.stack[dst]
-                if x.is_int() {
-                    let n = x.as_int().to_i64() + (if c == 0 { 1 } else { -1 })
-                    if n.to_i32().to_i64() == n { rt.stack[dst] = Value.int(n.to_i32()); continue }
+                if (x.bits >> 48) == TAG_INT {
+                    let n = x.bits.to_i32().to_i64() + (if c == 0 { 1 } else { -1 })
+                    if n.to_i32().to_i64() == n { rt.stack[dst] = Value { bits: INT_BITS | n.to_u32().to_u64() }; continue }
                 }
                 rt.frames[fi].pc = pc
                 let v = step_slow(mut rt, x, c)?
@@ -632,48 +649,55 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
             INDEX | SETINDEX => {
                 let key = rt.stack[base + c]
                 let obj = rt.stack[base + b]
-                if key.is_int() && obj.is_object() && (rt.heap[obj.ix()] >> 32).to_u8() == CLASS_ARRAY {
-                    let o = obj.ix()
-                    let list = rt.heap[o + 1].to_u32()
-                    let i = key.ix()
-                    if i < rt.heap[list].to_u32() {
-                        let at = list + 1 + i
-                        let v = Value { bits: rt.heap[at] }
-                        if !v.is_empty() {
-                            if op == INDEX { rt.stack[dst] = v; continue }
-                            if rt.heap[o] & HF_FROZEN_ELEMS == 0 {
-                                rt.heap[at] = rt.stack[dst].bits
-                                continue
+                if (obj.bits >> 48) == TAG_OBJECT {
+                    let o = obj.bits.to_u32()
+                    let ohdr = rt.heap[o]
+                    let ocls = (ohdr >> 32).to_u8()
+                    if (key.bits >> 48) == TAG_INT {
+                        let ki = key.bits.to_i32()
+                        if ocls == CLASS_ARRAY {
+                            let list = rt.heap[o + 1].to_u32()
+                            let i = key.bits.to_u32()
+                            if i < rt.heap[list].to_u32() {
+                                let at = list + 1 + i
+                                let v = Value { bits: rt.heap[at] }
+                                if v.bits != EMPTY.bits {
+                                    if op == INDEX { rt.stack[dst] = v; continue }
+                                    if ohdr & HF_FROZEN_ELEMS == 0 {
+                                        rt.heap[at] = rt.stack[dst].bits
+                                        continue
+                                    }
+                                }
                             }
+                        } else if ki >= 0 && ocls == CLASS_TYPED_ARRAY {
+                            let i = ki.to_u32()
+                            if op == INDEX {
+                                let v = typed_get_quick(rt, o, i)
+                                if v.bits != EMPTY.bits { rt.stack[dst] = v; continue }
+                            } else if typed_set_quick(mut rt, o, i, rt.stack[dst]) { continue }
                         }
-                    }
-                } else if key.is_int() && obj.is_object() && key.as_int() >= 0 && (rt.heap[obj.ix()] >> 32).to_u8() == CLASS_TYPED_ARRAY {
-                    if op == INDEX {
-                        let v = typed_get_quick(rt, obj.ix(), key.ix())
-                        if !v.is_empty() { rt.stack[dst] = v; continue }
-                    } else if typed_set_quick(mut rt, obj.ix(), key.ix(), rt.stack[dst]) { continue }
-                }
-                // For-in produces interned keys. Identity suffices on
-                // a hit; other strings and all descriptors use [[Get]].
-                if op == INDEX && key.is_string() && obj.is_object() && (rt.heap[obj.ix()] >> 32).to_u8() == CLASS_OBJECT {
-                    let s = rt.shapes[rt.heap[obj.ix()].to_u32()]
-                    if s.flags & SF_DICT == 0 && s.hidden == 0 && s.count <= s.inline_slots {
-                        let found = false
-                        for i in 0u32..s.count {
-                            let p = rt.tables[s.table].props[i]
-                            if p.key != key.bits { continue }
-                            if p.flags & ACCESSOR == 0 {
-                                rt.stack[dst] = Value { bits: rt.heap[obj.ix() + 2 + i] }
-                                found = true
+                    } else if op == INDEX && (key.bits >> 48) == TAG_STRING && ocls == CLASS_OBJECT {
+                        // For-in produces interned keys. Identity suffices on
+                        // a hit; other strings and all descriptors use [[Get]].
+                        let s = rt.shapes[ohdr.to_u32()]
+                        if s.flags & SF_DICT == 0 && s.hidden == 0 && s.count <= s.inline_slots {
+                            let found = false
+                            for i in 0u32..s.count {
+                                let p = rt.tables[s.table].props[i]
+                                if p.key != key.bits { continue }
+                                if p.flags & ACCESSOR == 0 {
+                                    rt.stack[dst] = Value { bits: rt.heap[o + 2 + i] }
+                                    found = true
+                                }
+                                break
                             }
-                            break
+                            if found { continue }
                         }
-                        if found { continue }
                     }
                 }
                 if op == INDEX {
                     let v = index_fast(mut rt, obj, key)
-                    if !v.is_empty() { rt.stack[dst] = v; continue }
+                    if v.bits != EMPTY.bits { rt.stack[dst] = v; continue }
                 } else if set_index_fast(mut rt, obj, key, rt.stack[dst]) { continue }
                 rt.frames[fi].pc = pc
                 slow_op(mut rt, frame, op, dst, b, c)?
@@ -686,28 +710,35 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 // offset only for a writable data property in the receiver,
                 // so it cannot be an accessor/sentinel address. Finish this
                 // hit directly instead of routing through generic slot logic.
-                if o.is_object() && rt.sites[c].inline_offset != 0 &&
-                    rt.sites[c].shapes[0] == rt.heap[o.ix()].to_u32() {
-                    let at = o.ix() + rt.sites[c].inline_offset
-                    if op == GET { rt.stack[dst] = Value { bits: rt.heap[at] } }
-                    else { rt.heap[at] = rt.stack[dst].bits }
-                    continue
+                let slot: u32 = 0
+                if (o.bits >> 48) == TAG_OBJECT {
+                    let oix = o.bits.to_u32()
+                    let oshape = rt.heap[oix].to_u32()
+                    let ioff = rt.sites[c].inline_offset
+                    if ioff != 0 && rt.sites[c].shapes[0] == oshape {
+                        let at = oix + ioff
+                        if op == GET { rt.stack[dst] = Value { bits: rt.heap[at] } }
+                        else { rt.heap[at] = rt.stack[dst].bits }
+                        continue
+                    }
+                    slot = if rt.sites[c].holder != 0 &&
+                        rt.sites[c].inherited == oshape && rt.sites[c].epoch == rt.epoch {
+                        if rt.sites[c].slot >= ACCESS_SLOT { NIL } else if op == GET { rt.sites[c].holder } else { 0 }
+                    } else { cached_slot(mut rt, c, o, op == GET) }
+                } else {
+                    slot = cached_slot(mut rt, c, o, op == GET)
                 }
-                let slot = if o.is_object() && rt.sites[c].holder != 0 &&
-                    rt.sites[c].inherited == rt.heap[o.ix()].to_u32() && rt.sites[c].epoch == rt.epoch {
-                    if rt.sites[c].slot >= ACCESS_SLOT { NIL } else if op == GET { rt.sites[c].holder } else { 0 }
-                } else { cached_slot(mut rt, c, o, op == GET) }
                 if slot == NIL {
                     if op == GET && rt.sites[c].key == js.sym.LENGTH {
                         let n = typed_length_quick(rt, c, o)
-                        if !n.is_empty() { rt.stack[dst] = n; continue }
+                        if n.bits != EMPTY.bits { rt.stack[dst] = n; continue }
                     }
                     rt.frames[fi].pc = pc
                     let v = accessor_hit(mut rt, c, o, rt.stack[dst], op == GET, rt.funcs[frame.func].strict)?
                     if op == GET { rt.stack[dst] = v }
                 } else if slot != 0 {
                     if op == GET { rt.stack[dst] = Value { bits: rt.heap[slot] } } else { rt.heap[slot] = rt.stack[dst].bits }
-                } else if o.is_string() && op == GET && rt.sites[c].key == js.sym.LENGTH {
+                } else if (o.bits >> 48) == TAG_STRING && op == GET && rt.sites[c].key == js.sym.LENGTH {
                     rt.stack[dst] = Value.uint(rt.str_len(o).to_u64())
                 } else {
                     rt.frames[fi].pc = pc
@@ -723,7 +754,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                             cache_transition(mut rt, c, before, rt.shape_of(o.ix()), k)
                         }
                     }
-                    fill_site(mut rt, c, o)
+                    fill_site(mut rt, c, o, op != GET)
                 }
             }
             CALL | NEW | DIRECT | BARE_CALL | INVOKE => {
@@ -733,8 +764,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     let o = rt.stack[base + b]
                     let param = rt.sites[c].parameter.to_u32()
                     b = rt.sites[c].scratch.to_u32()
-                    let function = if o.is_object() && rt.sites[c].slot == DATA_SLOT && rt.sites[c].holder != 0 &&
-                        rt.sites[c].inherited == rt.heap[o.ix()].to_u32() && rt.sites[c].epoch == rt.epoch {
+                    let function = if (o.bits >> 48) == TAG_OBJECT && rt.sites[c].slot == DATA_SLOT && rt.sites[c].holder != 0 &&
+                        rt.sites[c].inherited == rt.heap[o.bits.to_u32()].to_u32() && rt.sites[c].epoch == rt.epoch {
                         Value { bits: rt.heap[rt.sites[c].holder] }
                     } else { method_lookup(mut rt, c, o)? }
                     rt.stack[base + b] = function
@@ -756,20 +787,21 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     continue
                 }
                 let target = if op == NEW { f } else { UNDEFINED }
-                let kind = if f.is_object() { (rt.heap[f.ix()] >> 32).to_u8() } else { 0 }
+                let fix: u32 = if (f.bits >> 48) == TAG_OBJECT { f.bits.to_u32() } else { 0 }
+                let kind = if fix != 0 { (rt.heap[fix] >> 32).to_u8() } else { 0 }
                 if kind == CLASS_FUNCTION {
-                    let n = rt.heap[f.ix() + 2].to_u32()
+                    let n = rt.heap[fix + 2].to_u32()
                     if op != NEW && rt.units[rt.funcs[n].unit].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
                         fi < 16383 && rt.top.to_u64() + rt.funcs[n].regs.to_u64() <= rt.max_stack {
                         let from = (base + b + 2).to_u64()
                         let v = if rt.funcs[n].leaf != 0 {
                             leaf_value(rt.funcs[n].leaf, rt.stack[from..from + c.to_u64()])
                         } else { inline_expr(mut rt, n, f, base + b, c) }
-                        if !v.is_empty() { record_hit(mut rt, n); rt.stack[dst] = v; continue }
+                        if v.bits != EMPTY.bits { record_hit(mut rt, n); rt.stack[dst] = v; continue }
                     }
                     if op != NEW && rt.funcs[n].scalar != 0 && rt.units[rt.funcs[n].unit].realm == rt.realm {
                         let v = scalar_call(mut rt, f, n, base + b + 2, c)?
-                        if !v.is_empty() { record_hit(mut rt, n); rt.stack[dst] = v; continue }
+                        if v.bits != EMPTY.bits { record_hit(mut rt, n); rt.stack[dst] = v; continue }
                     }
                     if op != NEW && frame.flags == 0 && rt.handlers.len() == frame.handler &&
                         rt.funcs[frame.func].strict && tail_return(rt.code, pc, a) {
@@ -788,16 +820,22 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         // boxing, constructor, activation or stack growth.
                         // Publish the full frame before running any bytecode.
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
+                        let fn_kind = rt.funcs[n].kind
+                        let raw_this = rt.stack[args + 1]
                         if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
                             end <= rt.max_stack && end <= rt.stack.len() &&
                             rt.units[rt.funcs[n].unit].realm == rt.realm &&
                             !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
-                            (rt.funcs[n].kind is .Normal | .Method) &&
-                            (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
+                            (fn_kind is .Arrow || ((fn_kind is .Normal | .Method) && (rt.funcs[n].strict || (raw_this.bits >> 48) == TAG_OBJECT || raw_this.bits <= NULL.bits && raw_this.bits >= UNDEFINED.bits))) {
+                            let this = if fn_kind is .Arrow {
+                                if rt.units[rt.funcs[n].unit].tree.is_module { UNDEFINED } else { rt.intrinsics[rt.realm * INTRINSICS + P_GLOBAL] }
+                            } else if !rt.funcs[n].strict && (raw_this.bits == UNDEFINED.bits || raw_this.bits == NULL.bits) && rt.funcs[n].index != 0 {
+                                rt.intrinsics[rt.realm * INTRINSICS + P_GLOBAL]
+                            } else { raw_this }
                             let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
                             rt.stack[top] = UNDEFINED
-                            rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
-                            rt.stack[top+2] = rt.stack[args+1]
+                            rt.stack[top+1] = Value { bits: rt.heap[fix+3] }
+                            rt.stack[top+2] = this
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
                             for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
@@ -1381,16 +1419,64 @@ priv fn elements(mut rt: Runtime, list: Value) -> Vec<Value> fails { Throw } {
 priv fn copy_properties(mut rt: Runtime, dst: Value, src: Value, omit: Value) fails { Throw } {
     if src.is_nullish() && omit.is_undefined() { return }
     let o = rt.to_object(src)?
-    for k in rt.own_keys(o.ix())? {
-        let skip = false
-        if omit.is_object() {
-            for i in 0u32..rt.array_len(omit.ix()) {
-                let v = rt.list_get(rt.elems(omit.ix()), i)
-                if rt.to_key(v)? == k { skip = true; break }
+    let skip_keys: Vec<Key> = []
+    if omit.is_object() {
+        let olen = rt.array_len(omit.ix())
+        for i in 0u32..olen {
+            let v = rt.list_get(rt.elems(omit.ix()), i)
+            skip_keys.push(rt.to_key(v)?)
+        }
+    }
+    let at = o.ix()
+    let shape = rt.shape_of(at)
+    let s = rt.shapes[shape]
+    if s.class == CLASS_OBJECT && rt.heap[at] & HF_LAZY == 0 && s.flags & (SF_INDEXES | SF_DICT) == 0 && rt.elems(at) == 0 {
+        let count = s.count
+        let tbl = s.table
+        let has_sym = false
+        for j in 0u32..count {
+            let p = rt.tables[tbl].props[j]
+            let k = Key { bits: p.key }
+            if k.is_symbol() {
+                if rt.heap[k.ix()] & HF_PRIVATE == 0 { has_sym = true }
+                continue
+            }
+            if !k.is_string() { continue }
+            if !skip_keys.is_empty() && skip_keys.contains(k) { continue }
+            if rt.shape_of(at) == shape {
+                if p.flags & ENUMERABLE == 0 { continue }
+                let val = if p.flags & ACCESSOR == 0 {
+                    Value { bits: rt.heap[rt.slot_at(at, shape, p.slot)] }
+                } else { rt.get(o, k)? }
+                rt.create(dst, k, val)?
+            } else if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                let val = rt.get(o, k)?
+                rt.create(dst, k, val)?
             }
         }
-        if skip { continue }
-        if rt.get_own(o.ix(), k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+        if has_sym {
+            for j in 0u32..count {
+                let p = rt.tables[tbl].props[j]
+                let k = Key { bits: p.key }
+                if !k.is_symbol() || rt.heap[k.ix()] & HF_PRIVATE != 0 { continue }
+                if !skip_keys.is_empty() && skip_keys.contains(k) { continue }
+                if rt.shape_of(at) == shape {
+                    if p.flags & ENUMERABLE == 0 { continue }
+                    let val = if p.flags & ACCESSOR == 0 {
+                        Value { bits: rt.heap[rt.slot_at(at, shape, p.slot)] }
+                    } else { rt.get(o, k)? }
+                    rt.create(dst, k, val)?
+                } else if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
+                    let val = rt.get(o, k)?
+                    rt.create(dst, k, val)?
+                }
+            }
+        }
+        return
+    }
+    for k in rt.own_keys(at)? {
+        if !skip_keys.is_empty() && skip_keys.contains(k) { continue }
+        if rt.get_own(at, k)? is .Some(d) && d.flags & ENUMERABLE != 0 {
             let val = rt.get(o, k)?
             rt.create(dst, k, val)?
         }

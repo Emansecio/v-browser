@@ -30,7 +30,9 @@ priv fn statement_inner(mut p: Parser, decl: bool) -> u32 fails { Bad } {
                 return function_declaration(mut p, true, pos, false)?
             }
         }
-        let c = p.src[p.at]
+        let i = p.at
+        while p.src[i] == ' ' || p.src[i] == '\t' { i += 1 }
+        let c = p.src[i]
         if c == ':' || ((c <= 32 || c >= 128 || c == '/' || c == '<') && (peek(mut p)?).kind == T_COLON) {
             return labeled(mut p, decl)?
         }
@@ -296,6 +298,7 @@ priv fn decl_start(mut p: Parser, head: bool) -> u32 fails { Bad } {
         p.tok = save
         p.at = at
         p.octal_at = oct
+        p.has_peek = false
         if ok { return if awaited { 4 } else { 3 } }
     }
     NIL

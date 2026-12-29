@@ -62,11 +62,106 @@ priv struct FitMetrics { zones: Vec<FitZone> = [], stem: i64 = 0, widest: i64 = 
 
 /// A face's glyphs by script, and each script's metrics once a glyph of it is drawn.
 pub struct Fitter {
-    /// Script number, plus 128 for a mark, which the zones don't hold.
-    priv scripts: Map<u32, u8> = Map.new()
+    /// Script number by glyph id (254 = unset, 255 = none, +128 for mark).
+    priv scripts: Vec<u8> = []
     priv metrics: Map<u32, FitMetrics> = Map.new()
     /// The script of glyphs without a character: ligatures, positional forms.
     priv main: u8 = 255
+}
+
+@inline
+priv fn claim_glyph(ch: u32, g: u32, n_glyphs: u32, val: u8, marks: [(u32, u32)], mut scripts: Vec<u8>) -> u32 {
+    if g == 0 || g >= n_glyphs { return 0 }
+    let ix = g.to_u64()
+    if scripts[ix] != 254 { return 0 }
+    let v = val
+    if val != 255 {
+        for m in marks { if ch >= m.0 && ch <= m.1 { v |= 128; break } }
+    }
+    scripts[ix] = v
+    1
+}
+
+/// Walk cmap segments intersecting `[lo..=hi]` directly, avoiding 16k per-codepoint binary searches.
+priv fn cmap_claim_range(d: [u8], f: Font, lo: u32, hi: u32, val: u8, marks: [(u32, u32)], mut scripts: Vec<u8>) -> u32 {
+    let at = f.cmap_at
+    if at == 0 || f.n_glyphs == 0 { return 0 }
+    let count: u32 = 0
+    if f.cmap_fmt == 4 && !f.symbol {
+        if lo > 0xFFFF { return 0 }
+        let top = std.num.min(hi, 0xFFFF)
+        let sx2 = off16(d, at + 6) & 0xFFFE
+        let segs = sx2 / 2
+        let ends = at + 14
+        let s_lo: u64 = 0
+        let s_hi: u64 = segs
+        while s_lo < s_hi {
+            let mid = (s_lo + s_hi) / 2
+            if rd16(d, ends + mid * 2) < lo { s_lo = mid + 1 } else { s_hi = mid }
+        }
+        for s in s_lo..segs {
+            let seg_end = rd16(d, ends + s * 2)
+            let seg_start = rd16(d, ends + 2 + sx2 + s * 2)
+            if seg_start > top {
+                if seg_end > top { break }
+                continue
+            }
+            let a = if lo > seg_start { lo } else { seg_start }
+            let b = if top < seg_end { top } else { seg_end }
+            if a > b { continue }
+            let delta = rd16(d, ends + 2 + sx2 * 2 + s * 2)
+            let ro_at = ends + 2 + sx2 * 3 + s * 2
+            let ro = off16(d, ro_at)
+            if ro == 0 || ro == 0xFFFF {
+                for ch in a..=b {
+                    let g = (ch + delta) & 0xFFFF
+                    count += claim_glyph(ch, g, f.n_glyphs, val, marks, mut scripts)
+                }
+            } else {
+                let base_id = ro_at + ro
+                for ch in a..=b {
+                    let raw = rd16(d, base_id + (ch - seg_start).to_u64() * 2)
+                    if raw != 0 {
+                        let g = (raw + delta) & 0xFFFF
+                        count += claim_glyph(ch, g, f.n_glyphs, val, marks, mut scripts)
+                    }
+                }
+            }
+        }
+        return count
+    }
+    if f.cmap_fmt == 12 || f.cmap_fmt == 13 {
+        let n_groups = off32(d, at + 12)
+        let fits = (d.len() - (if at + 16 < d.len() { at + 16 } else { d.len() })) / 12
+        let limit = if n_groups > fits { fits } else { n_groups }
+        let s_lo: u64 = 0
+        let s_hi: u64 = limit
+        while s_lo < s_hi {
+            let mid = (s_lo + s_hi) / 2
+            if rd32(d, at + 16 + mid * 12 + 4) < lo { s_lo = mid + 1 } else { s_hi = mid }
+        }
+        for s in s_lo..limit {
+            let r = at + 16 + s * 12
+            let seg_start = rd32(d, r)
+            if seg_start > hi { break }
+            let seg_end = rd32(d, r + 4)
+            let a = if lo > seg_start { lo } else { seg_start }
+            let b = if hi < seg_end { hi } else { seg_end }
+            if a > b { continue }
+            let base_g = rd32(d, r + 8)
+            if f.cmap_fmt == 13 {
+                for ch in a..=b { count += claim_glyph(ch, base_g, f.n_glyphs, val, marks, mut scripts) }
+            } else {
+                for ch in a..=b { count += claim_glyph(ch, base_g.wrapping_add(ch - seg_start), f.n_glyphs, val, marks, mut scripts) }
+            }
+        }
+        return count
+    }
+    for ch in lo..hi + 1 {
+        let g = glyph_for(d, f, ch)
+        count += claim_glyph(ch, g, f.n_glyphs, val, marks, mut scripts)
+    }
+    count
 }
 
 @derive(Copy)
@@ -435,38 +530,33 @@ priv fn pixel_round(x: i64) -> i64 { (x + 32) >> 6 << 6 }
 pub fn FontDb.autofit(mut db: FontDb, f: FaceId, mut fitter: Fitter, glyph: u32, size: f32) -> Option<raster.Path> {
     if !db_ready(mut db, f) { return .None }
     let face = db.faces[f.ix.to_u64()]
-    if !has(face.font.tabs.glyf) || size <= 0.0 { return .None }
+    if !has(face.font.tabs.glyf) || size <= 0.0 || face.font.n_glyphs == 0 { return .None }
     let d: [u8] = db.files[face.file.to_u64()].data
-    let list = fit_scripts()
+    let list: Vec<FitScript> = []
     if fitter.scripts.is_empty() {
-        fitter.scripts.insert(0, 255)
+        list = fit_scripts()
+        fitter.scripts = Vec.filled(face.font.n_glyphs.to_u64(), 254u8)
+        fitter.scripts[0] = 255
         let most: u32 = 0
         for i in 0..list.len() {
             let count: u32 = 0
             for r in list[i].ranges {
-                for ch in r.0..r.1 + 1 {
-                    let g = glyph_for(d, face.font, ch)
-                    if g == 0 || fitter.scripts.contains(g) { continue }
-                    let mark = false
-                    for m in list[i].marks { if ch >= m.0 && ch <= m.1 { mark = true } }
-                    fitter.scripts.insert(g, i.to_u8() | (if mark { 128 } else { 0 }))
-                    count += 1
-                }
+                count += cmap_claim_range(d, face.font, r.0, r.1, i.to_u8(), list[i].marks, mut fitter.scripts)
             }
             if count > most { most = count; fitter.main = i.to_u8() }
         }
         // Characters of scripts without zones here. If there are more of them, the other glyphs are theirs too.
-        let others: u32 = 0
-        for ch in 0x530u32..0x2FFF {
-            let g = glyph_for(d, face.font, ch)
-            if g != 0 && !fitter.scripts.contains(g) { fitter.scripts.insert(g, 255); others += 1 }
-        }
+        let others = cmap_claim_range(d, face.font, 0x530, 0x2FFE, 255u8, [], mut fitter.scripts)
         if others > most { fitter.main = 255 }
     }
-    let which = fitter.scripts.lookup(glyph) ?? fitter.main
+    let raw = if glyph.to_u64() < fitter.scripts.len() { fitter.scripts[glyph.to_u64()] } else { 254u8 }
+    let which = if raw == 254 { fitter.main } else { raw }
     if which == 255 { return .None }
     let script = (which & 127).to_u32()
-    if !fitter.metrics.contains(script) { fitter.metrics.insert(script, fit_metrics(d, face.font, list[script])) }
+    if !fitter.metrics.contains(script) {
+        if list.is_empty() { list = fit_scripts() }
+        fitter.metrics.insert(script, fit_metrics(d, face.font, list[script]))
+    }
     let c = Contours {}
     let g = read_fit_glyph(d, face.font, glyph, mut c)
     let .Some(m) = fitter.metrics.get_view(script) else { return .None }

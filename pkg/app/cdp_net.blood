@@ -223,8 +223,9 @@ priv fn take_notes(c: Cdp, mut p: web.Page) -> Vec<net.TapNote> {
     mine
 }
 
-priv fn net_notes(mut c: Cdp, mut p: web.Page) {
+priv fn net_notes(mut c: Cdp, mut p: web.Page) -> bool {
     let notes = take_notes(c, mut p)
+    if notes.is_empty() { return false }
     for note in move notes {
         match move note {
             .Hop { id, head } => {
@@ -236,7 +237,6 @@ priv fn net_notes(mut c: Cdp, mut p: web.Page) {
             .Buffered(id) => answer_reads(mut c, p, id.raw)
             .Start { id, req, held, at } => request_started(mut c, mut p, id, req, held, at)
             .Head { id, head, at } => {
-                if head.status >= 400 { c.damaged = true }
                 if head.cookies || web.header(head, "set-cookie") != "" { p.host.tools.cookies_dirty = true }
                 if c.net.reqs.get_view(id.raw) is .Some(r) && r.req.probe is .Some(parent) {
                     p.host.io.send(.PreflightAnswer { parent, status: head.status, headers: head.headers.clone() })
@@ -312,6 +312,7 @@ priv fn net_notes(mut c: Cdp, mut p: web.Page) {
             }
         }
     }
+    true
 }
 
 /// Consult trace and the driver's worker subscription as well as CDP
@@ -582,7 +583,6 @@ priv fn request_done(mut c: Cdp, raw: u64) {
 
 /// `detail` is ours alone: what really went wrong, where Chrome's names are few and coarse.
 priv fn request_failed(mut c: Cdp, raw: u64, error: str, canceled: bool, detail: str = "") {
-    c.damaged = true
     let .Some(r) = c.net.reqs.get_view(raw) else { return }
     if r.done || r.failed { return }
     let name = r.id.clone()

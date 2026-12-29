@@ -220,10 +220,10 @@ priv struct Copying { from: base.NodeId, to: base.NodeId }
 /// Shadow roots aren't copied.
 pub fn Document.clone_tree(mut d: Document, n: base.NodeId, owner: base.NodeId) -> base.NodeId {
     let top = d.clone_one(n, owner)
-    let work: Vec<Copying> = [Copying { from: n, to: top }]
-    while (try work.pop()).ok() is .Some(w) {
-        let from = w.from
-        let to = w.to
+    let work: Vec<Copying> = []
+    let from = n
+    let to = top
+    loop {
         // Walk the children of `from` in order, down and up, without a stack per level.
         let at = d.nodes[from.ix].first
         let up = to
@@ -244,6 +244,9 @@ pub fn Document.clone_tree(mut d: Document, n: base.NodeId, owner: base.NodeId) 
             at = d.nodes[at.ix].next
         }
         if d.nodes[from.ix].content.is_some() && from == n { work.push(Copying { from: d.nodes[from.ix].content, to: d.nodes[to.ix].content }) }
+        let .Some(w) = (try work.pop()).ok() else { break }
+        from = w.from
+        to = w.to
     }
     top
 }
@@ -362,6 +365,7 @@ pub fn Document.create_attr(mut d: Document, name: base.Atom, space: Namespace, 
 /// Something no other change shows, such as `:defined`, is different: styles must be done again.
 pub fn Document.note_state(mut d: Document, n: base.NodeId, looks: bool = false) {
     d.version += 1
+    if !looks { d.content_version += 1 }
     if d.log_mutations { d.changes.push(.State { target: n, looks }); changed_at(mut d, n, PLACE_STATE) }
 }
 pub fn Document.log_restyle(mut d: Document) { d.changes.clear() }
@@ -384,6 +388,7 @@ pub fn Document.take_children(mut d: Document, n: base.NodeId) -> Vec<base.NodeI
     d.nodes[n.ix].last = base.NO_NODE
     d.nodes[n.ix].kids = 0
     d.version += 1
+    d.content_version += 1
     d.shape += 1
     if d.log_mutations { d.changes.push(.Children { target: n, added: [], removed: out.clone(), prev: base.NO_NODE, next: base.NO_NODE }); changed_at(mut d, n, PLACE_CHILDREN) }
     out

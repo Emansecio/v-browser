@@ -339,13 +339,20 @@ priv fn band_of(y: f32, bands: u32) -> u32 {
 /// a pixel. Split at vertices and crossings. In each resulting strip only
 /// boundaries that change inside/outside contribute to the integral.
 @derive(Copy)
-priv struct Crossing { e: Seg, x: f32, key: f32, end: f32 }
+priv struct Crossing { e: Seg, slope: f32, x: f32, key: f32, end: f32 }
 
 @inline
 priv fn edge_x(e: Seg, y: f32) -> f32 {
     if y <= e.y0 { return e.x0 }
     if y >= e.y1 { return e.x1 }
     e.x0 + (e.x1 - e.x0) * ((y - e.y0) / (e.y1 - e.y0))
+}
+
+@inline
+priv fn edge_x_slope(e: Seg, slope: f32, y: f32) -> f32 {
+    if y <= e.y0 { return e.x0 }
+    if y >= e.y1 { return e.x1 }
+    e.x0 + (y - e.y0) * slope
 }
 
 priv fn sweep_band(mut s: Scan, top: u32, end: u32, rule: FillRule) {
@@ -373,7 +380,8 @@ priv fn sweep_band(mut s: Scan, top: u32, end: u32, rule: FillRule) {
             let e = events[i]
             i += 1
             next = min32(next, e.y1)
-            s.crossings.push(Crossing { e, x: 0.0, key: 0.0, end: 0.0 })
+            let slope = (e.x1 - e.x0) / (e.y1 - e.y0)
+            s.crossings.push(Crossing { e, slope, x: 0.0, key: 0.0, end: 0.0 })
         }
         if i < events.len() { next = min32(next, events[i].y0) }
         n = s.crossings.len()
@@ -394,8 +402,10 @@ priv fn sweep_band(mut s: Scan, top: u32, end: u32, rule: FillRule) {
         // miss the new pair on the left of the swap.
         let below = std.f32.from_bits(y.to_bits() + 1)
         for j in 0..n {
-            let e = s.crossings[j].e
-            let v = Crossing { e, x: edge_x(e, y), key: edge_x(e, below), end: edge_x(e, next) }
+            let c = s.crossings[j]
+            let e = c.e
+            let sl = c.slope
+            let v = Crossing { e, slope: sl, x: edge_x_slope(e, sl, y), key: edge_x_slope(e, sl, below), end: edge_x_slope(e, sl, next) }
             let k = j
             while k > 0 {
                 let a = s.crossings[k - 1]
@@ -421,7 +431,8 @@ priv fn sweep_band(mut s: Scan, top: u32, end: u32, rule: FillRule) {
             winding += if v.e.down { 1 } else { -1 }
             if rule is .NonZero && before != 0 && winding != 0 { continue }
             let down = if rule is .NonZero { before == 0 } else { before % 2 == 0 }
-            let e = Seg { x0: v.x, y0: y, x1: edge_x(v.e, stop), y1: stop, down }
+            let x1 = if stop == next { v.end } else { edge_x_slope(v.e, v.slope, stop) }
+            let e = Seg { x0: v.x, y0: y, x1, y1: stop, down }
             accumulate(mut s.acc, mut s.marks, s.stride, s.words, e, top, end)
         }
         y = stop
@@ -449,6 +460,15 @@ fn Scan.band(mut s: Scan, b: u32, rule: FillRule) {
         for e in s.events { accumulate(mut s.acc, mut s.marks, s.stride, s.words, e, top, end) }
         return
     }
+    if s.events.len() == 2 {
+        let e0 = s.events[0]
+        let e1 = s.events[1]
+        if e0.down != e1.down && (max32(e0.x0, e0.x1) <= min32(e1.x0, e1.x1) || max32(e1.x0, e1.x1) <= min32(e0.x0, e0.x1)) {
+            accumulate(mut s.acc, mut s.marks, s.stride, s.words, e0, top, end)
+            accumulate(mut s.acc, mut s.marks, s.stride, s.words, e1, top, end)
+            return
+        }
+    }
     s.events.sort_by { a, b =>
         if a.y0 < b.y0 { .Less } else if a.y0 > b.y0 { .Greater } else { .Equal }
     }
@@ -457,13 +477,47 @@ fn Scan.band(mut s: Scan, b: u32, rule: FillRule) {
 
 @overflow(wrap)
 priv fn accumulate(mut acc: [i32], mut marks: [u64], stride: u32, words: u32, e: Seg, top: u32, end: u32) {
+    let ytop = top.to_f32()
+    let y = max32(e.y0, ytop)
+    let row = y.to_u32()
+    if e.x0 == e.x1 {
+        let li = e.x0.to_u32().to_u64()
+        let frac = 1.0 - (e.x0 - li.to_f32())
+        let b0 = li >> 3
+        let b1 = (li + 1) >> 3
+        let w0 = b0 >> 6
+        let m0 = 1u64 << (b0 & 63)
+        let w1 = b1 >> 6
+        let m1 = 1u64 << (b1 & 63)
+        let full_h = if e.down { COVER } else { 0 - COVER }
+        let full_a = (full_h.to_f32() * frac).to_i32()
+        let full_b = full_h - full_a
+        while row < end && y < e.y1 {
+            let ry = row.to_f32()
+            let yn = min32(ry + 1.0, e.y1)
+            let base = (row - top).to_u64() * stride.to_u64()
+            let mbase = (row - top).to_u64() * words.to_u64()
+            if y == ry && yn == ry + 1.0 {
+                acc[base + li] += full_a
+                acc[base + li + 1] += full_b
+            } else {
+                let h = ((yn - ry) * COVER_F).to_i32() - ((y - ry) * COVER_F).to_i32()
+                if !e.down { h = 0 - h }
+                let a = (h.to_f32() * frac).to_i32()
+                acc[base + li] += a
+                acc[base + li + 1] += h - a
+            }
+            marks[mbase + w0] |= m0
+            if b1 != b0 { marks[mbase + w1] |= m1 }
+            row += 1
+            y = yn
+        }
+        return
+    }
     let lo = min32(e.x0, e.x1)
     let hi = max32(e.x0, e.x1)
     let slope = (e.x1 - e.x0) / (e.y1 - e.y0)
-    let ytop = top.to_f32()
-    let y = max32(e.y0, ytop)
     let x = if y > e.y0 { clamp32(e.x0 + (y - e.y0) * slope, lo, hi) } else { e.x0 }
-    let row = y.to_u32()
     while row < end && y < e.y1 {
         let ry = row.to_f32()
         let yn = min32(ry + 1.0, e.y1)
@@ -547,15 +601,18 @@ fn Scan.resolve(mut s: Scan, row: u32, rule: FillRule) {
             }
             let at = base + bx.to_u64()
             let any: u32 = 0
+            let all: u32 = 255
             for i in 0..8 {
                 let j: u64 = i
                 sum += s.acc[at + j]
                 s.acc[at + j] = 0
                 let v = coverage(sum, odd)
                 any |= v
+                all &= v
                 s.cov[bx.to_u64() + j] = v.to_u8()
             }
-            if any != 0 { push_run(mut s.runs, bx, bx + 8, FROM_COV) }
+            if all == 255 { push_run(mut s.runs, bx, bx + 8, 255) }
+            else if any != 0 { push_run(mut s.runs, bx, bx + 8, FROM_COV) }
             x = bx + 8
         }
     }

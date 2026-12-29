@@ -53,7 +53,7 @@ priv fn plan_depth(mut sc:Scene,t:layout.Tree,st:css.Styles) {
         if up == NONE || t.boxes[b].kind is .Inline { continue }
         let id = t.boxes[b].style
         let s = used_style(sc,st,id)
-        let keep = preserve_depth(st,id,s)
+        let keep = style_flag(sc,id,SF_PRESERVE_3D) && preserve_depth(st,id,s)
         // Only the children of a preserve-3d element share its space. One plain element between
         // them, such as a table, flattens what is inside it.
         let real = up
@@ -107,7 +107,7 @@ priv fn hides_back(st:css.Styles,id:u32) -> bool { resolved(st,id,css.prop.BACKF
 priv fn turned_away(v:View,ix:u32,r:base.Rect) -> bool {
     let b = v.scene.items[ix].box
     let id = v.tree.boxes[b].style
-    if !hides_back(v.css,id) { return false }
+    if !style_flag(v.scene,id,SF_HIDES_BACK) { return false }
     let s = style(v,b)
     let m = if v.scene.spatial.lookup(ix) is .Some(x) { x.matrix } else if s.transform.is_empty() { return false }
         else { css.spatial_matrix(v.css,s.transform,r.w,r.h) }

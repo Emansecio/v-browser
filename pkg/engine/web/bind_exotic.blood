@@ -68,7 +68,7 @@ priv fn handle_property(mut rt: js.Runtime, op: u32, o: u32, key: js.Key, v: js.
         rt.ret = js.TRUE
         return true
     }
-    if ix && key.ix() >= web.indexed_len(mut rt, c, r.ix)? { return false }
+    if ix && !(c is web.CLS_NODE_LIST | web.CLS_RADIO_NODE_LIST | web.CLS_HTML_COLLECTION | web.CLS_HTML_FORM_CONTROLS_COLLECTION | web.CLS_HTML_OPTIONS_COLLECTION | web.CLS_NAMED_NODE_MAP) && key.ix() >= web.indexed_len(mut rt, c, r.ix)? { return false }
     let x = if ix { web.indexed_get(mut rt, c, r.ix, key.ix())? } else { web.named_get(mut rt, c, r.ix, name)? }
     if x == js.EMPTY { return false }
     if op == js.EXOTIC_DELETE {

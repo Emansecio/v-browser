@@ -45,6 +45,7 @@ pub fn Document.append_text(mut d: Document, n: base.NodeId, text: str) {
     }
     d.nodes[n.ix].text.push(text)
     d.version += 1
+    d.content_version += 1
 }
 
 pub fn Document.create_pi(mut d: Document, target: str, data: str) -> base.NodeId {

@@ -232,8 +232,10 @@ pub fn Encoded.decode(e: Encoded, need_w: f32, need_h: f32) -> Option<raster.Bit
     if w == 0 || h == 0 || img.pixels.len() < w.to_u64() * h.to_u64() * 4 { return .None }
     let px = move img.pixels
     if !e.is_avif { manage_raster(mut px, e.bytes) }
-    if e.bytes.len() >= 12 && e.bytes.view_of()[0..4].eq(b"RIFF") && e.bytes.view_of()[8..12].eq(b"WEBP") { webp_premultiply(mut px) }
-    else { premultiply(mut px) }
+    if !e.jpeg {
+        if e.bytes.len() >= 12 && e.bytes.view_of()[0..4].eq(b"RIFF") && e.bytes.view_of()[8..12].eq(b"WEBP") { webp_premultiply(mut px) }
+        else { premultiply(mut px) }
+    }
     let bm = raster.Bitmap { w, h, px: move px }
     // Box-halve the rest of the way: sampling a much larger image is slow and aliases.
     while bm.w.to_f32() >= want_w * 2.0 && bm.h.to_f32() >= want_h * 2.0 && bm.w >= 2 && bm.h >= 2 { bm = halve(bm) }

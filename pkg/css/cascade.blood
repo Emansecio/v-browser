@@ -240,7 +240,10 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
     let local = phases & 1 != 0 || w.owner == NO_STYLE
     if !local && !reused {
         for reg in e.registrations {
-            let .Some(v) = inherited_var(st,w.owner,reg.name) else { local = true; break }
+            let .Some(v) = inherited_var(st,w.owner,reg.name) else {
+                if reg.initial.is_some() { local = true; break }
+                continue
+            }
             if !reg.inherits && !(reg.initial is .Some(x) && x == v) { local = true; break }
         }
     }
@@ -268,7 +271,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
             if imp && phases & 4 == 0 { continue }
             // All phases use the same ranking except for the importance
             // reversal. Keep the order across skipped important passes.
-            if imp || !sorted { hits.sort_by { a, b => rank(b, a, imp) } }
+            if hits.len() > 1 && (imp || !sorted) { hits.sort_by { a, b => rank(b, a, imp) } }
             sorted = !imp
             let inlined = false
             let hinted = false
@@ -282,6 +285,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
                     pass_block(mut cache, st, d, n, hint, false, mut w, phase, 2, 2, std.u64.MAX-1, document_base)
                     hinted = true
                 }
+                if (phase == 0 && h.r.phases & 1 == 0) || (phase == 1 && h.r.phases & 2 == 0) || (imp && h.r.phases & 4 == 0) { continue }
                 let origin = h.r.origin
                 // Unlayered declarations in different encapsulation contexts
                 // have distinct rollback boundaries, just like named layers.
@@ -304,6 +308,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
             if keyword { var_keywords(mut w,st,e.registrations) }
             if !w.url_sources.is_empty() { resolve_registered_urls(mut w,e,document_base) }
             for reg in e.registrations {
+                if !w.custom.contains(reg.name) { continue }
                 if lookup_var(st,w.inherited_owner,w.vars,reg.name) is .Some(v) {
                     if reg.syntax == "*" || (reg.initial is .Some(raw) && v == raw) || typed_custom(reg.syntax,v).is_some() { continue }
                 }

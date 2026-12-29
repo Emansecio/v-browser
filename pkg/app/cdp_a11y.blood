@@ -19,11 +19,26 @@ priv fn aria_text(h: web.Host, n: base.NodeId, name: str) -> str { aria_of(h, n,
 
 priv fn ax_hidden(h: web.Host, n: base.NodeId) -> bool { ax_gone(h, n) || !ax_visible(h, n) }
 
+/// Fast visibility check with pre-resolved atoms for tight DOM scan loops.
+priv fn ax_hidden_fast(h: web.Host, n: base.NodeId, ah_atom: Option<base.Atom>, inert_atom: Option<base.Atom>, has_inner_aria: bool) -> bool {
+    let tag_atom = h.doc.at(n).name
+    if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && !ax_shown(h, n) { return true }
+    if ah_atom is .Some(ah) && h.doc.attr(n, ah) == .Some("true") { return true }
+    if has_inner_aria && web.inner_aria(h, n, "aria-hidden") == .Some("true") { return true }
+    if inert_atom is .Some(ia) && h.doc.attr(n, ia).is_some() { return true }
+    !ax_visible(h, n)
+}
+
 /// Out of the page with all that's in it.
 priv fn ax_gone(h: web.Host, n: base.NodeId) -> bool {
-    if aria_text(h, n, "aria-hidden") == "true" || attr_of(h.doc, n, "inert").is_some() { return true }
-    if tag_of(h.doc, n) is "option" | "optgroup" { return false }
-    !ax_shown(h, n)
+    let tag_atom = h.doc.at(n).name
+    if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && !ax_shown(h, n) { return true }
+    if h.doc.atoms.find("aria-hidden") is .Some(ah) {
+        if h.doc.attr(n, ah) == .Some("true") { return true }
+    }
+    if !h.html_api.inner_aria.is_empty() && web.inner_aria(h, n, "aria-hidden") == .Some("true") { return true }
+    if h.doc.atoms.find("inert") is .Some(ia) && h.doc.attr(n, ia).is_some() { return true }
+    false
 }
 priv fn ax_shown(h: web.Host, n: base.NodeId) -> bool {
     let s = css.style_id(h.view.styles, n, .None)
@@ -76,16 +91,26 @@ priv fn ax_labels(h: web.Host) -> AxLabels {
     let out = AxLabels {}
     let word = d.atoms.find("label") ?? base.NO_ATOM
     let table = d.atoms.find("table") ?? base.NO_ATOM
-    let owns = d.atoms.find("aria-owns").is_some() || !h.html_api.inner_aria.is_empty()
+    let owns_atom = d.atoms.find("aria-owns")
+    let has_inner_aria = !h.html_api.inner_aria.is_empty()
+    let owns = owns_atom.is_some() || has_inner_aria
+    // O(1) early exit: if the document contains no <label>, <table>, or aria-owns,
+    // no node in the document can populate AxLabels.
+    if word == base.NO_ATOM && table == base.NO_ATOM && !owns { return out }
+    let for_atom = d.atoms.find("for")
     for i in 0..d.nodes.len() {
         let m = base.NodeId { ix: i.to_u32() }
         if !(d.at(m).kind is .Element) { continue }
-        if owns && aria_of(h, m, "aria-owns").is_some() && in_document(d, m) { ax_take(h, mut out, m) }
+        if owns {
+            let has_owns = (if owns_atom is .Some(oa) { d.attr(m, oa).is_some() } else { false })
+                || (has_inner_aria && web.inner_aria(h, m, "aria-owns").is_some())
+            if has_owns && in_document(d, m) { ax_take(h, mut out, m) }
+        }
         let name = d.at(m).name
         if name == table && in_document(d, m) { out.tables.insert(m.ix, ax_data_table(h, m)); continue }
         if name != word || !in_document(d, m) { continue }
         let to = base.NO_NODE
-        if attr_of(d, m, "for") is .Some(id) {
+        if for_atom is .Some(fa) && d.attr(m, fa) is .Some(id) {
             if d.atoms.find(id) is .Some(a) { to = d.by_id(d.root_of(m), a) }
         } else {
             let k = d.at(m).first

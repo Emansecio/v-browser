@@ -173,7 +173,7 @@ priv fn ascii_name(mut p: Parser, at: u64, len: u64) -> u32 {
         let slot = p.names.slots[h & p.names.mask]
         if slot != 0 && slot >> 32 == h >> 32 {
             let id = (slot & 0xFFFF_FFFF) - 1
-            if p.names.info[id].word == w && p.names.strs[id].len == len { return id.to_u32() }
+            if p.names.info[id].word == w && p.names.info[id].len.to_u64() == len { return id.to_u32() }
         }
     }
     intern_source(mut p, at, len)
@@ -181,6 +181,13 @@ priv fn ascii_name(mut p: Parser, at: u64, len: u64) -> u32 {
 
 /// Reads the token after the current one into `p.tok`.
 priv fn next_token(mut p: Parser) fails { Bad } {
+    if p.has_peek {
+        p.tok = p.peek_tok
+        p.at = p.peek_at
+        if p.octal_at == NIL && p.peek_octal_at != NIL { p.octal_at = p.peek_octal_at }
+        p.has_peek = false
+        return
+    }
     p.tok.prev_to = p.tok.to
     p.tok.nl = false
     p.tok.esc = false
@@ -211,10 +218,10 @@ priv fn scan(mut p: Parser) fails { Bad } {
             if after >= 0x80 || after == '\\' { return wide_ident(mut p, at)? }
             let id: u32 = 0
             if to - at == 1 {
-                id = p.one[c.to_u64()]
+                id = p.names.one[c.to_u64()]
                 if id == 0 {
                     id = intern_source(mut p, at, 1)
-                    p.one[c.to_u64()] = id
+                    p.names.one[c.to_u64()] = id
                 }
             } else {
                 id = ascii_name(mut p, at, to - at)
@@ -743,6 +750,7 @@ priv fn template_part(mut p: Parser, at: u64) -> TemplatePart fails { Bad } {
     }
     p.at = i + if last { 1 } else { 2 }
     p.tok.to = p.at.to_u32()
+    p.has_peek = false
     TemplatePart { cooked: if bad_at == NIL { cooked } else { NIL }, raw, last, bad_at }
 }
 
@@ -781,6 +789,7 @@ priv fn regex_token(mut p: Parser) -> RegexToken fails { Bad } {
     let flags = intern_source(mut p, i + 1, to - i - 1)
     p.at = to
     p.tok.to = to.to_u32()
+    p.has_peek = false
     RegexToken { pattern, flags, from: start.to_u32() }
 }
 

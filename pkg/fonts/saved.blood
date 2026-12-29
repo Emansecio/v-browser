@@ -12,31 +12,51 @@ priv struct SavedFace { info: FaceInfo, at: u64 }
 @derive(bind.Pack)
 priv struct SavedFile { path: str, size: u64, mtime: i64, faces: Vec<SavedFace> }
 
+priv struct SaveGroup {
+    file: SavedFile
+    covs: Vec<(u32, u32)>
+}
+
 /// The index of every system file, in the order of their paths.
 pub fn FontDb.save_index(db: FontDb) -> Vec<u8> {
-    let files: Vec<SavedFile> = []
+    let groups: Vec<SaveGroup> = []
     let slot: Vec<u32> = []
     for i in 0..db.files.len() {
         slot.push(0xFFFF_FFFF)
         if db.files[i].web { continue }
-        slot[i] = files.len().to_u32()
-        files.push(SavedFile { path: base.own(db.files[i].path), size: db.files[i].size, mtime: db.files[i].mtime, faces: [] })
+        slot[i] = groups.len().to_u32()
+        groups.push(SaveGroup {
+            file: SavedFile { path: base.own(db.files[i].path), size: db.files[i].size, mtime: db.files[i].mtime, faces: [] }
+            covs: []
+        })
     }
     for i in 0..db.entries.len() {
         let s = slot[db.entries[i].file]
-        if s != 0xFFFF_FFFF { files[s].faces.push(SavedFace { info: db.entries[i].info.clone(), at: db.entries[i].base }) }
+        if s != 0xFFFF_FFFF {
+            groups[s].file.faces.push(SavedFace { info: db.entries[i].info.clone(), at: db.entries[i].base })
+            groups[s].covs.push((db.entries[i].cov_at, db.entries[i].cov_len))
+        }
     }
-    files.sort_by { a, b => a.path.cmp(b.path) }
+    groups.sort_by { a, b => a.file.path.cmp(b.file.path) }
     // Coverage dominates the index, especially with CJK. Store it as a
     // fixed-width trailer instead of decoding every code point as a varint
     // through the generic Pack reader at every process start.
     let ranges = std.bytes.Bytes.new()
-    for file in mut files {
-        for face in mut file.faces {
-            let points = std.mem.take(mut face.info.coverage)
-            ranges.push_u32_le(points.len().to_u32())
-            for p in points { ranges.push_u32_le(p) }
+    let files: Vec<SavedFile> = Vec.with_capacity(groups.len())
+    for g in move groups {
+        let SaveGroup { file, covs } = move g
+        for j in 0..file.faces.len() {
+            let (cov_at, cov_len) = covs[j]
+            if cov_len > 0 {
+                ranges.push_u32_le(cov_len)
+                ranges.push_bytes(db.cov_blob[cov_at.to_u64()..cov_at.to_u64() + cov_len.to_u64() * 4])
+            } else {
+                let points = std.mem.take(mut file.faces[j].info.coverage)
+                ranges.push_u32_le(points.len().to_u32())
+                for p in points { ranges.push_u32_le(p) }
+            }
         }
+        files.push(move file)
     }
     let out: buf<u8> = std.buf.new()
     for b in SAVED_MAGIC { out.push(b) }
@@ -63,6 +83,7 @@ pub fn FontDb.load_index(mut db: FontDb, bytes: [u8], now: Map<str, (u64, i64)>)
     } catch { std.Malformed { .. } => return 0 }
     // A corrupt cache can encode wider offsets than an sfnt can ever supply.
     let at = r.at
+    let face_spans: Vec<(u64, u32)> = []
     for file in mut files {
         if file.faces.len() > 256 { return 0 }
         for face in mut file.faces {
@@ -76,27 +97,42 @@ pub fn FontDb.load_index(mut db: FontDb, bytes: [u8], now: Map<str, (u64, i64)>)
             let count = std.bytes.load_u32_le(bytes, at).to_u64()
             at += 4
             if count > 2 * 1_114_112 || count % 2 != 0 || count > (bytes.len() - at) / 4 { return 0 }
-            let ranges: Vec<u32> = Vec.with_capacity(count)
-            for i in 0..count {
-                ranges.push(std.bytes.load_u32_le(bytes, at + i * 4))
-            }
+            face_spans.push((at, count.to_u32()))
             at += count * 4
-            face.info.coverage = move ranges
         }
     }
     if at != bytes.len() { return 0 }
+    if !legacy && bytes.len() > r.at {
+        db.cov_blob.reserve(bytes.len() - r.at)
+    }
     let n: u64 = 0
+    let fi: u64 = 0
     for f in move files {
+        let n_faces = f.faces.len()
         let same = false
         if now.get_view(f.path) is .Some(st) { same = st.0 == f.size && st.1 == f.mtime }
-        if !same || db.by_path.contains_str(f.path) { continue }
+        if !same || db.by_path.contains_str(f.path) {
+            if !legacy { fi += n_faces }
+            continue
+        }
         let SavedFile { path, size, mtime, faces } = move f
         let file = db.files.len().to_u32()
         db.by_path.insert(base.own(path), file)
         db.files.push(FontFile { path: move path, size, mtime, bad: faces.is_empty() })
         for s in move faces {
-            let SavedFace { info, at } = move s
-            db_add_entry(mut db, move info, file, at)
+            let SavedFace { info, at: face_at } = move s
+            if !legacy {
+                let (src_off, count) = face_spans[fi]
+                fi += 1
+                let cov_at: u32 = 0
+                if count > 0 {
+                    cov_at = db.cov_blob.len().to_u32()
+                    db.cov_blob.push_bytes(bytes[src_off..src_off + count.to_u64() * 4])
+                }
+                db_add_entry(mut db, move info, file, face_at, cov_at, count)
+            } else {
+                db_add_entry(mut db, move info, file, face_at)
+            }
         }
         n += 1
     }

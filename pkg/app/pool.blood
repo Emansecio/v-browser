@@ -44,6 +44,7 @@ pub struct Worker {
     relay:Relay = Relay {}
     tx: std.bytes.Bytes
     tx_at: u64 = 0
+    tx_writable: bool = false
     rx: std.bytes.Bytes
 }
 
@@ -226,7 +227,10 @@ priv fn Pool.push_out(mut p: Pool, mut poller: std.sys.Poller, slot: u64) needs 
             std.os.Errno { code } => if code == std.os.EINTR { 0 } else if code == std.os.EAGAIN { -1 } else { -2 }
         }
         if n == -1 {
-            std.sys.Poll.modify(mut poller, fd, token_of(slot, p.workers[slot].gen), std.sys.Interest.of(.Readable).with(.Writable)) ?? ()
+            if !p.workers[slot].tx_writable {
+                std.sys.Poll.modify(mut poller, fd, token_of(slot, p.workers[slot].gen), std.sys.Interest.of(.Readable).with(.Writable)) ?? ()
+                p.workers[slot].tx_writable = true
+            }
             return
         }
         // A broken pipe shows up as a hangup on the read side, which knows how to report it.
@@ -234,9 +238,12 @@ priv fn Pool.push_out(mut p: Pool, mut poller: std.sys.Poller, slot: u64) needs 
         p.workers[slot].tx_at += n.to_u64()
     }
     if p.workers[slot].tx.len() > 0 {
-        p.workers[slot].tx = std.bytes.Bytes.new()
+        if p.workers[slot].tx.len() > 65536 { p.workers[slot].tx = std.bytes.Bytes.new() } else { p.workers[slot].tx.clear() }
         p.workers[slot].tx_at = 0
-        std.sys.Poll.modify(mut poller, fd, token_of(slot, p.workers[slot].gen), std.sys.Interest.of(.Readable)) ?? ()
+        if p.workers[slot].tx_writable {
+            std.sys.Poll.modify(mut poller, fd, token_of(slot, p.workers[slot].gen), std.sys.Interest.of(.Readable)) ?? ()
+            p.workers[slot].tx_writable = false
+        }
     }
 }
 

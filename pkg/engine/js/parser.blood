@@ -91,10 +91,13 @@ priv struct Parser {
     err_pos: u32
 
     names: Names
-    one: [u32; 128]
     extra: Vec<u8>
     buf: Vec<u8>
     raw: Vec<u8>
+    has_peek: bool = false
+    peek_tok: Token = Token { kind: T_EOF, nl: false, esc: false, from: 0, to: 0, val: 0, prev_to: 0, num: 0.0 }
+    peek_at: u64 = 0
+    peek_octal_at: u32 = NIL
 
     check_nodes: u32 = NIL
     nodes: Vec<js.ast.Node>
@@ -127,6 +130,7 @@ priv struct Parser {
     target: u32 = NIL
     cur: Counts = Counts { refs: 0, scopes: 0, funcs: 0, classes: 0, members: 0, bindings: 0 }
     undo: Undo = Undo {}
+    skipped_binds: Vec<(u32, u32)> = []
     /// Replaying, a function ended with other numbers than the first time.
     astray: bool = false
 }
@@ -194,11 +198,11 @@ priv fn new_parser(move src: Vec<u8>, goal: js.ast.Goal, move options: Options) 
         cover_err: NIL, cover_proto: false, last_yield: 0, last_await: 0, last_await_name: 0, last_eval: NIL
         sloppy_evals: [], strict_bad: NIL, octal_at: NIL, dup_param: NIL, share_params: false, has_top_await: false
         err_msg: "", err_pos: 0
-        names: names_new(hint / 32), one: [0; 128], extra: [], buf: [], raw: []
+        names: names_new(hint / 32), extra: [], buf: [], raw: []
         nodes: Vec.with_capacity(guess), lists: Vec.with_capacity(guess * 2 / 3)
         nums: Vec.with_capacity(guess / 16)
         funcs: [], classes: [], members: [], scopes: [], bindings: [], binds: []
-        refs: Vec.with_capacity(guess / 2), requests: [], imports: [], exports: [], local_exports: []
+        refs: Vec.with_capacity(if options.lazy { guess / 16 } else { guess / 2 }), requests: [], imports: [], exports: [], local_exports: []
         tmp: [], tmp_members: [], open: [], hoisted: [], annex: [], labels: []
     }
     if guess >= 16384 && guess <= 8388608 / std.mem.size_of<js.ast.Node>() {
@@ -219,7 +223,7 @@ priv fn seed(mut p: Parser) {
         while p.names.slots[at] != 0 { at = (at + 1) & p.names.mask }
         p.names.slots[at] = ((h >> 32) << 32) | (i + 1)
         p.names.strs.push(js.ast.StrRange { from: SEED_FROM[i] | IN_EXTRA, len: SEED_LEN[i] })
-        p.names.info.push(NameInfo { word: SEED_WORD[i], pending: NIL, bind: NIL })
+        p.names.info.push(NameInfo { word: SEED_WORD[i], len: SEED_LEN[i], pending: NIL, bind: NIL })
     }
 }
 
@@ -236,6 +240,9 @@ priv fn finish(move p: Parser) -> js.ast.Program {
         nodes = fitted(move nodes)
         lists = fitted(move lists)
         nums = fitted(move nums)
+        refs = fitted(move refs)
+        extra = fitted(move extra)
+        strs = fitted(move strs)
         copies.sort_by { a, b => a.0.cmp(b.0) }
     } else {
         names = Names {}
@@ -368,13 +375,22 @@ priv fn eat(mut p: Parser, kind: u8) -> bool fails { Bad } {
 @inline
 priv fn at_word(p: Parser, name: u32) -> bool { p.tok.kind == T_NAME && p.tok.val == name && !p.tok.esc }
 
-/// The token after the current one.
+/// The token after the current one, cached for the following `next_token`.
 priv fn peek(mut p: Parser) -> Token fails { Bad } {
+    if p.has_peek { return p.peek_tok }
     let tok = p.tok
     let at = p.at
     let octal_at = p.octal_at
-    next_token(mut p)?
+    p.octal_at = NIL
+    p.tok.prev_to = p.tok.to
+    p.tok.nl = false
+    p.tok.esc = false
+    scan(mut p)?
     let t = p.tok
+    p.peek_tok = t
+    p.peek_at = p.at
+    p.peek_octal_at = p.octal_at
+    p.has_peek = true
     p.tok = tok
     p.at = at
     p.octal_at = octal_at

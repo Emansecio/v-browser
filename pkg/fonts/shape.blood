@@ -170,7 +170,7 @@ priv fn ascii_run(d: [u8], mut face: Face, mut buf: Buf, p: u64, text: [u8], k: 
                 if e == PAIR_NEW { e = learn_pair(d, mut face, mut buf, p, c, next) }
                 if e == PAIR_SLOW { return false }
             }
-            adv += scale_advance(e.to_f32(), design)
+            if e != 0 { adv += scale_advance(e.to_f32(), design) }
         }
         out.push(Glyph { id: id.to_u32(), cluster: i.to_u32(), advance: adv, dx: 0.0, dy: 0.0 })
         c = next
@@ -223,16 +223,24 @@ priv fn study_ascii(d: [u8], mut face: Face, mut buf: Buf, p: u64) {
     if face.plans[p].subs.len() + face.plans[p].pos.len() > 256 { return }
     let glyph: Vec<u16> = Vec.with_capacity<u16>(128)
     let adv: Vec<f32> = Vec.with_capacity<f32>(128)
-    let ids: Vec<u32> = []
+    let ids: Vec<u32> = Vec.with_capacity<u32>(128)
     for c in 0..128 {
         let t: [u8; 1] = [c.to_u8()]
         shape_run(d, face.font, face.plans[p], mut buf, t, 0, 1)
         let plain = buf.items.len() == 1 && buf.places[0].dx == 0.0 && buf.places[0].dy == 0.0 && buf.items[0].id < 0xFFFF
         glyph.push(if plain { buf.items[0].id.to_u16() } else { SLOW_GLYPH })
         adv.push(if plain { buf.places[0].adv } else { 0.0 })
-        if plain { ids.push(buf.items[0].id) }
+        if plain && buf.items[0].id != 0 { ids.push(buf.items[0].id) }
         let nominal = glyph_for(d, face.font, c.to_u32())
         if nominal != 0 && (!plain || nominal != buf.items[0].id) { ids.push(nominal) }
+    }
+    if ids.len() > 1 {
+        ids.sort()
+        let w: u64 = 1
+        for i in 1..ids.len() {
+            if ids[i] != ids[w - 1] { ids[w] = ids[i]; w += 1 }
+        }
+        ids.truncate(w)
     }
     if deep(d, face.plans[p].subs, ids, false) || deep(d, face.plans[p].pos, ids, true) { return }
     let pair = Vec.filled(16384,PAIR_NEW)

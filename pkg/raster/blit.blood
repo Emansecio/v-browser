@@ -69,11 +69,15 @@ priv const COV_SPREAD: [u8; 32] = [
     0, 255, 0, 255, 1, 255, 1, 255, 2, 255, 2, 255, 3, 255, 3, 255
 ]
 
-/// Each pixel's alpha in both of its 16-bit halves.
+priv const ALPHA_SPREAD: [u8; 32] = [
+    3, 255, 3, 255, 7, 255, 7, 255, 11, 255, 11, 255, 15, 255, 15, 255
+    3, 255, 3, 255, 7, 255, 7, 255, 11, 255, 11, 255, 15, 255, 15, 255
+]
+
+/// Each pixel's alpha in both of its 16-bit halves, via a single byte swizzle.
 @inline(always)
-priv fn alphas(v: simd<u16, 16>) -> simd<u16, 16> {
-    let w = u16_u32(v) >> 24
-    u32_u16(w | (w << 16))
+priv fn alphas_u8(v: simd<u8, 32>) -> simd<u16, 16> {
+    u8_u16(std.simd.u8x32.swizzle(v, std.simd.u8x32.from_array(ALPHA_SPREAD)))
 }
 
 /// `c` with straight alpha to a premultiplied little-endian pixel.
@@ -183,13 +187,23 @@ priv fn over_cov8(v: simd<u16, 16>, k: simd<u16, 16>, crb: simd<u16, 16>, cga: s
 /// Blends one premultiplied colour over `cov.len()` pixels, scaled by their coverage.
 @overflow(wrap)
 fn over_cov(mut d: [u8], cov: [u8], c: u32) {
+    if c == 0 { return }
     let n = cov.len()
-    let cc = u32_u16(std.simd.u32x8.splat(c))
+    let opaque = (c >> 24) == 255
+    let cv = std.simd.u32x8.splat(c)
+    let cc = u32_u16(cv)
     let crb = cc & std.simd.u16x16.splat(0x00FF)
     let cga = cc >> 8
     let ca = std.simd.u16x16.splat((c >> 24).to_u16())
     let i: u64 = 0
     while i + 8 <= n {
+        let c8 = std.bytes.load_u64_le(cov, i)
+        if c8 == 0 { i += 8; continue }
+        if opaque && c8 == 0xFFFF_FFFF_FFFF_FFFF {
+            std.simd.u32x8.store(cv, mut d, i * 4)
+            i += 8
+            continue
+        }
         let v = std.simd.u16x16.load(d, i * 4)
         let r = over_cov8(v, cov_u16(cov, i), crb, cga, ca)
         std.simd.u16x16.store(r, mut d, i * 4)
@@ -198,13 +212,17 @@ fn over_cov(mut d: [u8], cov: [u8], c: u32) {
     while i < n {
         let k = cov[i].to_u32()
         if k != 0 {
-            let s = scale_px(c, k)
-            let inv = 255 - (s >> 24)
-            inv += inv >> 7
-            let p = std.bytes.load_u32_le(d, i * 4)
-            let a = (((p & 0x00FF_00FF) * inv + ((s & 0x00FF_00FF) << 8) + 0x0080_0080) >> 8) & 0x00FF_00FF
-            let b = (((p >> 8) & 0x00FF_00FF) * inv + (s & 0xFF00_FF00) + 0x0080_0080) & 0xFF00_FF00
-            std.bytes.store_u32_le_slice(mut d, i * 4, a | b)
+            if opaque && k == 255 {
+                std.bytes.store_u32_le_slice(mut d, i * 4, c)
+            } else {
+                let s = scale_px(c, k)
+                let inv = 255 - (s >> 24)
+                inv += inv >> 7
+                let p = std.bytes.load_u32_le(d, i * 4)
+                let a = (((p & 0x00FF_00FF) * inv + ((s & 0x00FF_00FF) << 8) + 0x0080_0080) >> 8) & 0x00FF_00FF
+                let b = (((p >> 8) & 0x00FF_00FF) * inv + (s & 0xFF00_FF00) + 0x0080_0080) & 0xFF00_FF00
+                std.bytes.store_u32_le_slice(mut d, i * 4, a | b)
+            }
         }
         i += 1
     }
@@ -214,6 +232,7 @@ fn over_cov(mut d: [u8], cov: [u8], c: u32) {
 @overflow(wrap)
 fn scale_row(mut s: [u8], k: u32) {
     if k >= 255 { return }
+    if k == 0 { fill_span(mut s, 0); return }
     let n = s.len()
     let kk = std.simd.u16x16.splat(k.to_u16())
     let at: u64 = 0
@@ -231,16 +250,28 @@ fn scale_row(mut s: [u8], k: u32) {
 @overflow(wrap)
 fn scale_row_cov(mut s: [u8], cov: [u8]) {
     let n = cov.len()
+    let zero = std.simd.u32x8.splat(0)
     let i: u64 = 0
     while i + 8 <= n {
+        let c8 = std.bytes.load_u64_le(cov, i)
+        if c8 == 0xFFFF_FFFF_FFFF_FFFF { i += 8; continue }
+        if c8 == 0 {
+            std.simd.u32x8.store(zero, mut s, i * 4)
+            i += 8
+            continue
+        }
         std.simd.u16x16.store(mul8(std.simd.u16x16.load(s, i * 4), cov_u16(cov, i)), mut s, i * 4)
         i += 8
     }
     while i < n {
         let k = cov[i].to_u32()
-        for j in 0..4 {
-            let q: u64 = i * 4 + j
-            s[q] = mul255(s[q].to_u32(), k).to_u8()
+        if k == 0 {
+            std.bytes.store_u32_le_slice(mut s, i * 4, 0)
+        } else if k < 255 {
+            for j in 0..4 {
+                let q: u64 = i * 4 + j
+                s[q] = mul255(s[q].to_u32(), k).to_u8()
+            }
         }
         i += 1
     }
@@ -266,17 +297,34 @@ fn over_row(mut d: [u8], s: [u8]) {
     let at: u64 = 0
     let top = std.simd.u16x16.splat(255)
     while at + 32 <= n {
-        let sv = std.simd.u16x16.load(s, at)
-        let v = mul8(std.simd.u16x16.load(d, at), top - alphas(sv))
+        let sb = std.simd.u8x32.load(s, at)
+        if (sb == 255u8).bitmask() & 0x8888_8888 == 0x8888_8888 {
+            std.simd.u8x32.store(sb, mut d, at)
+            at += 32
+            continue
+        }
+        if (sb == 0u8).bitmask() == 0xFFFF_FFFF {
+            at += 32
+            continue
+        }
+        let sv = u8_u16(sb)
+        let v = mul8(std.simd.u16x16.load(d, at), top - alphas_u8(sb))
         std.simd.u16x16.store(v + sv, mut d, at)
         at += 32
     }
     while at + 4 <= n {
         let sp = std.bytes.load_u32_le(s, at)
-        let dp = std.bytes.load_u32_le(d, at)
-        let inv = 255 - (sp >> 24)
-        let r = mul255(dp & 255, inv) | (mul255((dp >> 8) & 255, inv) << 8) | (mul255((dp >> 16) & 255, inv) << 16) | (mul255(dp >> 24, inv) << 24)
-        std.bytes.store_u32_le_slice(mut d, at, r + sp)
+        if sp != 0 {
+            let sa = sp >> 24
+            if sa == 255 {
+                std.bytes.store_u32_le_slice(mut d, at, sp)
+            } else {
+                let dp = std.bytes.load_u32_le(d, at)
+                let inv = 255 - sa
+                let r = mul255(dp & 255, inv) | (mul255((dp >> 8) & 255, inv) << 8) | (mul255((dp >> 16) & 255, inv) << 16) | (mul255(dp >> 24, inv) << 24)
+                std.bytes.store_u32_le_slice(mut d, at, r + sp)
+            }
+        }
         at += 4
     }
 }
@@ -513,29 +561,45 @@ priv fn blend_hsl(mode: Blend, s: Px8, d: Px8) -> Px8 {
 @overflow(wrap)
 priv fn glyph_row(mut dst:[u8], cov:[u8], px:u32) {
     if px >> 24 != 255 { over_cov(mut dst,cov,px); return }
-    let ink = u32_u16(std.simd.u32x8.splat(px))
+    let pv = std.simd.u32x8.splat(px)
+    let ink = u32_u16(pv)
     let byte = std.simd.u16x16.splat(255)
     let half = std.simd.u16x16.splat(128)
+    let ink_rb = ink & byte
+    let ink_ga = ink >> 8
     let i:u64 = 0
     while i + 8 <= cov.len() {
+        let c8 = std.bytes.load_u64_le(cov, i)
+        if c8 == 0 { i += 8; continue }
+        if c8 == 0xFFFF_FFFF_FFFF_FFFF {
+            std.simd.u32x8.store(pv, mut dst, i * 4)
+            i += 8
+            continue
+        }
         let v = std.simd.u16x16.load(dst,i*4)
         let k = cov_u16(cov,i)
         let inv = byte - k
-        let a = (v & byte) * inv + (ink & byte) * k + half
-        let b = (v >> 8) * inv + (ink >> 8) * k + half
+        let a = (v & byte) * inv + ink_rb * k + half
+        let b = (v >> 8) * inv + ink_ga * k + half
         let rb = (a + (a >> 8)) >> 8
         let ga = (b + (b >> 8)) & std.simd.u16x16.splat(0xff00)
         std.simd.u16x16.store(rb | ga,mut dst,i*4)
         i += 8
     }
+    let prb = px & 0x00FF_00FF
+    let pga = (px >> 8) & 0x00FF_00FF
     while i < cov.len() {
         let k = cov[i].to_u32()
-        if k != 0 {
-            for j in 0..4 {
-                let x = i*4+j
-                let mix = dst[x].to_u32()*(255-k) + ((px >> (8*j).to_u32()) & 255)*k + 128
-                dst[x] = ((mix + (mix >> 8)) >> 8).to_u8()
-            }
+        if k == 255 {
+            std.bytes.store_u32_le_slice(mut dst, i * 4, px)
+        } else if k != 0 {
+            let dp = std.bytes.load_u32_le(dst, i * 4)
+            let inv = 255 - k
+            let a = (dp & 0x00FF_00FF) * inv + prb * k + 0x0080_0080
+            let b = ((dp >> 8) & 0x00FF_00FF) * inv + pga * k + 0x0080_0080
+            let rb = ((a + ((a >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
+            let ga = (b + ((b >> 8) & 0x00FF_00FF)) & 0xFF00_FF00
+            std.bytes.store_u32_le_slice(mut dst, i * 4, rb | ga)
         }
         i += 1
     }

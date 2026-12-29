@@ -233,14 +233,33 @@ priv fn coverage_of(d: [u8], f: Font) -> Vec<u32> {
         let next: u32 = 0
         for i in 0..sx2 / 2 {
             let b = rd16(d, at + 14 + i * 2)
-            let a = rd16(d, at + 16 + sx2 + i * 2)
-            if a < next { a = next }
+            let orig_a = rd16(d, at + 16 + sx2 + i * 2)
+            let a = if orig_a < next { next } else { orig_a }
             if b < a { continue }
             next = b + 1
-            let ro = rd16(d, at + 16 + sx2 * 3 + i * 2)
+            let ro_at = at + 16 + sx2 * 3 + i * 2
+            let ro = rd16(d, ro_at)
             let delta = rd16(d, at + 16 + sx2 * 2 + i * 2)
-            if ro == 0 && ((a + delta) & 0xFFFF) != 0 && ((a + delta) & 0xFFFF) + (b - a) < f.n_glyphs {
-                add_range(mut out, a, b)
+            if (ro == 0 || ro == 0xFFFF) && !f.symbol {
+                if ((a + delta) & 0xFFFF) != 0 && ((a + delta) & 0xFFFF) + (b - a) < f.n_glyphs {
+                    add_range(mut out, a, b)
+                    continue
+                }
+                for c in a..=b {
+                    let g = (c + delta) & 0xFFFF
+                    if g != 0 && g < f.n_glyphs { add_range(mut out, c, c) }
+                }
+                continue
+            }
+            if ro != 0 && ro != 0xFFFF && !f.symbol {
+                let base_id = ro_at + ro.to_u64()
+                for c in a..=b {
+                    let g = rd16(d, base_id + (c - orig_a).to_u64() * 2)
+                    if g != 0 {
+                        let mapped = (g + delta) & 0xFFFF
+                        if mapped != 0 && mapped < f.n_glyphs { add_range(mut out, c, c) }
+                    }
+                }
                 continue
             }
             for c in a..=b { if cmap_lookup(d, f, c) != 0 { add_range(mut out, c, c) } }

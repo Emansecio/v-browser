@@ -60,8 +60,12 @@ priv fn decoder_chunk(mut state: TextDecoder, b: [u8], stream: bool) -> Option<s
 }
 
 pub fn TextDecoder_decode(mut rt: js.Runtime, this: Handle, v: js.Value, options: TextDecodeOptions) -> str fails { js.Throw } {
-    let b = if rt.buffer_span(v) is .Some(s) { rt.buffers[s.0].slice(s.1,s.1+s.2) } else { Vec.new<u8>() }
-    match move decoder_chunk(mut rt.host.slots.text_decoder.at[this.ix], b, options.stream) {
+    let decoded = if rt.buffer_span(v) is .Some(s) {
+        decoder_chunk(mut rt.host.slots.text_decoder.at[this.ix], rt.buffers[s.0][s.1..s.1+s.2], options.stream)
+    } else {
+        decoder_chunk(mut rt.host.slots.text_decoder.at[this.ix], [], options.stream)
+    }
+    match move decoded {
         .Some(text) => move text
         .None => fail rt.type_error("The encoded data was not valid.")
     }

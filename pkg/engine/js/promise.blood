@@ -7,12 +7,48 @@ priv const JOB_ASSIMILATE: u8 = 2
 priv const JOB_CALL: u8 = 3
 
 pub fn Runtime.new_promise(mut rt: Runtime) -> Value {
-    let v = rt.new_object_with(rt.proto(P_PROMISE), CLASS_PROMISE, 6)
+    let cached = if rt.realm < rt.realms.len() { rt.realms[rt.realm].promise_shape } else { 0 }
+    let v = if cached != 0 { Value.object(rt.new_cell(cached)) } else { rt.new_object_with(rt.proto(P_PROMISE), CLASS_PROMISE, 6) }
     rt.set_hidden(v, 0, Value.raw(0))
     v
 }
 
 pub fn Runtime.promise_of(mut rt: Runtime, v: Value) -> Value fails { Throw } {
+    if (v.bits >> 48) == TAG_OBJECT && rt.realm < rt.realms.len() {
+        let r = rt.realm
+        let pshape = rt.realms[r].promise_shape
+        let vix = v.bits.to_u32()
+        if pshape != 0 && rt.heap[vix].to_u32() == pshape {
+            let slot = rt.realms[r].promise_ctor_slot
+            if slot != 0 && rt.realms[r].promise_ctor_epoch == rt.epoch &&
+                rt.heap[slot] == rt.proto(F_PROMISE).bits {
+                return v
+            }
+            let ctor = rt.get(v, js.sym.CONSTRUCTOR)?
+            if ctor == rt.proto(F_PROMISE) {
+                let pp = rt.proto(P_PROMISE)
+                if pp.is_object() && rt.heap[pp.ix()] & HF_LAZY == 0 {
+                    let s = rt.shape_of(pp.ix())
+                    let pos = rt.find_prop(s, js.sym.CONSTRUCTOR)
+                    if pos != NIL {
+                        let prop = rt.prop_at(s, pos)
+                        if prop.flags & ACCESSOR == 0 {
+                            let pslot = rt.slot_at(pp.ix(), s, prop.slot)
+                            if pslot != 0 && rt.heap[pslot] == ctor.bits {
+                                rt.heap[pp.ix()] |= HF_WATCHED
+                                rt.realms[r].promise_ctor_slot = pslot
+                                rt.realms[r].promise_ctor_epoch = rt.epoch
+                            }
+                        }
+                    }
+                }
+                return v
+            }
+            let p = rt.new_promise()
+            rt.resolve(p, v)
+            return p
+        }
+    }
     if rt.class_of(v) == CLASS_PROMISE && rt.get(v, js.sym.CONSTRUCTOR)? == rt.proto(F_PROMISE) { return v }
     let p = rt.new_promise()
     rt.resolve(p, v)
@@ -112,7 +148,7 @@ pub fn Runtime.then(mut rt: Runtime, p: Value, ok: Value, err: Value) -> Value {
 // allocating two native closures and an unused child promise on every turn.
 priv fn react(mut rt: Runtime, p: Value, ok: Value, err: Value, child: Value) {
     let state = rt.hidden(p, 0).bits
-    rt.mark_promise_handled(p)
+    if state == 2 { rt.mark_promise_handled(p) } else { rt.set_hidden(p, 4, TRUE) }
     if state != 0 {
         let x = rt.hidden(p, 1)
         let cause = rt.host.cause
@@ -143,8 +179,13 @@ pub fn Runtime.enqueue(mut rt: Runtime, f: Value) {
 
 pub fn Runtime.run_jobs(mut rt: Runtime) fails { Throw } {
     while rt.next_job < rt.jobs.len() {
-        rt.safepoint()
-        rt.poll()?
+        if rt.fuel == 0 {
+            rt.safepoint()
+            rt.poll()?
+        } else {
+            rt.fuel -= 1
+            if rt.gc_due || rt.full_due || rt.gc_stress { rt.safepoint() }
+        }
         let i = rt.next_job
         let j = rt.jobs[i]
         rt.next_job += 1
@@ -319,12 +360,20 @@ priv fn install_promise(mut rt: Runtime) {
 priv const STATE_CAPABILITY: u32 = 12
 
 priv fn promise_species(mut rt: Runtime, promise: Value) -> Value fails { Throw } {
+    let r = rt.realm
+    let pshape = if r < rt.realms.len() { rt.realms[r].promise_shape } else { 0 }
+    if pshape != 0 && rt.shape_of(promise.ix()) == pshape && rt.realms[r].promise_species_epoch == rt.epoch {
+        return rt.proto(F_PROMISE)
+    }
     let c = rt.get(promise, js.sym.CONSTRUCTOR)?
     if c.is_undefined() { return rt.proto(F_PROMISE) }
     if !c.is_object() { fail rt.type_error("Invalid Promise constructor") }
     let species = rt.get(c, js.sym.AT_SPECIES)?
     if species.is_nullish() { return rt.proto(F_PROMISE) }
     if !rt.is_constructor(species) { fail rt.type_error("Invalid Promise species") }
+    if pshape != 0 && rt.shape_of(promise.ix()) == pshape && c == rt.proto(F_PROMISE) && species == rt.proto(F_PROMISE) {
+        rt.realms[r].promise_species_epoch = rt.epoch
+    }
     species
 }
 

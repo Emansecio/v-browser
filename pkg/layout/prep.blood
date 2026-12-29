@@ -96,6 +96,7 @@ pub struct Prep {
     priv fallback: Map<(u32,u32),(f32,f32)> = Map.new()
     /// How much closer two letters stand, by the group of their font, the face and the letters.
     priv pairs: Map<(u32,u32,u64),f32> = Map.new()
+    priv has_first_line: bool = false
 }
 
 pub fn Prep.new() -> Prep { Prep { rare: Map.new() } }
@@ -104,6 +105,9 @@ priv fn Prep.at(p: Prep) -> u32 { p.text.len().to_u32() }
 
 pub fn Ctx.prepare(mut c: Ctx, doc: dom.Document, s: css.Styles, mut db: fonts.FontDb, texts: Vec<str>) {
     let p = Prep.new()
+    for key in s.pseudos.keys_view() {
+        if key.1 is .FirstLine { p.has_first_line = true; break }
+    }
     let n = c.t.boxes.len().to_u32()
     for b in c.start..n { prepare_box(mut c,mut p,doc,s,mut db,texts,b) }
 }
@@ -141,7 +145,7 @@ priv fn prepare_box(mut c: Ctx, mut p: Prep, doc: dom.Document, s: css.Styles, m
         c.alts.insert(b,words)
     }
     if c.has(b, W_INLINE) {
-        let prior = if own_type(c,s,b).is_some() { NONE } else { reuse_leaf(mut c,doc,s,mut db,b) }
+        let prior = if p.has_first_line && own_type(c,s,b).is_some() { NONE } else { reuse_leaf(mut c,doc,s,mut db,b) }
         if prior == NONE { prepare_lines(mut c, mut p, doc, s, mut db, texts, b) }
         if c.keep && c.sources.spans.len() < c.ifcs.len() { keep_simple(mut c) }
         remember_leaf(mut c,doc,s,b,prior)
@@ -308,6 +312,9 @@ priv fn shape_part(c: Ctx, mut cache: Vec<Shaped>, s: css.Styles, mut db: fonts.
         return db.shape_once(text,face,options(text_at(c,s,group),size,rtl))
     }
     let size = run_size(c,s,mut db,group,face)
+    if c.t.boxes.len() >= 256 {
+        return db.shape_once(text,face,options(text_at(c,s,group),size,rtl))
+    }
     db.shape(text,face,options(text_at(c,s,group),size,rtl))
 }
 
@@ -348,7 +355,8 @@ priv fn prepare_words(mut c:Ctx,mut p:Prep,doc:dom.Document,s:css.Styles,mut db:
             unbroken = false
             space = true
         } else {
-            if !((ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'z')) { return false }
+            if !((ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'z') ||
+                ch is '.' | ',' | ':' | '#' | '$' | '_' | '/' | '@' | '\'' | '!' | '%' | '&' | '+' | '=') { return false }
             space = false
         }
         if faces[ch] != t.face.ix { return false }
@@ -374,7 +382,7 @@ priv fn prepare_words(mut c:Ctx,mut p:Prep,doc:dom.Document,s:css.Styles,mut db:
 }
 
 priv fn prepare_lines(mut c: Ctx, mut p: Prep, doc: dom.Document, s: css.Styles, mut db: fonts.FontDb, texts: Vec<str>, b: u32) {
-    if own_type(c,s,b) is .Some(at) {
+    if p.has_first_line && own_type(c,s,b) is .Some(at) {
         // Prepared twice, and never taken from the last layout or kept for the next one.
         c.keep = false
         c.leading = Leading { look:at.0,block:c.ls[c.w[at.1].ls].text }
@@ -404,7 +412,7 @@ priv fn collect(mut c: Ctx, mut p: Prep, doc: dom.Document, s: css.Styles, mut d
         c.make_line_style(s,c.ls[c.w[b].ls].text)
         c.ready_with(mut p,s,mut db,c.tx_of(b))
     }
-    p.text = ""
+    p.text.clear()
     p.space = true
     p.raw.clear()
     let at = c.t.boxes[b].first
@@ -768,11 +776,21 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
     let btx = c.ls[c.w[b].ls].text
     let rtl = c.ts[btx].rtl
     let bytes: [u8] = p.text
-    let needs_bidi = rtl || isolates || fonts.needs_bidi(p.text)
+    let all_ascii = true
+    let has_e0 = false
+    let has_e1 = false
+    for byte in bytes {
+        if byte >= 128 {
+            all_ascii = false
+            if byte == 0xE0 { has_e0 = true }
+            else if byte == 0xE1 { has_e1 = true }
+        }
+    }
+    let needs_bidi = rtl || isolates || (!all_ascii && fonts.needs_bidi(p.text))
     // Font breaks are BEFORE a byte, the segment iterator tests AFTER.
-    p.breaks = fonts.line_breaks(p.text)
-    for byte in bytes { if byte == 0xE0 { thai_breaks(p.text,mut p.breaks); break } }
-    for byte in bytes { if byte == 0xE1 { dictionary_breaks(p.text,mut p.breaks); break } }
+    fonts.line_breaks_into(p.text, mut p.breaks)
+    if has_e0 { thai_breaks(p.text,mut p.breaks) }
+    if has_e1 { dictionary_breaks(p.text,mut p.breaks) }
     for i in 1..p.breaks.len() { p.breaks[i - 1] = p.breaks[i] }
     if !bytes.is_empty() { p.breaks[bytes.len() - 1] = if bytes[bytes.len() - 1] == ' ' { 1 } else { 0 } }
     if isolates { breaks_before_marks(bytes,mut p.breaks) }
@@ -807,6 +825,7 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
             let i = it.from
             let caps = text_at(c,s,it.tx).small_caps
             let every = text_at(c,s,it.tx).all_small
+            let has_face_cache = group < p.faces.len() && !p.faces[group].is_empty()
             while i < it.to {
                 // One font and one bidi level at a time.
                 let lv: u8 = if needs_bidi { levels[i] } else { 0 }
@@ -814,37 +833,48 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
                 // 1 for full size, 2 for small capitals.
                 let cased: u8 = 0
                 let j = i.to_u64()
-                while j < it.to {
-                    if needs_bidi && levels[j] != lv { break }
-                    let ch = bytes[j].to_u32()
-                    let step: u64 = 1
-                    if ch >= 128 {
-                        let d = std.text.decode_char(p.text, j)
-                        ch = 0u32 + d.c
-                        step = d.len
-                    }
-                    if ch == 0xAD && c.ts[it.tx].hyphen.is_nan() {
-                        let t = c.ts[it.tx]
-                        c.ts[it.tx].hyphen = db.shape("-",t.face,options(text_at(c,s,it.tx),t.size,false)).width
-                    }
-                    if caps && !sticks(ch) {
-                        let now: u8 = if every || has_capital(ch) { 2 } else { 1 }
-                        if cased == 0 { cased = now } else if now != cased { break }
-                    }
-                    if !sticks(ch) {
-                        let g = if ch < 0x250 && group < p.faces.len() && !p.faces[group].is_empty() && p.faces[group][ch] != NONE { p.faces[group][ch] } else { face_for(mut c, mut p, s, mut db, group, ch) }
-                        // Keep selectors, keycaps and ZWJ sequences with their base.
-                        // A following non-ASCII byte can change text presentation.
-                        if ch >= 0x231A || (j + step < it.to && bytes[j + step] >= 128) {
-                            let len = fonts.emoji_len(p.text[j..it.to.to_u64()])
-                            if len != 0 {
-                                g = db.emoji_in(fonts.FaceId { ix:g },ch,text_at(c,s,group).families,len > step,text_at(c,s,group).slant).ix
-                                step = len
-                            }
-                        }
+                if all_ascii && !needs_bidi && !caps && has_face_cache {
+                    let end_u = it.to.to_u64()
+                    while j < end_u {
+                        let ch = bytes[j].to_u32()
+                        let g = p.faces[group][ch]
+                        if g == NONE { g = face_for(mut c, mut p, s, mut db, group, ch) }
                         if face == NONE { face = g } else if g != face { break }
+                        j += 1
                     }
-                    j += step
+                } else {
+                    while j < it.to {
+                        if needs_bidi && levels[j] != lv { break }
+                        let ch = bytes[j].to_u32()
+                        let step: u64 = 1
+                        if ch >= 128 {
+                            let d = std.text.decode_char(p.text, j)
+                            ch = 0u32 + d.c
+                            step = d.len
+                        }
+                        if ch == 0xAD && c.ts[it.tx].hyphen.is_nan() {
+                            let t = c.ts[it.tx]
+                            c.ts[it.tx].hyphen = db.shape("-",t.face,options(text_at(c,s,it.tx),t.size,false)).width
+                        }
+                        if caps && !sticks(ch) {
+                            let now: u8 = if every || has_capital(ch) { 2 } else { 1 }
+                            if cased == 0 { cased = now } else if now != cased { break }
+                        }
+                        if !sticks(ch) {
+                            let g = if ch < 0x250 && has_face_cache && p.faces[group][ch] != NONE { p.faces[group][ch] } else { face_for(mut c, mut p, s, mut db, group, ch) }
+                            // Keep selectors, keycaps and ZWJ sequences with their base.
+                            // A following non-ASCII byte can change text presentation.
+                            if ch >= 0x231A || (j + step < it.to && bytes[j + step] >= 128) {
+                                let len = fonts.emoji_len(p.text[j..it.to.to_u64()])
+                                if len != 0 {
+                                    g = db.emoji_in(fonts.FaceId { ix:g },ch,text_at(c,s,group).families,len > step,text_at(c,s,group).slant).ix
+                                    step = len
+                                }
+                            }
+                            if face == NONE { face = g } else if g != face { break }
+                        }
+                        j += step
+                    }
                 }
                 let f = if face == NONE { c.ts[it.tx].face } else { fonts.FaceId { ix: face } }
                 let part: view str = p.text[i.to_u64()..j]
@@ -923,14 +953,27 @@ priv fn cut_segs(mut c: Ctx, text:[u8], breaks:[u8], tx: u32, run: u32, from: u3
     let g: [fonts.Glyph] = c.runs[run].glyphs
     let n = g.len()
     let rtl = c.runs[run].rtl
+    if !wraps && from < to {
+        let ts = to
+        if hangs { while ts > from && text[ts - 1] == ' ' { ts -= 1 } }
+        let w = c.runs[run].width
+        let sp: f32 = 0.0
+        if ts < to {
+            for k in 0..n {
+                let x = g[k]
+                if x.cluster + from >= ts { sp += x.advance }
+            }
+        }
+        c.segs.push(Seg { to: to + base_at, g: n.to_u32(), w: sane(w), sp: sane(sp), brk: 0 })
+        return
+    }
     let gi: u64 = 0
     let start = from
     let e = from
     while start < to {
         // The end of this piece.
         e = start + 1
-        if !wraps { e = to }
-        else if breaks.is_empty() {
+        if breaks.is_empty() {
             // prepare_words already established the only opportunities
             // are single internal ASCII spaces.
             while e < to && text[e-1] != ' ' { e += 1 }
@@ -939,16 +982,36 @@ priv fn cut_segs(mut c: Ctx, text:[u8], breaks:[u8], tx: u32, run: u32, from: u3
         if hangs { while ts > start && text[ts - 1] == ' ' { ts -= 1 } }
         let w: f32 = 0.0
         let sp: f32 = 0.0
-        while gi < n {
-            let x = if rtl { g[n - 1 - gi] } else { g[gi] }
-            let at = x.cluster + from
-            if at >= e { break }
-            w += x.advance
-            if at >= ts { sp += x.advance }
-            gi += 1
+        if e == to && start == from {
+            w = c.runs[run].width
+            gi = n
+            if ts < to {
+                for k in 0..n {
+                    let x = g[k]
+                    if x.cluster + from >= ts { sp += x.advance }
+                }
+            }
+        } else if !rtl {
+            while gi < n {
+                let x = g[gi]
+                let at = x.cluster + from
+                if at >= e { break }
+                w += x.advance
+                if at >= ts { sp += x.advance }
+                gi += 1
+            }
+        } else {
+            while gi < n {
+                let x = g[n - 1 - gi]
+                let at = x.cluster + from
+                if at >= e { break }
+                w += x.advance
+                if at >= ts { sp += x.advance }
+                gi += 1
+            }
         }
         let brk: u8 = 0
-        if wraps && (if breaks.is_empty() { text[e-1] == ' ' } else { breaks[e-1] != 0 }) {
+        if if breaks.is_empty() { text[e-1] == ' ' } else { breaks[e-1] != 0 } {
             brk = 1
             if e >= start + 2 && text[e - 1] == 0xAD && text[e - 2] == 0xC2 { brk = 3 }
         }

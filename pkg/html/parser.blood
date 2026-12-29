@@ -85,6 +85,7 @@ pub struct Parser {
     /// How many nodes the arena may have: `Options.max_nodes` more than at the start.
     priv max_len: u64 = 0
     priv cut: bool = false
+    priv saw_custom_reg: bool = false
 }
 
 const NO_CONTEXT: Open = Open { node: base.NO_NODE, name: base.NO_ATOM, tag: .Other, ns: .None, flags: 0 }
@@ -93,9 +94,7 @@ const NAME_SLOTS: u64 = 1024
 pub fn Parser.new(options: Options) -> Parser {
     let charset = base.own(options.charset)
     let o = Options { scripting: options.scripting, charset: "", shadow_roots: options.shadow_roots, srcdoc: options.srcdoc, max_nodes: options.max_nodes }
-    let names: Vec<CachedName> = Vec.with_capacity(NAME_SLOTS)
-    for _ in 0..NAME_SLOTS { names.push(CachedName {}) }
-    Parser { o, segments: [Segment {}], source: Source.new(charset, options.guess, options.around), names: move names }
+    Parser { o, segments: [Segment {}], source: Source.new(charset, options.guess, options.around), names: [] }
 }
 
 /// The document reached `Options.max_nodes` and holds only the beginning of the input.
@@ -157,10 +156,12 @@ priv fn pump(mut p: Parser, mut doc: dom.Document) -> Step {
         if n <= floor { return .NeedInput }
         if n == 1 && p.segments[0].at >= p.segments[0].text.len() {
             let done = std.mem.take(mut p.segments[0].text)
-            count_rows(mut p, done, done.len())
-            // Bytes of the unfinished line count on.
-            p.line_at = p.line_at.wrapping_sub(done.len())
-            p.rows_at = 0
+            if p.o.scripting {
+                count_rows(mut p, done, done.len())
+                // Bytes of the unfinished line count on.
+                p.line_at = p.line_at.wrapping_sub(done.len())
+                p.rows_at = 0
+            }
             p.segments[0].at = 0
             take_source(mut p, mut doc)
             if p.segments[0].text.len() == 0 {

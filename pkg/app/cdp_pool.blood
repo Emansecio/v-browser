@@ -7,7 +7,7 @@ priv const POOL_PAGE_ARG: str = "__cdp-pool-page"
 priv const TAG_SPARE: u64 = 1u64 << 61
 priv const MAX_SPARES: u64 = 2
 priv const CLEANUP_NS: u64 = 200_000_000
-priv const PARK_NS: u64 = 10_000_000_000
+priv const PARK_NS: u64 = 20_000_000_000
 
 priv struct Spare {
     pid: i32
@@ -44,7 +44,8 @@ priv fn expire_spares(mut f: Front) needs { std.sys.Poll, std.sys.ProcSys, Sys }
 /// A short write or any unprocessed traffic is reason to retire rather
 /// than carry an incomplete frame or a blocked script over the boundary.
 priv fn park_page(mut f: Front, t: u64) -> bool needs { std.sys.Poll, Sys } {
-    if f.cfg.process_per_page || f.cfg.tool_policy.enabled || f.quit || f.spares.len() >= MAX_SPARES { return false }
+    let spare_cap = if f.cfg.tool_policy.no_spare { 0u64 } else if f.cfg.tool_policy.enabled { 1u64 } else { MAX_SPARES }
+    if f.cfg.process_per_page || f.quit || f.spares.len() >= spare_cap { return false }
     let fd = f.targets[t].fd
     let pid = f.targets[t].pid
     if fd >= 0 && !f.targets[t].tx.is_empty() { flush_page(mut f, t) }
@@ -129,8 +130,9 @@ priv fn assign_waiters(mut f: Front) needs { std.sys.Host, std.os.Libc, std.sys.
 /// initializing, just like a fresh exec. There is no retiring owner.
 /// Only do this once, not on each checkout or idle expiry.
 priv fn prime_pool(mut f: Front) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
-    if f.cfg.process_per_page || f.cfg.tool_policy.enabled || f.launcher.fd >= 0 { return }
-    let (pid, fd) = spawn_page("", ["blood-browser", POOL_PAGE_ARG], f.env) ?? return
+    if f.cfg.process_per_page || f.cfg.tool_policy.no_spare || f.launcher.fd >= 0 { return }
+    let mode = if f.cfg.tool_policy.enabled { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
+    let (pid, fd) = spawn_page("", ["blood-browser", mode], f.env) ?? return
     let token = std.sys.Token { raw: TAG_SPARE | TAG_TARGET }
     f.spares.push(Spare { pid, fd, ticket: TAG_TARGET, until: std.perf.now_ns() + PARK_NS, ready: true })
     std.sys.Poll.register(mut f.poller, fd, token, std.sys.Interest.of(.Readable)) catch {

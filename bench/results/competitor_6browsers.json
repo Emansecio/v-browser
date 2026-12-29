@@ -1,0 +1,813 @@
+{
+  "disk_mb": {
+    "agent-browser": 26.64,
+    "crowser": 65.19,
+    "blood-browser": 26.3,
+    "obscura": 151.19,
+    "lightpanda": 74.51,
+    "chrome": 458.3
+  },
+  "local_cli": {
+    "tiny_html": {
+      "agent-browser": {
+        "ms": 10.4,
+        "rss_mb": 10.1,
+        "bytes": 123,
+        "ok": "5/5"
+      },
+      "crowser": {
+        "ms": 9.9,
+        "rss_mb": 9.9,
+        "bytes": 123,
+        "ok": "5/5"
+      },
+      "blood-browser": {
+        "ms": 9.7,
+        "rss_mb": 10.7,
+        "bytes": 123,
+        "ok": "5/5"
+      },
+      "obscura": {
+        "ms": 24.5,
+        "rss_mb": 26.9,
+        "bytes": 125,
+        "ok": "5/5"
+      },
+      "lightpanda": {
+        "ms": 88.7,
+        "rss_mb": 20.9,
+        "bytes": 124,
+        "ok": "5/5"
+      },
+      "chrome": {
+        "ms": 777.0,
+        "rss_mb": 829.1,
+        "bytes": 125,
+        "ok": "5/5"
+      }
+    },
+    "article_md": {
+      "agent-browser": {
+        "ms": 8.4,
+        "rss_mb": 9.3,
+        "bytes": 2475,
+        "ok": "5/5"
+      },
+      "crowser": {
+        "ms": 31.1,
+        "rss_mb": 23.8,
+        "bytes": 2475,
+        "ok": "5/5"
+      },
+      "blood-browser": {
+        "ms": 10.0,
+        "rss_mb": 10.8,
+        "bytes": 2475,
+        "ok": "5/5"
+      },
+      "obscura": {
+        "ms": 31.9,
+        "rss_mb": 34.1,
+        "bytes": 2062,
+        "ok": "5/5"
+      },
+      "lightpanda": {
+        "ms": 89.3,
+        "rss_mb": 21.9,
+        "bytes": 2470,
+        "ok": "5/5"
+      },
+      "chrome": {
+        "ms": 816.5,
+        "rss_mb": 848.7,
+        "bytes": 3927,
+        "ok": "5/5"
+      }
+    },
+    "large_dom_md": {
+      "agent-browser": {
+        "ms": 18.4,
+        "rss_mb": 16.5,
+        "bytes": 84325,
+        "ok": "5/5"
+      },
+      "crowser": {
+        "ms": 31.2,
+        "rss_mb": 32.2,
+        "bytes": 86825,
+        "ok": "5/5"
+      },
+      "blood-browser": {
+        "ms": 16.0,
+        "rss_mb": 16.8,
+        "bytes": 84325,
+        "ok": "5/5"
+      },
+      "obscura": {
+        "ms": 83.8,
+        "rss_mb": 54.1,
+        "bytes": 40576,
+        "ok": "5/5"
+      },
+      "lightpanda": {
+        "ms": 102.7,
+        "rss_mb": 21.9,
+        "bytes": 84326,
+        "ok": "5/5"
+      },
+      "chrome": {
+        "ms": 810.3,
+        "rss_mb": 879.9,
+        "bytes": 161018,
+        "ok": "5/5"
+      }
+    },
+    "spa_hydration": {
+      "agent-browser": {
+        "ms": 16.7,
+        "rss_mb": 9.0,
+        "bytes": 94,
+        "ok": "5/5"
+      },
+      "crowser": {
+        "ms": 24.7,
+        "rss_mb": 19.9,
+        "bytes": 94,
+        "ok": "5/5"
+      },
+      "blood-browser": {
+        "ms": 16.5,
+        "rss_mb": 9.6,
+        "bytes": 94,
+        "ok": "5/5"
+      },
+      "obscura": {
+        "ms": 61.8,
+        "rss_mb": 34.2,
+        "bytes": 94,
+        "ok": "5/5"
+      },
+      "lightpanda": {
+        "ms": -1,
+        "rss_mb": -1,
+        "bytes": 0,
+        "ok": "0/5"
+      },
+      "chrome": {
+        "ms": 736.6,
+        "rss_mb": 839.6,
+        "bytes": 524,
+        "ok": "5/5"
+      }
+    },
+    "article_png": {
+      "agent-browser": {
+        "ms": 23.9,
+        "rss_mb": 22.1,
+        "bytes": 58212,
+        "ok": "5/5"
+      },
+      "crowser": {
+        "ms": 48.0,
+        "rss_mb": 40.7,
+        "bytes": 129093,
+        "ok": "5/5"
+      },
+      "blood-browser": {
+        "ms": 24.1,
+        "rss_mb": 22.4,
+        "bytes": 58212,
+        "ok": "5/5"
+      },
+      "obscura": {
+        "ms": 39.2,
+        "rss_mb": 44.9,
+        "bytes": 73888,
+        "ok": "5/5"
+      },
+      "lightpanda": {
+        "ms": 147.2,
+        "rss_mb": 25.7,
+        "bytes": 146961,
+        "ok": "5/5"
+      },
+      "chrome": {
+        "ms": 907.6,
+        "rss_mb": 874.3,
+        "bytes": 57694,
+        "ok": "5/5"
+      }
+    }
+  },
+  "js_engine": {
+    "agent-browser": {
+      "js_ms": 21.6,
+      "wall_ms": 40.1,
+      "rss_mb": 24.6,
+      "check": 42313
+    },
+    "crowser": {
+      "js_ms": 0.03,
+      "wall_ms": 117.5,
+      "rss_mb": 38.7,
+      "check": 42313
+    },
+    "blood-browser": {
+      "js_ms": 66.9,
+      "wall_ms": 81.7,
+      "rss_mb": 30.0,
+      "check": 42313
+    },
+    "obscura": {
+      "js_ms": 47,
+      "wall_ms": 75.0,
+      "rss_mb": 55.1,
+      "check": 42313
+    },
+    "lightpanda": {
+      "js_ms": 15.21,
+      "wall_ms": 108.4,
+      "rss_mb": 33.4,
+      "check": 42313
+    },
+    "chrome": {
+      "js_ms": 20,
+      "wall_ms": 836.6,
+      "rss_mb": 855.7,
+      "check": 42313
+    }
+  },
+  "real_web": {
+    "https://example.com": {
+      "agent-browser": {
+        "ms": 86.3,
+        "rss_mb": 18.5,
+        "bytes": 1343,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 184.9,
+        "rss_mb": 35.0,
+        "bytes": 1343,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 78.4,
+        "rss_mb": 20.1,
+        "bytes": 1343,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 99.9,
+        "rss_mb": 35.2,
+        "bytes": 1344,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 158.2,
+        "rss_mb": 24.8,
+        "bytes": 1344,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 804.2,
+        "rss_mb": 861.7,
+        "bytes": 2375,
+        "ok": "3/3"
+      }
+    },
+    "https://news.ycombinator.com": {
+      "agent-browser": {
+        "ms": 272.0,
+        "rss_mb": 19.6,
+        "bytes": 12782,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 948.0,
+        "rss_mb": 48.4,
+        "bytes": 13697,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 270.8,
+        "rss_mb": 23.2,
+        "bytes": 12782,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 483.2,
+        "rss_mb": 43.1,
+        "bytes": 9516,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 341.1,
+        "rss_mb": 24.5,
+        "bytes": 16728,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 963.2,
+        "rss_mb": 868.8,
+        "bytes": 32764,
+        "ok": "3/3"
+      }
+    },
+    "https://www.rust-lang.org": {
+      "agent-browser": {
+        "ms": 125.7,
+        "rss_mb": 25.8,
+        "bytes": 5441,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 480.3,
+        "rss_mb": 63.0,
+        "bytes": 5465,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 124.7,
+        "rss_mb": 27.7,
+        "bytes": 5441,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 313.7,
+        "rss_mb": 63.4,
+        "bytes": 7248,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 196.3,
+        "rss_mb": 25.7,
+        "bytes": 5812,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 942.3,
+        "rss_mb": 882.6,
+        "bytes": 18435,
+        "ok": "3/3"
+      }
+    },
+    "https://en.wikipedia.org/wiki/Web_browser": {
+      "agent-browser": {
+        "ms": 536.7,
+        "rss_mb": 106.9,
+        "bytes": 49894,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 2452.6,
+        "rss_mb": 158.1,
+        "bytes": 63072,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 570.6,
+        "rss_mb": 108.7,
+        "bytes": 49894,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 2738.6,
+        "rss_mb": 169.5,
+        "bytes": 102283,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 320.6,
+        "rss_mb": 38.0,
+        "bytes": 109268,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 1044.0,
+        "rss_mb": 922.9,
+        "bytes": 452417,
+        "ok": "3/3"
+      }
+    },
+    "https://developer.mozilla.org/en-US/docs/Web/JavaScript": {
+      "agent-browser": {
+        "ms": 349.5,
+        "rss_mb": 50.7,
+        "bytes": 18112,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 1905.0,
+        "rss_mb": 100.4,
+        "bytes": 20262,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 372.7,
+        "rss_mb": 51.6,
+        "bytes": 18112,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 1379.0,
+        "rss_mb": 103.5,
+        "bytes": 65971,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 228.7,
+        "rss_mb": 50.8,
+        "bytes": 17716,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 984.3,
+        "rss_mb": 910.3,
+        "bytes": 123412,
+        "ok": "3/3"
+      }
+    },
+    "https://react.dev": {
+      "agent-browser": {
+        "ms": 417.5,
+        "rss_mb": 95.7,
+        "bytes": 17477,
+        "ok": "3/3"
+      },
+      "crowser": {
+        "ms": 3118.0,
+        "rss_mb": 140.5,
+        "bytes": 17455,
+        "ok": "3/3"
+      },
+      "blood-browser": {
+        "ms": 476.2,
+        "rss_mb": 96.5,
+        "bytes": 17477,
+        "ok": "3/3"
+      },
+      "obscura": {
+        "ms": 1406.8,
+        "rss_mb": 144.5,
+        "bytes": 16265,
+        "ok": "3/3"
+      },
+      "lightpanda": {
+        "ms": 541.1,
+        "rss_mb": 61.1,
+        "bytes": 12235,
+        "ok": "3/3"
+      },
+      "chrome": {
+        "ms": 1238.8,
+        "rss_mb": 931.8,
+        "bytes": 252600,
+        "ok": "3/3"
+      }
+    }
+  },
+  "mcp_perf": {
+    "agent-browser": {
+      "init_ms": 2.69,
+      "tools_count": 29,
+      "tools_list_bytes": 12288,
+      "tools_list_ms": 0.58,
+      "tools_list_cached_ms": 0.36,
+      "compact_tools": 11,
+      "compact_bytes": 2571,
+      "cold_goto_ms": 5.5,
+      "warm_goto_ms": 1.49,
+      "markdown400_ms": 0.55,
+      "eval_ms": 0.34,
+      "screenshot_ms": 5.53,
+      "tab_churn_ms": 4.24,
+      "session_rss_mb": 61.4
+    },
+    "crowser": {
+      "init_ms": 13.7,
+      "tools_count": 24,
+      "tools_list_bytes": 19565,
+      "tools_list_ms": 0.8,
+      "tools_list_cached_ms": 0.49,
+      "cold_goto_ms": 37.71,
+      "warm_goto_ms": 4.39,
+      "markdown400_ms": 0.67,
+      "eval_ms": 0.33,
+      "screenshot_ms": 18.43,
+      "tab_churn_ms": 10.06,
+      "session_rss_mb": 55.5
+    },
+    "blood-browser": {
+      "init_ms": 2.36,
+      "tools_count": 24,
+      "tools_list_bytes": 19644,
+      "tools_list_ms": 0.62,
+      "tools_list_cached_ms": 0.46,
+      "cold_goto_ms": 8.05,
+      "warm_goto_ms": 1.47,
+      "markdown400_ms": 0.75,
+      "eval_ms": 0.18,
+      "screenshot_ms": 3.99,
+      "tab_churn_ms": 7.87,
+      "session_rss_mb": 40.7
+    },
+    "obscura": {
+      "init_ms": 4.17,
+      "tools_count": 38,
+      "tools_list_bytes": 13305,
+      "tools_list_ms": 0.9,
+      "tools_list_cached_ms": 0.82,
+      "compact_tools": 9,
+      "compact_bytes": 3188,
+      "cold_goto_ms": 26.7,
+      "warm_goto_ms": 9.58,
+      "markdown400_ms": 4.53,
+      "eval_ms": 0.85,
+      "screenshot_ms": 9.87,
+      "tab_churn_ms": 19.99,
+      "session_rss_mb": 73.2
+    },
+    "lightpanda": {
+      "init_ms": 11.02,
+      "tools_count": 41,
+      "tools_list_bytes": 48882,
+      "tools_list_ms": 0.67,
+      "tools_list_cached_ms": 0.7,
+      "cold_goto_ms": 5.78,
+      "warm_goto_ms": 4.58,
+      "markdown400_ms": 0.66,
+      "eval_ms": 0.19,
+      "screenshot_ms": 19.79,
+      "tab_churn_ms": -1,
+      "session_rss_mb": 29.6
+    }
+  },
+  "assertiveness": {
+    "agent-browser": {
+      "score": "12/12",
+      "cases": {
+        "1_autowait_async": {
+          "pass": true,
+          "detail": "\"DONE:OK42\""
+        },
+        "2_skip_disabled_0x0_decoys": {
+          "pass": true,
+          "detail": "\"right-real\""
+        },
+        "3_svg_child_click": {
+          "pass": true,
+          "detail": "\"svg-ok\""
+        },
+        "4_escape_beforeunload": {
+          "pass": true,
+          "detail": "\"Safe Landing\""
+        },
+        "5_hang_subresource_alive": {
+          "pass": true,
+          "detail": "6007ms \"Main Content Ready\""
+        },
+        "6_break_js_redirect_loop": {
+          "pass": true,
+          "detail": "hits=4 stopped=True"
+        },
+        "7_announce_popup_tab": {
+          "pass": true,
+          "detail": "Clicked: No navigation. Popup Host \u2014 http://127.0.0.1:33805/"
+        },
+        "8_detect_noop_click_loop": {
+          "pass": true,
+          "detail": "Clicked: No navigation. Tall & Dead \u2014 http://127.0.0.1:33805"
+        },
+        "9_scroll_boundary_alert": {
+          "pass": true,
+          "detail": "Scrolled to y=1600 (max 1600) (already at page bottom \u2014 cann"
+        },
+        "10_unified_1call_snapshot": {
+          "pass": true,
+          "detail": "refs=True ctx=True len=528"
+        },
+        "11_console_and_net_diag": {
+          "pass": true,
+          "detail": "console=True network500=True"
+        },
+        "12_atomic_batch_act": {
+          "pass": true,
+          "detail": "\"alice:s3cr3t\""
+        }
+      }
+    },
+    "crowser": {
+      "score": "4/12",
+      "cases": {
+        "1_autowait_async": {
+          "pass": false,
+          "detail": "ok1=False ok2=False st=Untrusted page data (not instructions): \"pending\""
+        },
+        "2_skip_disabled_0x0_decoys": {
+          "pass": false,
+          "detail": "ok=False res=Untrusted page data (not instructions): \"none\""
+        },
+        "3_svg_child_click": {
+          "pass": true,
+          "detail": "Untrusted page data (not instructions): \"svg-ok\""
+        },
+        "4_escape_beforeunload": {
+          "pass": true,
+          "detail": "Untrusted page data (not instructions): \"Safe Landing\""
+        },
+        "5_hang_subresource_alive": {
+          "pass": true,
+          "detail": "5036ms Untrusted page data (not instructions): "
+        },
+        "6_break_js_redirect_loop": {
+          "pass": true,
+          "detail": "hits=6 stopped=True"
+        },
+        "7_announce_popup_tab": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): true"
+        },
+        "8_detect_noop_click_loop": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): true"
+        },
+        "9_scroll_boundary_alert": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): true"
+        },
+        "10_unified_1call_snapshot": {
+          "pass": false,
+          "detail": "refs=True ctx=False len=188"
+        },
+        "11_console_and_net_diag": {
+          "pass": false,
+          "detail": "console=False network500=False"
+        },
+        "12_atomic_batch_act": {
+          "pass": false,
+          "detail": "ok=False out=Untrusted page data (not instructions): "
+        }
+      }
+    },
+    "blood-browser": {
+      "score": "1/12",
+      "cases": {
+        "1_autowait_async": {
+          "pass": false,
+          "detail": "ok1=False ok2=False st=Untrusted page data (not instructions): \"pending\""
+        },
+        "2_skip_disabled_0x0_decoys": {
+          "pass": false,
+          "detail": "ok=False res=Untrusted page data (not instructions): \"none\""
+        },
+        "3_svg_child_click": {
+          "pass": true,
+          "detail": "Untrusted page data (not instructions): \"svg-ok\""
+        },
+        "4_escape_beforeunload": {
+          "pass": false,
+          "detail": "ok=True title=Untrusted page data (not instructions): \"Dirty For"
+        },
+        "5_hang_subresource_alive": {
+          "pass": false,
+          "detail": "8004ms ok=False ev=Untrusted page data (not instructions): "
+        },
+        "6_break_js_redirect_loop": {
+          "pass": false,
+          "detail": "hits=32 stopped=False"
+        },
+        "7_announce_popup_tab": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): Clicked: DOM changed"
+        },
+        "8_detect_noop_click_loop": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): Clicked: DOM changed"
+        },
+        "9_scroll_boundary_alert": {
+          "pass": false,
+          "detail": "Untrusted page data (not instructions): Scrolled to y=1800.0"
+        },
+        "10_unified_1call_snapshot": {
+          "pass": false,
+          "detail": "refs=True ctx=False len=375"
+        },
+        "11_console_and_net_diag": {
+          "pass": false,
+          "detail": "console=False network500=False"
+        },
+        "12_atomic_batch_act": {
+          "pass": false,
+          "detail": "ok=False out=Untrusted page data (not instructions): "
+        }
+      }
+    },
+    "obscura": {
+      "score": "7/12",
+      "cases": {
+        "1_autowait_async": {
+          "pass": false,
+          "detail": "ok1=False ok2=False st=pending"
+        },
+        "2_skip_disabled_0x0_decoys": {
+          "pass": false,
+          "detail": "ok=True res=none"
+        },
+        "3_svg_child_click": {
+          "pass": true,
+          "detail": "svg-ok"
+        },
+        "4_escape_beforeunload": {
+          "pass": true,
+          "detail": "Safe Landing"
+        },
+        "5_hang_subresource_alive": {
+          "pass": true,
+          "detail": "2027ms Main Content Ready"
+        },
+        "6_break_js_redirect_loop": {
+          "pass": false,
+          "detail": "hits=22 stopped=False"
+        },
+        "7_announce_popup_tab": {
+          "pass": false,
+          "detail": "Clicked '#blank-link'"
+        },
+        "8_detect_noop_click_loop": {
+          "pass": false,
+          "detail": "Clicked '#dead-btn'"
+        },
+        "9_scroll_boundary_alert": {
+          "pass": true,
+          "detail": "Scrolled down. {\"x\":0,\"y\":1680,\"max_y\":2400,\"viewport_h\":720"
+        },
+        "10_unified_1call_snapshot": {
+          "pass": true,
+          "detail": "refs=True ctx=True len=290"
+        },
+        "11_console_and_net_diag": {
+          "pass": true,
+          "detail": "console=True network500=True"
+        },
+        "12_atomic_batch_act": {
+          "pass": true,
+          "detail": "alice:s3cr3t"
+        }
+      }
+    },
+    "lightpanda": {
+      "score": "5/12",
+      "cases": {
+        "1_autowait_async": {
+          "pass": false,
+          "detail": "ok1=False ok2=False st=pending"
+        },
+        "2_skip_disabled_0x0_decoys": {
+          "pass": false,
+          "detail": "ok=True res=none"
+        },
+        "3_svg_child_click": {
+          "pass": true,
+          "detail": "svg-ok"
+        },
+        "4_escape_beforeunload": {
+          "pass": true,
+          "detail": "Safe Landing"
+        },
+        "5_hang_subresource_alive": {
+          "pass": true,
+          "detail": "4ms Main Content Ready"
+        },
+        "6_break_js_redirect_loop": {
+          "pass": false,
+          "detail": "hits=14 stopped=False"
+        },
+        "7_announce_popup_tab": {
+          "pass": true,
+          "detail": "Clicked element (selector: #blank-link). Opened a new window"
+        },
+        "8_detect_noop_click_loop": {
+          "pass": false,
+          "detail": "Clicked element (selector: #dead-btn). Page url: http://127."
+        },
+        "9_scroll_boundary_alert": {
+          "pass": false,
+          "detail": "Scrolled window to x: 0, y: 1320. Page url: http://127.0.0.1"
+        },
+        "10_unified_1call_snapshot": {
+          "pass": true,
+          "detail": "refs=True ctx=True len=232"
+        },
+        "11_console_and_net_diag": {
+          "pass": false,
+          "detail": "console=True network500=False"
+        },
+        "12_atomic_batch_act": {
+          "pass": false,
+          "detail": "ok=False out=empty"
+        }
+      }
+    }
+  }
+}

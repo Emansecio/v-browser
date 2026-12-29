@@ -461,6 +461,10 @@ pub fn user_text(mut rt: js.Runtime, text: str) {
     let _ = edit_apply(mut rt, n, "insertText", .Some(base.own(text)))
 }
 
+/// Complete keystroke (keydown + default/keypress + keyup) delivered to the
+/// currently open document's focused node (works in both top-level and iframes).
+pub fn user_press(mut rt: js.Runtime, key: str) -> bool { input_key(mut rt, base.NO_NODE, key) }
+
 /// A person did something. What only they may start is allowed for a while.
 priv fn activate(mut h: Host) {
     dialog_gesture(mut h)

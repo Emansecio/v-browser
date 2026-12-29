@@ -52,6 +52,15 @@ pub fn Element_set_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, v
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
     let q = attr_name(rt.host.doc, this, name)
     let value = attribute_text(mut rt, this, q, true, v)?
+    if !q.contains(":") {
+        let a = rt.host.doc.atoms.intern(q)
+        let attrs: [dom.Attr] = rt.host.doc.nodes[this.ix].attrs
+        for i in 0..attrs.len() {
+            if attrs[i].name == a && attrs[i].prefix == base.NO_ATOM { return write_attr_at(mut rt, this, i, value) }
+        }
+        put_attr(mut rt, this, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)
+        return
+    }
     if find_attr(rt.host.doc, this, q) is .Some(i) { return write_attr_at(mut rt, this, i, value) }
     let a = rt.host.doc.atoms.intern(q)
     put_attr(mut rt, this, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)
@@ -61,6 +70,15 @@ pub fn Element_set_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, v
 pub fn set_attribute(mut rt: js.Runtime, n: base.NodeId, name: str, value: str) fails { js.Throw } {
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
     let q = attr_name(rt.host.doc, n, name)
+    if !q.contains(":") {
+        let a = rt.host.doc.atoms.intern(q)
+        let attrs: [dom.Attr] = rt.host.doc.nodes[n.ix].attrs
+        for i in 0..attrs.len() {
+            if attrs[i].name == a && attrs[i].prefix == base.NO_ATOM { return write_attr_at(mut rt, n, i, value) }
+        }
+        put_attr(mut rt, n, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)
+        return
+    }
     if find_attr(rt.host.doc, n, q) is .Some(i) { return write_attr_at(mut rt, n, i, value) }
     let a = rt.host.doc.atoms.intern(q)
     put_attr(mut rt, n, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)

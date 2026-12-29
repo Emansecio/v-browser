@@ -4,20 +4,144 @@ namespace app
 
 priv struct ToolPage {
     seq: u64 = 0
+    ever_used: bool = false
     deadline: u64 = 0
+    action_deadline: u64 = 0
     ready: u64 = 0
     replay: str = ""
     name: str = ""
     message: std.json.Value = .Null
     acted: bool = false
+    strict_security: bool = false
+    batch_index: u64 = 0
+    batch_log: Vec<str> = []
+    batch_waiting: bool = false
+    batch_step_deadline_for: u64 = std.u64.MAX
     refs: Vec<(u32,str)> = []
     numbers: Map<str,u64> = Map.new()
     before: u64 = 0
+    before_fp: u64 = 0
     url: str = ""
     navigation_error: str = ""
     file: bool = false
     masks: Vec<str> = []
     waiting: Option<(u32,js.Root)> = .None
+    // Per-call resilience & telemetry state (reset on tool_enter).
+    dom_ready_at: u64 = 0
+    released_loader: str = ""
+    dismissed_unload: bool = false
+    stopped_loop: str = ""
+    scroll_before_x: i32 = 0
+    scroll_before_y: i32 = 0
+    tab_count: u64 = 1
+    record: bool = false
+    retry_doc_version: u64 = 0
+    cached_step_idx: u64 = std.u64.MAX
+    cached_step_tool: str = ""
+    cached_step_args: std.json.Value = .Null
+    // Persistent per-tab anti-loop state.
+    recent_nav_urls: Vec<(u64, str)> = []
+    last_seen_url: str = ""
+    last_action_sig: str = ""
+    same_action_streak: u32 = 0
+    last_error_sig: str = ""
+    error_streak: u32 = 0
+    // Baseline for snapshot({ delta: true }).
+    snap_loader: str = ""
+    snap_frame: u64 = std.u64.MAX
+    snap_selector: str = ""
+    snap_elems: Map<str, str> = Map.new()
+    snap_elem_order: Vec<str> = []
+    snap_elems_truncated: bool = false
+    snap_md_hash: u64 = 0
+    snap_md_lines: Vec<str> = []
+}
+
+priv fn tool_frames_fp(c: Cdp, mut p: web.Page, args: std.json.Value) -> u64 {
+    let has_f = j_has(args, "frame")
+    let only_f = j_num(args, "frame", 0.0).to_u64()
+    let fp: u64 = 14695981039346656037
+    for i in 0..c.frames.len() {
+        if !c.frames[i].live || c.frames[i].worker != 0 { continue }
+        if has_f && i != only_f { continue }
+        p.host.enter(c.frames[i].doc)
+        fp = (fp ^ p.host.doc.content_version).wrapping_mul(1099511628211)
+    }
+    p.host.enter(p.top)
+    fp
+}
+
+priv fn tool_fnv64(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in octets(s) { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+
+priv fn tool_press_in_doc(mut p: web.Page, doc: u32, key: str) fails { DriverError } {
+    if key == "" { fail invalid_arg("Provide a key name, e.g. Enter or Tab.") }
+    let h = p.open_heap(doc) ?? fail inactive()
+    let ok = web.user_press(mut p.runtimes[h.ix], key)
+    p.close_heap(h)
+    if !ok { fail invalid_arg("Unknown key '$key'. Try Enter or Tab.") }
+    if key == "Tab" || key == "Shift+Tab" { p.follow_tab(doc, key.contains("Shift")) }
+}
+
+priv fn tool_allow_redirect(mut c: Cdp, url: str) -> bool {
+    if !c.tools.ever_used { return true }
+    let now = std.perf.now_ns()
+    let window: u64 = 5_000_000_000
+    c.tools.recent_nav_urls.retain { entry => now >= entry.0 && now - entry.0 <= window }
+    let hits: u32 = 0
+    for entry in c.tools.recent_nav_urls {
+        if entry.1 == url { hits += 1 }
+    }
+    let total = c.tools.recent_nav_urls.len()
+    if total >= 8 || hits >= 2 {
+        c.tools.stopped_loop = "Stopped client-side redirect loop after ${total + 1} redirects at ${tool_short(url, 200)}"
+        c.frames[0].go = .None
+        return false
+    }
+    c.tools.recent_nav_urls.push((now, base.own(url)))
+    true
+}
+
+/// Check whether a page load has settled. If `DOMContentLoaded` already fired
+/// and a single hanging tracker/image/iframe keeps `load` pending indefinitely,
+/// release gracefully instead of letting the hard timeout kill the tab.
+priv fn tool_load_settled(mut c: Cdp, dom_only: bool) -> (bool, bool) {
+    if c.nav.is_some() {
+        c.tools.dom_ready_at = 0
+        return (false, false)
+    }
+    if c.tools.released_loader != "" && c.frames[0].loader == c.tools.released_loader {
+        return (true, false)
+    }
+    if dom_only {
+        return (!c.frames[0].loading || c.frames[0].seen.dom, false)
+    }
+    if !c.frames[0].loading && c.downloads.is_empty() { return (true, false) }
+    if c.frames[0].seen.dom && c.downloads.is_empty() {
+        let now = std.perf.now_ns()
+        if c.tools.dom_ready_at == 0 { c.tools.dom_ready_at = now }
+        let grace: u64 = 6_000_000_000
+        let min_wait: u64 = 500_000_000
+        let margin: u64 = 1_500_000_000
+        if now >= c.tools.dom_ready_at.saturating_add(grace) || (now >= c.tools.dom_ready_at.saturating_add(min_wait) && now.saturating_add(margin) >= c.tools.deadline) {
+            c.tools.released_loader = c.frames[0].loader.clone()
+            return (true, true)
+        }
+    }
+    (false, false)
+}
+
+priv fn tool_scroll_bounds(mut p: web.Page) -> (i32, i32) {
+    p.host.enter(p.top)
+    p.host.ensure_layout()
+    let dx = p.host.view.tree.page.w - p.host.view.size.w
+    let dy = p.host.view.tree.page.h - p.host.view.size.h
+    let max_x = if dx > 0.0 { dx.to_i32() } else { 0 }
+    let max_y = if dy > 0.0 { dy.to_i32() } else { 0 }
+    (max_x, max_y)
 }
 
 priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
@@ -31,34 +155,73 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
         return
     }
     tool_release(mut c,mut p)
+    c.tools.ever_used = true
     c.tools.seq = seq
     c.tools.file = false
     c.tools.navigation_error = ""
+    c.tools.strict_security = j_bool(v,"strict",false)
     let hidden = j_str(v,"credential")
     if hidden != "" && !c.tools.masks.contains(hidden) { c.tools.masks.push(hidden) }
-    c.tools.deadline = web.deadline_in(j_num(v,"timeout",30000.0).to_u64())
-    c.tools.name = j_str(v,"name")
+    let timeout_ms = j_num(v,"timeout",30000.0).to_u64()
+    c.tools.deadline = web.deadline_in(timeout_ms)
+    let args = j_at(v,"args")
+    let name = j_str(v,"name")
+    let mutates = name is "click" | "fill" | "select" | "check" | "press" | "scroll" | "upload" | "wait" | "goto" | "search" | "navigate" | "act"
+    c.tools.name = name
     c.tools.message = v.clone()
-    c.tools.url = c.frames[0].url.clone()
-    c.tools.before = p.host.doc.version
     c.tools.acted = false
     c.tools.ready = 0
     c.tools.replay = ""
+    c.tools.dom_ready_at = 0
+    c.tools.dismissed_unload = false
+    c.tools.tab_count = j_num(v,"tabs",1.0).to_u64()
+    c.tools.record = j_bool(v,"record",false)
+    c.tools.retry_doc_version = 0
+    if mutates {
+        let wait_ms = j_num(args,"waitMs",3000.0).to_u64()
+        c.tools.action_deadline = std.num.min(c.tools.deadline, web.deadline_in(wait_ms))
+        c.tools.url = c.frames[0].url.clone()
+        c.tools.before = p.host.doc.version
+        c.tools.before_fp = tool_frames_fp(c, mut p, args)
+        c.tools.batch_index = 0
+        c.tools.batch_log = []
+        c.tools.batch_waiting = false
+        c.tools.batch_step_deadline_for = std.u64.MAX
+        c.tools.scroll_before_x = p.host.view.scroll.x.to_i32()
+        c.tools.scroll_before_y = p.host.view.scroll.y.to_i32()
+        c.tools.cached_step_idx = std.u64.MAX
+        c.tools.cached_step_tool = ""
+        c.tools.cached_step_args = .Null
+    }
 }
 
 priv fn tool_send(mut c:Cdp,result:ToolResult) {
-    c.tell_front("{\"op\":\"tool\",\"replay\":${q(c.tools.replay)},\"seq\":${c.tools.seq},\"failed\":${result.failed},\"text\":${q(result.text)},\"png\":${q(result.png)}}")
+    let replay_part = if c.tools.replay != "" { ",\"replay\":${q(c.tools.replay)}" } else { "" }
+    let png_part = if result.png != "" { ",\"png\":\"${result.png}\"" } else { "" }
+    c.tell_front("{\"op\":\"tool\"$replay_part,\"seq\":${c.tools.seq},\"failed\":${result.failed},\"text\":${q(result.text)}$png_part}")
     c.tools.seq = 0
     c.tools.message = .Null
+    c.tools.cached_step_args = .Null
 }
 
 priv fn tool_turn(mut c:Cdp,mut p:web.Page) needs { std.tasks.Tasks } {
     let now = std.perf.now_ns()
-    if now >= c.tools.deadline { tool_release(mut c,mut p); tool_send(mut c,tool_bad("Timed out. Check tree, frame and selector, or increase timeoutMs.")); return }
-    if now < c.tools.ready { return }
+    if now >= c.tools.deadline {
+        tool_release(mut c,mut p)
+        let prefix = if c.tools.name == "act" && !c.tools.batch_log.is_empty() {
+            "Completed ${c.tools.batch_log.len()} step(s) before timeout (${std.text.join(c.tools.batch_log, "; ")}): "
+        } else { "" }
+        tool_send(mut c,tool_bad("${prefix}Timed out. Check snapshot, tree, frame and selector, or increase timeoutMs."))
+        return
+    }
+    if now < c.tools.ready {
+        if c.tools.retry_doc_version == 0 || p.host.doc.version == c.tools.retry_doc_version { return }
+        c.tools.ready = 0
+        c.tools.retry_doc_version = 0
+    }
     let old = p.host.deadline
     p.host.deadline = c.tools.deadline
-    let first = !c.tools.acted && c.tools.waiting.is_none()
+    let first = !c.tools.acted && c.tools.waiting.is_none() && c.tools.name != "act"
     let result = try tool_step(mut c,mut p)
     // Flush synchronous mutations, navigation requests and promise jobs
     // before answering. Re-enter only the completion path, never an action.
@@ -73,26 +236,86 @@ priv fn tool_turn(mut c:Cdp,mut p:web.Page) needs { std.tasks.Tasks } {
     match result {
         .Err(e) => {
             tool_release(mut c,mut p)
-            let help = if e.code is "no such element" | "stale element reference" | "no such frame" | "element not interactable" | "element click intercepted" | "invalid selector" {
-                ". Inspect tree for a fresh visible ref or use wait."
+            let esig = "${c.tools.name}:${e.code}@${c.frames[0].url}"
+            if esig == c.tools.last_error_sig { c.tools.error_streak += 1 }
+            else { c.tools.last_error_sig = esig; c.tools.error_streak = 1 }
+            let prefix = if c.tools.name == "act" && !c.tools.batch_log.is_empty() {
+                "Completed ${c.tools.batch_log.len()} step(s) before failure (${std.text.join(c.tools.batch_log, "; ")}): "
             } else { "" }
-            tool_send(mut c,tool_bad("${e.message}$help"))
+            let help = if e.code is "no such element" | "stale element reference" | "no such frame" | "element not interactable" | "element click intercepted" | "invalid selector" {
+                ". Inspect snapshot or tree for a fresh visible ref or use wait."
+            } else { "" }
+            let loop_warn = if c.tools.error_streak >= 2 {
+                " [Repeated error (${c.tools.error_streak}x): do not repeat the same call unchanged; inspect snapshot, elements, console, or network.]"
+            } else { "" }
+            tool_send(mut c,tool_bad("$prefix${e.message}$help$loop_warn"))
         }
-        .Ok(.Some(r)) => tool_send(mut c,r)
+        .Ok(.Some(r)) => {
+            c.tools.error_streak = 0
+            c.tools.last_error_sig = ""
+            tool_send(mut c,r)
+        }
         .Ok(.None) => {}
     }
 }
 
-priv fn tool_summary(c:Cdp,p:web.Page) -> str {
+priv fn tool_summary(mut c:Cdp,mut p:web.Page,partial_load:bool) -> str {
     let url = c.frames[0].url.clone()
-    let action = if url != c.tools.url { "Navigated" } else if c.tools.before != p.host.doc.version { "DOM changed" } else { "No navigation" }
+    if url != c.tools.last_seen_url {
+        c.tools.last_seen_url = url.clone()
+        c.tools.last_action_sig = ""
+        c.tools.same_action_streak = 0
+    }
+    let scroll_moved = c.tools.name == "scroll" && (p.host.view.scroll.x.to_i32() != c.tools.scroll_before_x || p.host.view.scroll.y.to_i32() != c.tools.scroll_before_y)
+    let dom_mutated = if c.tools.name is "click" | "fill" | "select" | "check" | "press" {
+        tool_frames_fp(c, mut p, j_at(c.tools.message, "args")) != c.tools.before_fp
+    } else {
+        c.tools.before != p.host.doc.version
+    }
+    let changed = url != c.tools.url || dom_mutated || scroll_moved
+    let action = if url != c.tools.url { "Navigated" } else if dom_mutated { "DOM changed" } else if scroll_moved { "Scrolled" } else { "No navigation" }
     let detail = match c.tools.name {
         "fill" => "Field replaced", "select" => "Option selected", "check" => if j_bool(j_at(c.tools.message,"args"),"checked",true) { "Checked" } else { "Unchecked" }
-        "press" => "Key sent", "hover" => "Pointer moved", "scroll" => "Scrolled to y=${p.host.view.scroll.y}"
-        "click" => "Clicked", "upload" => "File attached", "wait" => "Wait complete"
+        "press" => "Key sent", "hover" => "Pointer moved"
+        "scroll" => {
+            let (max_x, max_y) = tool_scroll_bounds(mut p)
+            let cur_x = p.host.view.scroll.x.to_i32()
+            let cur_y = p.host.view.scroll.y.to_i32()
+            let req_y = j_num(j_at(c.tools.message,"args"),"y",500.0)
+            let edge = if !scroll_moved {
+                if max_y <= 0 && max_x <= 0 { " (page fits in viewport — nothing to scroll)" }
+                else if cur_y >= max_y - 2 && req_y > 0.0 { " (already at page bottom — cannot scroll further down)" }
+                else if cur_y <= 0 && req_y < 0.0 { " (already at page top — cannot scroll further up)" }
+                else { " (scroll position unchanged)" }
+            } else if max_y > 0 && cur_y >= max_y - 2 { " (reached page bottom)" }
+              else if cur_y <= 0 && c.tools.scroll_before_y > 0 { " (reached page top)" }
+              else { "" }
+            "Scrolled to y=$cur_y (max $max_y)$edge"
+        }
+        "click" => "Clicked", "upload" => "File attached", "wait" => "Wait complete", "navigate" => "History navigated"
         _ => c.tools.name.clone()
     }
-    "$detail: $action. ${tool_short(p.title(),200)} — ${tool_short(url,400)}"
+    let out = "$detail: $action. ${tool_short(p.title(),200)} — ${tool_short(url,400)}"
+    if c.tools.dismissed_unload { out.push(" (dismissed beforeunload prompt)") }
+    if partial_load { out.push("\n[Note: DOM is ready; background subresources are still loading]") }
+    if c.tools.stopped_loop != "" {
+        out.push("\n[${c.tools.stopped_loop}]")
+        c.tools.stopped_loop = ""
+    }
+    if c.tools.name is "click" | "fill" | "select" | "check" | "press" | "scroll" {
+        if !changed {
+            let sig = "${c.tools.name}:${j_at(c.tools.message,"args").encode()}@$url"
+            if sig == c.tools.last_action_sig { c.tools.same_action_streak += 1 }
+            else { c.tools.last_action_sig = sig; c.tools.same_action_streak = 1 }
+            if c.tools.same_action_streak >= 2 {
+                out.push("\n[Loop warning: this exact ${c.tools.name} had no observable effect ${c.tools.same_action_streak}x on this page state. Call snapshot/console/network, try a different target, or stop retrying.]")
+            }
+        } else {
+            c.tools.last_action_sig = ""
+            c.tools.same_action_streak = 0
+        }
+    }
+    out
 }
 
 priv fn tool_short(text:str,n:u64) -> str {
@@ -100,38 +323,513 @@ priv fn tool_short(text:str,n:u64) -> str {
     "${text[..text.floor_char_boundary(n)]}…"
 }
 
+/// Normalize a user/LLM URL: allows bare hostnames (example.com -> https://example.com,
+/// localhost:3000 -> http://localhost:3000) and file:// when enabled.
+priv fn tool_resolve_url(c:Cdp,raw:str) -> str fails { DriverError } {
+    let trimmed = raw.trim()
+    if trimmed == "" { fail invalid_arg("Provide a URL.") }
+    let full = if !c.tools.strict_security {
+        web.absolute(trimmed) catch { _ => base.own(trimmed) }
+    } else { base.own(trimmed) }
+    let .Ok(u) = try std.url.parse(full) else { fail invalid_arg("Use a valid URL (e.g. https://example.com or localhost:3000).") }
+    let ok_scheme = u.scheme is "http" | "https" || (!c.tools.strict_security && c.config.files && u.scheme == "file")
+    if !ok_scheme || (c.tools.strict_security && !u.userinfo.is_empty()) {
+        fail invalid_arg("Only HTTP and HTTPS without embedded credentials are allowed.")
+    }
+    u.text.clone()
+}
+
+priv fn snap_parse_elems(raw: str) -> (Map<str, str>, Vec<str>) {
+    let map: Map<str, str> = Map.new()
+    let order: Vec<str> = []
+    for line in raw.split("\n") {
+        let t = line.trim()
+        if t == "" || t.starts_with("Frame ") || t == "..." { continue }
+        if !t.starts_with("e") { continue }
+        let sp = t.find(" ") ?? continue
+        if sp <= 1 { continue }
+        let key = base.own(t[..sp])
+        if !map.contains_str(key) { order.push(key.clone()) }
+        map.insert(key, base.own(t))
+    }
+    (map, order)
+}
+
+priv fn snap_ref_alive(c: Cdp, mut p: web.Page, key: str) -> bool {
+    if !key.starts_with("e") { return false }
+    let n = std.num.parse_u64(key[1..]) ?? 0
+    if n == 0 || n > c.tools.refs.len() { return false }
+    let r: view (u32, str) = c.tools.refs[n - 1]
+    if r.0 >= c.frames.len() || !c.frames[r.0].live || c.frames[r.0].worker != 0 { return false }
+    let doc = c.frames[r.0].doc
+    let prev = p.host.at
+    p.host.enter(doc)
+    let ok = match try known_node(c, p.host.doc, r.0, r.1, false) {
+        .Ok(node) => web.connected(p.host.doc, node)
+        .Err(_) => false
+    }
+    p.host.enter(prev)
+    ok
+}
+
+priv fn snap_split_lines(md: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for l in md.split("\n") {
+        let t = l.trim()
+        if t != "" { lines.push(base.own(t)) }
+    }
+    lines
+}
+
+/// Compact one-call page snapshot: URL, title, viewport/scroll bounds, open tabs,
+/// frames manifest, open modal/dialog alert, JS/network error summary, interactive
+/// elements with fresh e-refs, and clean Markdown content. When `delta: true` is
+/// passed on the same document/frame/selector, emits only changed elements and lines.
+priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails { DriverError } {
+    let f_ix = j_num(args,"frame",0.0).to_u64()
+    if f_ix >= c.frames.len() || !c.frames[f_ix].live || c.frames[f_ix].worker != 0 { fail no_frame() }
+    let target_doc = c.frames[f_ix].doc
+    let loader = c.frames[f_ix].loader.clone()
+    let sel = j_str(args,"selector")
+    let want_delta = j_bool(args,"delta",false)
+    let can_delta = want_delta && c.tools.snap_loader != "" && c.tools.snap_loader == loader
+        && c.tools.snap_frame == f_ix && c.tools.snap_selector == sel
+
+    p.host.enter(p.top)
+    let (max_x, max_y) = tool_scroll_bounds(mut p)
+    let sx = p.host.view.scroll.x.to_i32()
+    let sy = p.host.view.scroll.y.to_i32()
+    let vw = p.host.view.size.w.to_i32()
+    let vh = p.host.view.size.h.to_i32()
+    let at_bottom = if max_y > 0 && sy >= max_y - 2 { " [at bottom]" } else { "" }
+
+    p.host.enter(target_doc)
+    let url = c.frames[f_ix].url.clone()
+    let title = p.title()
+    let out = if can_delta {
+        "Delta Snapshot — ${tool_short(title,200)} — ${tool_short(url,400)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
+    } else {
+        "URL: ${tool_short(url,400)}\nTitle: ${tool_short(title,200)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
+    }
+    if c.tools.tab_count > 1 {
+        out.push("Tabs: ${c.tools.tab_count} open (use tabs list/switch)\n")
+    }
+    let child_frames: Vec<str> = []
+    for i in 1..c.frames.len() {
+        if c.frames[i].live && c.frames[i].worker == 0 {
+            child_frames.push("$i:${q(tool_short(c.frames[i].url, 80))}")
+        }
+    }
+    if !child_frames.is_empty() {
+        out.push("Frames: ${std.text.join(child_frames, " ")} (pass frame:N to target)\n")
+    }
+    if (p.host.doc.atoms.find("dialog").is_some() || p.host.doc.atoms.find("aria-modal").is_some())
+        && (try css.parse_selector("dialog[open], [aria-modal=\"true\"]")) is .Ok(msel) {
+        let modals = css.query(p.host.doc, p.host.doc.root, msel, true)
+        for m in modals {
+            let boxes = web.node_boxes(mut p.host, m)
+            let vis = false
+            for b in boxes { if b.w > 0.5 && b.h > 0.5 { vis = true; break } }
+            if !vis { continue }
+            let al = attr_text(p.host.doc, m, "aria-label")
+            let summary = if al != "" { al } else { base.own(web.collapse(p.host.doc.text_content(m)).trim()) }
+            out.push("Modal/Dialog open: ${tool_short(summary, 140)}\n")
+            break
+        }
+    }
+    let js_errs: u64 = 0
+    for entry in c.past { if entry.method == "Runtime.exceptionThrown" { js_errs += 1 } }
+    let net_errs: u64 = 0
+    for id in c.net.reqs.keys_view() {
+        if c.net.reqs.get_view(id) is .Some(rec) {
+            let status: u16 = if rec.head is .Some(hd) { hd.status } else { 0 }
+            if rec.failed || status >= 400 { net_errs += 1 }
+        }
+    }
+    if js_errs > 0 || net_errs > 0 {
+        out.push("Alerts: $js_errs JS error(s), $net_errs failed network request(s) (call console/network for details)\n")
+    }
+    if c.tools.stopped_loop != "" {
+        out.push("Notice: ${c.tools.stopped_loop}\n")
+        c.tools.stopped_loop = ""
+    }
+    let elem_args: std.json.Value = if j_has(args, "frame") { std.json.Value.parse("{\"frame\":$f_ix}") ?? .Null } else { .Null }
+    let elems = tool_tree(mut c,mut p,"elements",elem_args,3500)?
+    let has_elems = elems != "No matches. Check tree or try a different locator."
+    let now_trunc = has_elems && elems.len() > 3500
+    let trimmed_elems = if !has_elems { "" } else if now_trunc { "${elems[..elems.floor_char_boundary(3500)]}...\n" } else { elems }
+    let (cur_map, cur_order) = snap_parse_elems(trimmed_elems)
+
+    p.host.enter(target_doc)
+    let md = tool_read(mut p,"markdown",args)?
+    let md_hash = tool_fnv64(md)
+    let cur_lines = snap_split_lines(md)
+
+    if can_delta {
+        let ediff: Vec<str> = []
+        for k in cur_order {
+            let line = cur_map.lookup(k) ?? ""
+            match c.tools.snap_elems.lookup(k) {
+                .None => ediff.push("+ $line")
+                .Some(prev) => if prev != line { ediff.push("~ $line") }
+            }
+        }
+        let check_live = c.tools.snap_elems_truncated || now_trunc
+        for k in c.tools.snap_elem_order {
+            if !cur_map.contains_str(k) {
+                if !check_live || !snap_ref_alive(c, mut p, k) {
+                    ediff.push("- $k")
+                }
+            }
+        }
+        if ediff.is_empty() {
+            out.push("\nElements: (unchanged)\n")
+        } else {
+            out.push("\nElements Changed:\n${std.text.join(ediff, "\n")}\n")
+        }
+        if md_hash == c.tools.snap_md_hash {
+            out.push("\nContent: (unchanged)\n")
+        } else {
+            let prev_set: Set<str> = Set.new()
+            for l in c.tools.snap_md_lines { let _ = prev_set.insert(l.clone()) }
+            let cur_set: Set<str> = Set.new()
+            for l in cur_lines { let _ = cur_set.insert(l.clone()) }
+            let cdiff: Vec<str> = []
+            for l in c.tools.snap_md_lines {
+                if !cur_set.contains(l) { cdiff.push("- $l") }
+            }
+            for l in cur_lines {
+                if !prev_set.contains(l) { cdiff.push("+ $l") }
+            }
+            let base_cnt = std.num.max(cur_lines.len(), 1)
+            if cdiff.len() * 10 > base_cnt * 6 {
+                out.push("\nContent:\n$md")
+            } else if cdiff.is_empty() {
+                out.push("\nContent: (reordered)\n")
+            } else {
+                out.push("\nContent Changes:\n${std.text.join(cdiff, "\n")}\n")
+            }
+        }
+    } else {
+        if has_elems {
+            out.push("\nInteractive Elements:\n$trimmed_elems")
+        }
+        if md != "" {
+            out.push("\nContent:\n$md")
+        }
+    }
+
+    // Always refresh baseline so subsequent snapshot({ delta: true }) calls chain cleanly.
+    c.tools.snap_loader = loader
+    c.tools.snap_frame = f_ix
+    c.tools.snap_selector = sel
+    c.tools.snap_elems = cur_map
+    c.tools.snap_elem_order = cur_order
+    c.tools.snap_elems_truncated = now_trunc
+    c.tools.snap_md_hash = md_hash
+    c.tools.snap_md_lines = cur_lines
+    p.host.enter(p.top)
+    out
+}
+
+priv fn tool_console(mut c:Cdp,args:std.json.Value) -> str {
+    let action = j_str(args,"action")
+    if action == "clear" {
+        c.past.clear()
+        return "Console cleared."
+    }
+    if c.past.is_empty() { return "No console messages." }
+    let out = ""
+    for entry in c.past {
+        let v = std.json.Value.parse(entry.params) ?? .Null
+        if entry.method == "Runtime.exceptionThrown" {
+            let det = j_at(v,"exceptionDetails")
+            let msg = j_str(det,"text")
+            let exc = j_str(j_at(det,"exception"),"description")
+            out.push("[exception] ${tool_short(if exc != "" { exc } else { msg },300)}\n")
+        } else {
+            let kind = j_str(v,"type")
+            let parts: Vec<str> = []
+            let jargs = j_at(v,"args")
+            if jargs.is_array() {
+                for idx in 0..jargs.len() {
+                    let .Some(item) = jargs.at_view(idx) else { continue }
+                    let s = j_str(item,"value")
+                    if s == "" { s = j_str(item,"description") }
+                    if s == "" { s = item.encode() }
+                    parts.push(tool_short(s,200))
+                }
+            }
+            out.push("[${if kind == "" { "log" } else { kind }}] ${std.text.join(parts," ")}\n")
+        }
+        if out.len() >= 64000 { break }
+    }
+    out
+}
+
+priv fn tool_network(mut c:Cdp,args:std.json.Value) -> str {
+    let action = j_str(args,"action")
+    if action == "clear" {
+        c.net.reqs.clear()
+        return "Network log cleared."
+    }
+    let errors_only = action == "errors"
+    let out = ""
+    let ids: Vec<u64> = []
+    for id in c.net.reqs.keys_view() { ids.push(id) }
+    ids.sort()
+    for id in ids {
+        let .Some(rec) = c.net.reqs.get_view(id) else { continue }
+        let status: u16 = if rec.head is .Some(hd) { hd.status } else { 0 }
+        let bad = rec.failed || status >= 400
+        if errors_only && !bad { continue }
+        let st = if rec.failed { "FAILED" } else if status == 0 { "PENDING" } else { "$status" }
+        out.push("${rec.req.method} $st ${rec.kind} ${rec.size}B ${tool_short(rec.url,240)}\n")
+        if out.len() >= 64000 { break }
+    }
+    if out == "" {
+        if errors_only { "No failed network requests." } else { "No network requests recorded." }
+    } else { out }
+}
+
+/// Multi-step batch execution: runs steps natively inside the page process
+/// without extra LLM round-trips. Supports async navigations and per-step auto-wait.
+priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.tasks.Tasks } fails { DriverError } {
+    if c.tools.batch_waiting {
+        let (done, partial) = tool_load_settled(mut c, false)
+        if !done { return .None }
+        if partial && !c.tools.batch_log.is_empty() {
+            let last = c.tools.batch_log.len() - 1
+            c.tools.batch_log[last].push(" (DOM ready; background subresources still loading)")
+        }
+        c.tools.batch_waiting = false
+    }
+    let args = j_at(c.tools.message,"args")
+    let steps = j_at(args,"steps")
+    if !steps.is_array() || steps.len() == 0 { fail invalid_arg("Provide a non-empty steps array.") }
+    if steps.len() > 32 { fail invalid_arg("At most 32 steps per act batch.") }
+    while c.tools.batch_index < steps.len() {
+        let idx = c.tools.batch_index
+        if c.tools.cached_step_idx != idx {
+            let .Some(step_view) = steps.at_view(idx) else { fail invalid_arg("Step ${idx + 1} missing.") }
+            let raw_step = step_view.clone()
+            if !raw_step.is_object() { fail invalid_arg("Step ${idx + 1} must be a JSON object.") }
+            let st_name = j_str(raw_step,"tool")
+            if st_name == "" { st_name = j_str(raw_step,"action") }
+            let .Some(t) = tool_named(st_name) else { fail invalid_arg("Step ${idx + 1}: unknown tool '$st_name'.") }
+            c.tools.cached_step_tool = st_name
+            c.tools.cached_step_args = tool_normalize(t, raw_step, !c.tools.strict_security)
+            c.tools.cached_step_idx = idx
+        }
+        let step_tool = c.tools.cached_step_tool.clone()
+        let step_args = c.tools.cached_step_args.clone()
+        // Reset per-step auto-wait deadline once when entering each step so a slow
+        // earlier goto/wait never starves later steps of auto-wait budget.
+        if c.tools.batch_step_deadline_for != idx {
+            c.tools.batch_step_deadline_for = idx
+            let step_wait = j_num(step_args,"waitMs",3000.0).to_u64()
+            c.tools.action_deadline = std.num.min(c.tools.deadline, web.deadline_in(step_wait))
+        }
+        if step_tool == "goto" {
+            let url = tool_resolve_url(c, j_str(step_args,"url"))?
+            c.tools.recent_nav_urls = [(std.perf.now_ns(), url.clone())]
+            c.tools.stopped_loop = ""
+            c.tools.released_loader = ""
+            c.tools.dom_ready_at = 0
+            let _ = navigate(mut c,mut p,0,url,"",0,0) ?? fail invalid_arg("Step ${idx + 1}: navigation failed.")
+            c.tools.batch_log.push("${idx + 1}. goto $url")
+            c.tools.batch_index += 1
+            c.tools.batch_waiting = true
+            return .None
+        }
+        if step_tool == "navigate" {
+            let dir = j_str(step_args,"action")
+            c.tools.recent_nav_urls = []
+            c.tools.stopped_loop = ""
+            c.tools.released_loader = ""
+            c.tools.dom_ready_at = 0
+            tool_history(mut c,mut p,dir)?
+            c.tools.batch_log.push("${idx + 1}. navigate $dir")
+            c.tools.batch_index += 1
+            c.tools.batch_waiting = true
+            return .None
+        }
+        if step_tool == "scroll" {
+            let before_y = p.host.view.scroll.y.to_i32()
+            p.scroll(j_num(step_args,"x",0.0).to_f32(),j_num(step_args,"y",500.0).to_f32()) catch { web.LoadError { .. } => fail inactive() }
+            let (_, max_y) = tool_scroll_bounds(mut p)
+            let cur_y = p.host.view.scroll.y.to_i32()
+            let note = if cur_y == before_y && max_y > 0 && cur_y >= max_y - 2 { " (at bottom)" } else { "" }
+            c.tools.batch_log.push("${idx + 1}. scroll y=$cur_y/$max_y$note")
+            c.tools.batch_index += 1
+            continue
+        }
+        if step_tool == "wait" {
+            let target = tool_has_locator(step_args)
+            if target {
+                let res = try tool_nodes(c,mut p,step_args,false)
+                match res {
+                    .Ok(found) => if found.is_empty() {
+                        c.tools.ready = std.perf.now_ns() + 25_000_000
+                        c.tools.retry_doc_version = p.host.doc.version
+                        return .None
+                    }
+                    .Err(e) => {
+                        if e.code is "no such frame" | "stale element reference" | "no such element" {
+                            c.tools.ready = std.perf.now_ns() + 25_000_000
+                            c.tools.retry_doc_version = p.host.doc.version
+                            return .None
+                        }
+                        fail e
+                    }
+                }
+            }
+            let delay = j_num(step_args,"ms",0.0).to_u64()
+            c.tools.batch_log.push("${idx + 1}. wait")
+            c.tools.batch_index += 1
+            c.tools.retry_doc_version = 0
+            if delay > 0 { c.tools.ready = web.deadline_in(delay); return .None }
+            continue
+        }
+        if step_tool == "press" && !tool_has_locator(step_args) {
+            let key = j_str(step_args,"key")
+            c.touched = true
+            let kdoc = key_doc(mut p)
+            tool_press_in_doc(mut p, kdoc, key)?
+            c.tools.batch_log.push("${idx + 1}. press $key")
+            c.tools.batch_index += 1
+            p.host.enter(p.top)
+            settle(mut c,mut p)
+            if c.nav.is_some() || c.frames[0].loading { c.tools.batch_waiting = true; return .None }
+            continue
+        }
+        if step_tool is "click" | "fill" | "select" | "check" | "hover" | "press" | "upload" {
+            if !tool_has_locator(step_args) { fail invalid_arg("Step ${idx + 1} ($step_tool): specify ref, selector, role, name, or text.") }
+            let nodes = try tool_nodes(c,mut p,step_args,true)
+            let retry_ok = std.perf.now_ns() < c.tools.action_deadline
+            let list = match nodes {
+                .Ok(xs) => xs
+                .Err(e) => {
+                    if retry_ok && e.code is "no such element" | "stale element reference" | "no such frame" {
+                        c.tools.ready = std.perf.now_ns() + 25_000_000
+                        c.tools.retry_doc_version = p.host.doc.version
+                        return .None
+                    }
+                    fail e
+                }
+            }
+            if list.is_empty() {
+                if retry_ok {
+                    c.tools.ready = std.perf.now_ns() + 25_000_000
+                    c.tools.retry_doc_version = p.host.doc.version
+                    return .None
+                }
+                fail invalid_arg("Step ${idx + 1} ($step_tool): no matching element.")
+            }
+            let picked = tool_pick_node(mut p,step_args,list)?
+            let act_res = try tool_action(mut c,mut p,step_tool,step_args,picked,c.tools.strict_security)
+            if act_res is .Err(e) {
+                if retry_ok && e.code is "element not interactable" | "element click intercepted" {
+                    c.tools.ready = std.perf.now_ns() + 25_000_000
+                    c.tools.retry_doc_version = p.host.doc.version
+                    return .None
+                }
+                fail e
+            }
+            c.tools.batch_log.push("${idx + 1}. $step_tool ok")
+            c.tools.batch_index += 1
+            p.host.enter(p.top)
+            settle(mut c,mut p)
+            if c.nav.is_some() || c.frames[0].loading { c.tools.batch_waiting = true; return .None }
+            continue
+        }
+        fail invalid_arg("Step ${idx + 1}: '$step_tool' is not supported inside act batch.")
+    }
+    let summary = "Completed ${c.tools.batch_log.len()} steps:\n${std.text.join(c.tools.batch_log,"\n")}"
+    if c.tools.dismissed_unload { summary.push("\n(dismissed beforeunload prompt)") }
+    if c.tools.stopped_loop != "" { summary.push("\n[${c.tools.stopped_loop}]"); c.tools.stopped_loop = "" }
+    if j_bool(args,"snapshot",false) {
+        let snap = tool_snapshot(mut c,mut p,.Null)?
+        summary.push("\n\n$snap")
+    }
+    .Some(ToolResult { text:tool_slice(tool_mask(summary,c.tools.masks),args) })
+}
+
+priv fn tool_history(mut c:Cdp,mut p:web.Page,action:str) needs { std.tasks.Tasks } fails { DriverError } {
+    if action == "reload" {
+        let _ = page_domain(mut c,mut p,0,0,"Page.reload",.Null) catch { e => fail invalid_arg(e.message) }
+        return
+    }
+    let (urls, current) = p.host.page_history(c.window)
+    let delta: i64 = if action == "back" { -1 } else if action == "forward" { 1 } else { fail invalid_arg("Use action: back, forward, or reload.") }
+    let at = current.to_i64() + delta
+    if at < 0 || at.to_u64() >= urls.len() { fail invalid_arg("No $action history entry.") }
+    history_to(mut c,mut p,at.to_u64()) catch { e => fail invalid_arg(e.message) }
+}
+
 priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.tasks.Tasks } fails { DriverError } {
     let name = c.tools.name.clone()
     if c.tools.navigation_error != "" {
         return .Some(tool_bad("Navigation failed: ${c.tools.navigation_error}. Check the URL, server and network policy."))
     }
+    if name == "act" {
+        return tool_batch_step(mut c,mut p)?
+    }
     if c.tools.acted {
-        if c.nav.is_some() || c.frames[0].loading || !c.downloads.is_empty() { return .None }
+        let dom_only = c.tools.name == "goto" && lower_ascii(j_str(j_at(c.tools.message,"args"),"waitUntil")) == "domcontentloaded"
+        let (done, partial) = tool_load_settled(mut c, dom_only)
+        if !done { return .None }
         if c.tools.file { return .Some(ToolResult { text:"Download requested. Check the configured download folder." }) }
-        return .Some(ToolResult { text:tool_summary(c,p) })
+        return .Some(ToolResult { text:tool_summary(mut c,mut p,partial) })
     }
     let args = j_at(c.tools.message,"args")
     if name is "goto" | "search" {
-        let url = j_str(c.tools.message,"url")
-        let .Ok(u) = try std.url.parse(url) else { fail invalid_arg("Use an absolute http:// or https:// URL.") }
-        if !(u.scheme is "http" | "https") || !u.userinfo.is_empty() { fail invalid_arg("Only HTTP and HTTPS without embedded credentials are allowed.") }
+        let raw_url = j_str(c.tools.message,"url")
+        if raw_url == "" { raw_url = j_str(args,"url") }
+        let url = tool_resolve_url(c, raw_url)?
+        c.tools.recent_nav_urls = [(std.perf.now_ns(), url.clone())]
+        c.tools.stopped_loop = ""
+        c.tools.released_loader = ""
         let _ = navigate(mut c,mut p,0,url,"",0,0) ?? fail invalid_arg("Navigation failed. Check URL and network policy.")
         c.tools.acted = true
         return .None
     }
-    if j_has(args,"ref") && c.tools.replay == "" {
-        let node = tool_ref(c,mut p,args)?
-        c.tools.replay = script_locator(c,p.host.doc,node)
-        p.host.enter(p.top)
+    if name == "navigate" {
+        c.tools.recent_nav_urls = []
+        c.tools.stopped_loop = ""
+        c.tools.released_loader = ""
+        tool_history(mut c,mut p,j_str(args,"action"))?
+        c.tools.acted = true
+        return .None
+    }
+    if name == "console" {
+        return .Some(ToolResult { text:tool_slice(tool_mask(tool_console(mut c,args),c.tools.masks),args) })
+    }
+    if name == "network" {
+        return .Some(ToolResult { text:tool_slice(tool_mask(tool_network(mut c,args),c.tools.masks),args) })
+    }
+    if c.tools.record && j_has(args,"ref") && c.tools.replay == "" {
+        let found = try tool_ref(c,mut p,args)
+        if found is .Ok(node) {
+            c.tools.replay = script_locator(c,p.host.doc,node)
+            p.host.enter(p.top)
+        } else if !tool_has_non_ref_locator(args) {
+            let _ = tool_ref(c,mut p,args)?
+        }
     }
     if name == "screenshot" {
-        let s = capture(mut c,mut p,.Null) ?? fail invalid_arg("Viewport capture failed. Try a smaller window.")
-        if s.len() > 8388608 { fail invalid_arg("Screenshot exceeds 8 MiB. Reduce --window-size.") }
-        let obj = std.json.Value.parse(s) ?? fail invalid_arg("Screenshot encoding failed.")
-        return .Some(ToolResult { text:"Current viewport (PNG)",png:j_str(obj,"data") })
+        let b64 = capture_b64(mut c,mut p,.Null) ?? fail invalid_arg("Viewport capture failed. Try a smaller window.")
+        if b64.len() > 8388608 { fail invalid_arg("Screenshot exceeds 8 MiB. Reduce --window-size.") }
+        return .Some(ToolResult { text:"Current viewport (PNG)",png:move b64 })
     }
     let f = j_num(args,"frame",0.0).to_u64()
-    if f >= c.frames.len() || !c.frames[f].live || c.frames[f].worker != 0 { fail invalid_arg("Unknown frame. Request tree again.") }
+    let frame_live = f < c.frames.len() && c.frames[f].live && c.frames[f].worker == 0
+    let may_wait_frame = name is "wait" | "click" | "fill" | "select" | "check" | "hover" | "press" | "upload"
+    if !frame_live && !may_wait_frame { fail no_frame() }
+    if name == "snapshot" {
+        let text = tool_snapshot(mut c,mut p,args)?
+        return .Some(ToolResult { text:tool_slice(tool_mask(text,c.tools.masks),args) })
+    }
     if name == "evaluate" { return tool_eval(mut c,mut p,f.to_u32(),args)? }
     if name is "markdown" | "links" | "html" | "structured_data" | "extract" {
         p.host.enter(c.frames[f].doc)
@@ -145,24 +843,76 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
     let target = tool_has_locator(args)
     if name == "wait" {
         if target {
-            let found = tool_nodes(c,mut p,args,false)?
-            if found.is_empty() { return .None }
+            let res = try tool_nodes(c,mut p,args,false)
+            match res {
+                .Ok(found) => if found.is_empty() {
+                    c.tools.ready = std.perf.now_ns() + 25_000_000
+                    c.tools.retry_doc_version = p.host.doc.version
+                    return .None
+                }
+                .Err(e) => {
+                    if e.code is "no such frame" | "stale element reference" | "no such element" {
+                        c.tools.ready = std.perf.now_ns() + 25_000_000
+                        c.tools.retry_doc_version = p.host.doc.version
+                        return .None
+                    }
+                    fail e
+                }
+            }
         } else if !j_has(args,"ms") { fail invalid_arg("Provide a locator to wait for, or ms.") }
         c.tools.acted = true
+        c.tools.retry_doc_version = 0
         let delay = j_num(args,"ms",0.0).to_u64()
         if delay != 0 { c.tools.ready = web.deadline_in(delay) }
         return .None
     }
     if name == "scroll" {
+        c.tools.scroll_before_x = p.host.view.scroll.x.to_i32()
+        c.tools.scroll_before_y = p.host.view.scroll.y.to_i32()
         p.scroll(j_num(args,"x",0.0).to_f32(),j_num(args,"y",500.0).to_f32()) catch { web.LoadError { .. } => fail inactive() }
     } else if name == "press" && !target {
-        p.press(j_str(args,"key")) catch { web.LoadError { .. } => fail invalid_arg("Unknown key. Try Enter or Tab.") }
+        c.touched = true
+        let kdoc = if j_has(args, "frame") {
+            if !frame_live { fail no_frame() }
+            c.frames[f].doc
+        } else { key_doc(mut p) }
+        tool_press_in_doc(mut p, kdoc, j_str(args,"key"))?
     } else {
-        if !target { fail invalid_arg("Specify a ref from tree, CSS selector, role, name or text.") }
-        let nodes = tool_nodes(c,mut p,args,true)?
-        if nodes.len() == 0 { fail invalid_arg("No match. Request tree again, check the frame, or use wait.") }
-        if nodes.len() > 1 { fail invalid_arg("More than one match. Use a unique ref from find.") }
-        tool_action(mut c,mut p,name,args,nodes[0])?
+        if !target { fail invalid_arg("Specify a ref from snapshot/tree, CSS selector, role, name or text.") }
+        let retry_ok = !c.tools.strict_security && std.perf.now_ns() < c.tools.action_deadline
+        let found = try tool_nodes(c,mut p,args,true)
+        let nodes = match found {
+            .Ok(xs) => xs
+            .Err(e) => {
+                if retry_ok && e.code is "no such element" | "stale element reference" | "no such frame" {
+                    c.tools.ready = std.perf.now_ns() + 25_000_000
+                    c.tools.retry_doc_version = p.host.doc.version
+                    return .None
+                }
+                fail e
+            }
+        }
+        if nodes.len() == 0 {
+            if retry_ok {
+                c.tools.ready = std.perf.now_ns() + 25_000_000
+                c.tools.retry_doc_version = p.host.doc.version
+                return .None
+            }
+            fail invalid_arg("No match. Request snapshot or tree again, check the frame, or use wait.")
+        }
+        if c.tools.strict_security && nodes.len() > 1 && !j_has(args,"nth") {
+            fail invalid_arg("More than one match. Use a unique ref from find.")
+        }
+        let chosen = tool_pick_node(mut p,args,nodes)?
+        let act_res = try tool_action(mut c,mut p,name,args,chosen,c.tools.strict_security)
+        if act_res is .Err(e) {
+            if retry_ok && e.code is "element not interactable" | "element click intercepted" {
+                c.tools.ready = std.perf.now_ns() + 25_000_000
+                c.tools.retry_doc_version = p.host.doc.version
+                return .None
+            }
+            fail e
+        }
     }
     c.tools.acted = true
     .None

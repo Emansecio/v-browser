@@ -181,8 +181,9 @@ priv fn fit(s: Src, g: u16, mut at: u32, end: u32, mut out: Vec<Val>, d: u32) ->
         .T(ty) => {
             skip_ws(s, mut at, end)
             if at >= end { return false }
-            if parse_type(s, ty, mut at, end, d + 1) is .Some(v) {
-                out.push(v.clone())
+            let res = parse_type(s, ty, mut at, end, d + 1)
+            if move res is .Some(v) {
+                out.push(move v)
                 return true
             }
             false

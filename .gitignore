@@ -19,3 +19,7 @@ bench/color-animation/sample-*.png
 bench/color-animation/node_modules/
 
 bench/color-animation/react-bundle.js
+
+# Hyperframes render cache and video binaries
+showcase/hyperframes-deck/.hyperframes/
+showcase/hyperframes-deck/*.mp4
