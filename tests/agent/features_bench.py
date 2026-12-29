@@ -124,6 +124,7 @@ HTML_PRIVACY = b"""<!doctype html><html><head><title>Privacy Check</title></head
   const info = {
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     lang: navigator.language,
+    langs: navigator.languages,
     ua: navigator.userAgent,
     hdr_ua: hdrs.ua,
     hdr_lang: hdrs.lang,
@@ -261,7 +262,7 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     passed = 0
-    total = 10
+    total = 11
 
     def check(name, cond, detail=""):
         nonlocal passed
@@ -472,6 +473,7 @@ def main():
     priv_ok = (
         pinfo.get("tz") == "America/Sao_Paulo"
         and pinfo.get("lang") == "pt-BR"
+        and pinfo.get("langs") == ["pt-BR", "pt"]
         and pinfo.get("ua") == "VBrowserTest/2.0"
         and pinfo.get("hdr_ua") == "VBrowserTest/2.0"
         and "pt-BR" in pinfo.get("hdr_lang", "")
@@ -484,6 +486,36 @@ def main():
         "10_privacy_and_identity",
         priv_ok,
         f"tz={pinfo.get('tz')} lang={pinfo.get('lang')} ref={pinfo.get('hdr_ref')!r} trk={pinfo.get('trackerBlocked')} part={pf_iframe.strip()}/{pf_top.strip()}",
+    )
+
+    # 11. Isolated JS ExecutionContext (isolated: true / --isolated-eval) + --no-webdriver
+    mi = Mcp(("--isolated-eval", "--no-webdriver"))
+    mi.call("goto", {"url": f"{base}/"})
+    # Pollute main world globals + prototypes; isolated world must stay immune and not leak vars into main world
+    mi.call("evaluate", {"isolated": False, "expression": "window.__mainOnly = 42; Array.prototype.map = () => ['polluted']; true"})
+    _, iso_res, _ = mi.call("evaluate", {"expression": "JSON.stringify({mainVar: typeof window.__mainOnly, dom: document.querySelector('h1').textContent, mapOk: [1,2].map(x=>x*10).join(','), wd: navigator.webdriver, setIso: (window.__isoOnly = 99)})"})
+    _, main_res, _ = mi.call("evaluate", {"isolated": False, "expression": "JSON.stringify({mainVar: window.__mainOnly, isoLeaked: typeof window.__isoOnly, wd: navigator.webdriver})"})
+    mi.close()
+    try:
+        iso_obj = json.loads(json.loads(iso_res))
+        main_obj = json.loads(json.loads(main_res))
+    except Exception:
+        iso_obj, main_obj = {}, {}
+    iso_ok = (
+        iso_obj.get("mainVar") == "undefined"
+        and "Test" in str(iso_obj.get("dom", "")) or len(str(iso_obj.get("dom", ""))) > 0
+    ) and (
+        iso_obj.get("mainVar") == "undefined"
+        and iso_obj.get("mapOk") == "10,20"
+        and iso_obj.get("wd") is False
+        and main_obj.get("mainVar") == 42
+        and main_obj.get("isoLeaked") == "undefined"
+        and main_obj.get("wd") is False
+    )
+    check(
+        "11_isolated_world_and_no_webdriver",
+        iso_ok,
+        f"iso={iso_obj} main={main_obj}",
     )
 
     srv.shutdown()

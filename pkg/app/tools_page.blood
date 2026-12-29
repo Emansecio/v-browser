@@ -259,6 +259,40 @@ priv fn tool_turn(mut c:Cdp,mut p:web.Page) needs { std.tasks.Tasks } {
     }
 }
 
+/// Read-only detector for human-verification / CAPTCHA interstitials so agents
+/// stop retrying in loops and either use an official API or ask the user.
+priv fn tool_interstitial_alert(p:web.Page) -> str {
+    let lo_title = lower_ascii(p.title().trim())
+    let title_hit = lo_title == "just a moment..."
+        || lo_title == "attention required! | cloudflare"
+        || lo_title.starts_with("checking your browser")
+        || lo_title == "access to this page has been denied"
+    let d: view dom.Document = p.host.doc
+    let dom_hit = false
+    if !title_hit {
+        let n = d.nodes.len()
+        let limit = if n > 400 { 400 } else { n }
+        for i in 0..limit {
+            let nid = base.NodeId { ix: i.to_u32() }
+            if !(d.at(nid).kind is .Element) { continue }
+            let id = lower_ascii(attr_text(d, nid, "id"))
+            if id is "challenge-running" | "cf-challenge-running" | "px-captcha" { dom_hit = true; break }
+            let cls = lower_ascii(attr_text(d, nid, "class"))
+            if cls.contains("cf-turnstile") || cls.contains("g-recaptcha") || cls.contains("h-captcha") { dom_hit = true; break }
+            if tag_of(d, nid) == "iframe" {
+                let src = lower_ascii(attr_text(d, nid, "src"))
+                if src.contains("challenges.cloudflare.com") || src.contains("captcha-delivery.com") || src.contains("hcaptcha.com/captcha") || src.contains("recaptcha/api2") {
+                    dom_hit = true
+                    break
+                }
+            }
+        }
+    }
+    if title_hit || dom_hit {
+        "Human-verification / bot-protection interstitial detected (Cloudflare/CAPTCHA). Do not loop or attempt to bypass — use an official API or handle interactively."
+    } else { "" }
+}
+
 priv fn tool_summary(mut c:Cdp,mut p:web.Page,partial_load:bool) -> str {
     let url = c.frames[0].url.clone()
     if url != c.tools.last_seen_url {
@@ -298,6 +332,10 @@ priv fn tool_summary(mut c:Cdp,mut p:web.Page,partial_load:bool) -> str {
     let out = "$detail: $action. ${tool_short(p.title(),200)} — ${tool_short(url,400)}"
     if c.tools.dismissed_unload { out.push(" (dismissed beforeunload prompt)") }
     if partial_load { out.push("\n[Note: DOM is ready; background subresources are still loading]") }
+    if c.tools.name is "goto" | "navigate" {
+        let challenge = tool_interstitial_alert(p)
+        if challenge != "" { out.push("\n[Alert: $challenge]") }
+    }
     if c.tools.stopped_loop != "" {
         out.push("\n[${c.tools.stopped_loop}]")
         c.tools.stopped_loop = ""
@@ -448,6 +486,10 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     }
     if js_errs > 0 || net_errs > 0 {
         out.push("Alerts: $js_errs JS error(s), $net_errs failed network request(s) (call console/network for details)\n")
+    }
+    let challenge = tool_interstitial_alert(p)
+    if challenge != "" {
+        out.push("Challenge: $challenge\n")
     }
     if c.tools.stopped_loop != "" {
         out.push("Notice: ${c.tools.stopped_loop}\n")
@@ -951,7 +993,8 @@ priv fn tool_release(mut c:Cdp,mut p:web.Page) {
 }
 
 priv fn tool_eval(mut c:Cdp,mut p:web.Page,f:u32,args:std.json.Value) -> Option<ToolResult> fails { DriverError } {
-    let ctx = main_world(c,f)
+    let use_iso = j_bool(args, "isolated", c.config.isolated_eval)
+    let ctx = if use_iso { world_by_key(mut c, f, "__vbrowser_isolated__") } else { main_world(c, f) }
     if c.tools.waiting is .Some(w) && w.0 != ctx { fail script_error("Document changed. Evaluate again in the new frame.") }
     let h = open_context(c,mut p,ctx) ?? fail no_frame()
     p.runtimes[h.ix].set_deadline(c.tools.deadline)

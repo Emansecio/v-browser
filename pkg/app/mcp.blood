@@ -39,6 +39,8 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     let profile_encrypt = false
     let block_trackers = false
     let partition_storage = false
+    let isolated_eval = false
+    let no_webdriver = false
     let sandbox_flag: Option<bool> = .None
     let referer_policy = ""
     let timezone = ""
@@ -64,6 +66,8 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
         if a == "--profile-encrypt" { profile_encrypt = true; continue }
         if a == "--block-trackers" { block_trackers = true; continue }
         if a == "--partition-storage" { partition_storage = true; continue }
+        if a == "--isolated-eval" { isolated_eval = true; continue }
+        if a == "--no-webdriver" { no_webdriver = true; continue }
         if a == "--sandbox" { sandbox_flag = .Some(true); continue }
         if a == "--no-sandbox" { sandbox_flag = .Some(false); continue }
         let eq = a.find("=") ?? a.len()
@@ -156,6 +160,8 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     cfg.page.allow_origins = move origins
     cfg.page.block_trackers = block_trackers
     cfg.page.partition_storage = partition_storage
+    cfg.page.isolated_eval = isolated_eval
+    cfg.page.no_webdriver = no_webdriver
     cfg.page.referer_policy = move referer_policy
     cfg.page.timezone = move timezone
     if !locale.is_empty() { cfg.page.language = move locale }

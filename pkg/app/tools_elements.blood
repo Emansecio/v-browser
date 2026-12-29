@@ -381,6 +381,11 @@ priv fn tool_dom_click(mut p:web.Page,a:NodeAt) -> bool {
             let called = try {
                 let click_fn = p.runtimes[h.ix].get_str(wrapper,"click")?
                 if click_fn.is_object() {
+                    let target = web.node_target(p.runtimes[h.ix].host.doc, cur)
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "pointerdown", true, true, true)
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "mousedown", true, true, true)
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "pointerup", true, true, true)
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "mouseup", true, true, true)
                     let _ = p.runtimes[h.ix].call_open(click_fn,wrapper,[])?
                     true
                 } else { false }
@@ -513,13 +518,15 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
         web.user_text(mut p.runtimes[h.ix],desired)
         // Verify that standard text inputs/textareas actually received the full value;
         // fall back to native set_value + composed input/change events if focus was stolen.
-        if !strict_security && (tag == "input" || tag == "textarea") && !(ty is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file") {
+        if (tag == "input" || tag == "textarea") && !(ty is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file") {
             let actual = if tag == "textarea" { web.HTMLTextAreaElement_value(p.runtimes[h.ix], n) } else { web.HTMLInputElement_value(p.runtimes[h.ix], n) }
-            if actual != desired {
+            let target = web.node_target(p.runtimes[h.ix].host.doc, n)
+            if !strict_security && actual != desired {
                 if tag == "textarea" { web.HTMLTextAreaElement_set_value(mut p.runtimes[h.ix], n, desired) }
                 else { let _ = try web.HTMLInputElement_set_value(mut p.runtimes[h.ix], n, desired) }
-                let target = web.node_target(p.runtimes[h.ix].host.doc, n)
                 let _ = web.fire_event(mut p.runtimes[h.ix], target, "input", true, false, true)
+                let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false)
+            } else {
                 let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false)
             }
         }

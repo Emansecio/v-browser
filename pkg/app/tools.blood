@@ -44,7 +44,7 @@ pub fn browser_tools() -> Vec<Tool> {
         Tool { name:"scroll", description:"Scroll by x, y CSS px (default down 1 viewport).", fields:"x y", network:true }
         Tool { name:"wait", description:"Wait for locator or delay ms.", fields:"$pick ms", read:true }
         Tool { name:"extract", description:"Extract JSON via {field: 'css' | {selector,attr,all}}.", fields:"schema! selector $page", read:true }
-        Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! $page", network:true, destructive:true }
+        Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! isolated $page", network:true, destructive:true }
         Tool { name:"cookies", description:"List or clear browser cookies.", fields:"action offset limit", destructive:true }
         Tool { name:"tabs", description:"List, open, switch, or close tabs.", fields:"action tab offset limit", destructive:true }
         Tool { name:"upload", description:"Attach base64 file bytes and filename to file input.", fields:"$pick filename! data!", network:true, destructive:true }
@@ -80,7 +80,7 @@ priv fn tool_named(name: str) -> Option<Tool> {
         "scroll" => .Some(Tool { name:"scroll", description:"Scroll by x, y CSS px (default down 1 viewport).", fields:"x y", network:true })
         "wait" => .Some(Tool { name:"wait", description:"Wait for locator or delay ms.", fields:"$pick ms", read:true })
         "extract" => .Some(Tool { name:"extract", description:"Extract JSON via {field: 'css' | {selector,attr,all}}.", fields:"schema! selector $page", read:true })
-        "evaluate" => .Some(Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! $page", network:true, destructive:true })
+        "evaluate" => .Some(Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! isolated $page", network:true, destructive:true })
         "cookies" => .Some(Tool { name:"cookies", description:"List or clear browser cookies.", fields:"action offset limit", destructive:true })
         "tabs" => .Some(Tool { name:"tabs", description:"List, open, switch, or close tabs.", fields:"action tab offset limit", destructive:true })
         "upload" => .Some(Tool { name:"upload", description:"Attach base64 file bytes and filename to file input.", fields:"$pick filename! data!", network:true, destructive:true })
@@ -91,7 +91,7 @@ priv fn tool_named(name: str) -> Option<Tool> {
 priv fn tool_type(key: str) -> str {
     match key {
         "limit" | "offset" | "timeoutMs" | "waitMs" | "ms" | "frame" | "x" | "y" | "nth" => "integer"
-        "checked" | "snapshot" | "delta" => "boolean"
+        "checked" | "snapshot" | "delta" | "isolated" => "boolean"
         "schema" => "object"
         "steps" => "array"
         _ => "string"
@@ -112,7 +112,7 @@ priv fn tool_detail(t: Tool, k: str) -> str {
         "action" => match t.name {
             "tabs" => ",\"enum\":[\"list\",\"open\",\"switch\",\"close\"]"
             "navigate" => ",\"enum\":[\"back\",\"forward\",\"reload\"]"
-            "network" => ",\"enum\":[\"list\",\"errors\",\"clear\"]"
+            "network" | "console" => ",\"enum\":[\"list\",\"errors\",\"clear\"]"
             _ => ",\"enum\":[\"list\",\"clear\"]"
         }
         _ => ""

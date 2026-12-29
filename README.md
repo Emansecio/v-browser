@@ -274,7 +274,9 @@ agent-browser serve --mcp --port 9222
 | `--block-trackers` | Filtro `HostFilter` FNV-1a O(1) para 42 trackers comuns (0 ns desligado) | Privacidade e menos ruído de analytics em sites pesados |
 | `--partition-storage` | Particiona cookies cross-site e `localStorage` de iframes por top-site | Isolamento contra rastreamento cross-site |
 | `--referer-policy POL` | Limita o header `Referer` de saída (ex.: `no-referrer`, `strict-origin`) | Reduzir vazamento de URLs internas |
-| `--timezone` / `--locale` / `--user-agent` | Alinha identidade HTTP ↔ JS (`Intl`, `Accept-Language`/`navigator.language`, `User-Agent`/`navigator.userAgent`) | Sessões com identidade consistente |
+| `--timezone` / `--locale` / `--user-agent` | Alinha identidade HTTP ↔ JS (`Intl`, `Accept-Language`/`navigator.languages` BCP-47, `User-Agent`/`navigator.userAgent`) | Sessões com identidade consistente |
+| `--isolated-eval` | Executa `evaluate` em *Isolated World* (ou por chamada via `evaluate({ isolated: true })`) | Imune a *prototype pollution* da página e sem poluir `window` |
+| `--no-webdriver` | Define `navigator.webdriver = false` no modo MCP (equivalente a `Emulation.setAutomationOverride`, mantendo `serve --webdriver` na spec W3C) | Evitar falsos positivos simples em scripts de página |
 | `--sandbox` / `--no-sandbox` | Ativa Seatbelt `deny-default` nos workers no macOS (auto sob `--strict-security`) | Isolar leitura de `$HOME`, escrita em disco e `exec` |
 | `--no-spare` | Desativa o worker reserva aquecido (~31 MB RAM) | Pouca RAM ou vários agentes em paralelo |
 | `--fast` | *Opt-in explícito*: pula imagens/fontes/mídia | Scraping puro de texto onde layout visual não importa |
@@ -353,8 +355,8 @@ git diff --stat 5be02c6..HEAD -- \
 node tests/smoke/smoke.mjs ./out/agent-browser --js
 
 # 3. Suítes permanentes de recursos, estresse web real, confiabilidade e resiliência agêntica
-python3 tests/agent/features_bench.py ./out/agent-browser                                # 10/10
-python3 tests/agent/real_web_stress_bench.py ./out/agent-browser                         # 26/26 (10 arquétipos + 16 sites reais)
+python3 tests/agent/features_bench.py ./out/agent-browser                                # 11/11
+python3 tests/agent/real_web_stress_bench.py ./out/agent-browser                         # 29/29 (13 arquétipos + 16 sites reais)
 python3 tests/agent/reliability_bench.py ~/.local/bin/blood-browser ./out/agent-browser  # 13/13
 python3 tests/agent/agentic_resilience_bench.py ./out/agent-browser                      # 14/14
 

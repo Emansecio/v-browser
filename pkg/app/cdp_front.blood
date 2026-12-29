@@ -150,6 +150,8 @@ priv struct CdpPageConfig {
     referer_policy: str = ""
     partition_storage: bool = false
     block_trackers: bool = false
+    isolated_eval: bool = false
+    no_webdriver: bool = false
     proxy: str = ""
     no_proxy: str = ""
     insecure: bool = false

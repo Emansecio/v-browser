@@ -221,6 +221,39 @@ Promise.all(trackers.map(u => fetch(u).then(() => 'ok').catch(() => 'blocked')))
   document.getElementById('status').textContent = 'blocked=' + blocked + '/' + trackers.length;
 });
 </script></body></html>""",
+
+    "/radix-covered": b"""<!doctype html><html><head><title>Radix Pointerdown</title></head><body>
+<div style="position:relative;height:60px">
+  <button id="radix-trigger" type="button">Open Menu</button>
+  <div id="sticky-overlay" style="position:absolute;inset:0;background:rgba(0,0,0,0.01)"></div>
+</div>
+<div id="menu" hidden>Menu Open</div>
+<div id="evs"></div>
+<script>
+const evs = [];
+const t = document.getElementById('radix-trigger');
+for (const k of ['pointerdown','mousedown','pointerup','mouseup','click']) {
+  t.addEventListener(k, () => {
+    evs.push(k);
+    if (k === 'pointerdown') document.getElementById('menu').hidden = false;
+    document.getElementById('evs').textContent = evs.join(',');
+  });
+}
+</script></body></html>""",
+
+    "/lazy-change": b"""<!doctype html><html><head><title>Lazy Change Form</title></head><body>
+<input id="lazy" type="text" placeholder="Amount">
+<div id="committed">unset</div>
+<script>
+document.getElementById('lazy').addEventListener('change', e => {
+  document.getElementById('committed').textContent = 'changed:' + e.target.value;
+});
+</script></body></html>""",
+
+    "/challenge-interstitial": b"""<!doctype html><html><head><title>Just a moment...</title></head><body>
+<div id="challenge-running">Checking if the site connection is secure</div>
+<div class="cf-turnstile"></div>
+</body></html>""",
 }
 
 
@@ -517,6 +550,23 @@ def run_local_archetypes():
         ok_b, _, tb = m.call("click", {"selector": "#buy"})
         _, ord_st, _ = m.call("evaluate", {"expression": "document.getElementById('order').textContent"})
         rec("A9_mutation_observer_churn", ok_b and "filled@" in ord_st, f"click={tb}ms order={ord_st.strip()}")
+
+        # 11. Radix/React Aria covered click dispatches full pointerdown->mousedown->pointerup->mouseup->click lifecycle
+        m.call("goto", {"url": f"{base}/radix-covered"})
+        ok_rx, _, _ = m.call("click", {"selector": "#radix-trigger"})
+        _, evs_rx, _ = m.call("evaluate", {"expression": "document.getElementById('evs').textContent + '|open=' + (!document.getElementById('menu').hidden)"})
+        rec("A11_radix_pointerdown_covered", ok_rx and "pointerdown,mousedown,pointerup,mouseup,click|open=true" in evs_rx, f"evs={evs_rx.strip()}")
+
+        # 12. fill fires bubbling change event for Vue v-model.lazy / Angular blur / HTMX forms
+        m.call("goto", {"url": f"{base}/lazy-change"})
+        ok_lz, _, _ = m.call("fill", {"selector": "#lazy", "value": "9950"})
+        _, cmt_lz, _ = m.call("evaluate", {"expression": "document.getElementById('committed').textContent"})
+        rec("A12_fill_fires_change_lazy", ok_lz and "changed:9950" in cmt_lz, f"committed={cmt_lz.strip()}")
+
+        # 13. Honest human-verification / bot-protection interstitial alert on goto & snapshot
+        _, ch_goto, _ = m.call("goto", {"url": f"{base}/challenge-interstitial"})
+        _, ch_snap, _ = m.call("snapshot", {})
+        rec("A13_interstitial_alert", "Human-verification" in ch_goto and "Challenge:" in ch_snap, f"goto_alert={'Human-verification' in ch_goto} snap_alert={'Challenge:' in ch_snap}")
 
         rss_a = tree_rss_mb(m.p.pid)
     finally:
