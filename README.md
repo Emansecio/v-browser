@@ -96,7 +96,12 @@ claude mcp add v-browser -- ~/.local/bin/agent-browser mcp --compact --no-spare
 
 # Codex
 codex mcp add v-browser -- ~/.local/bin/agent-browser mcp
+
+# Optional: install the built-in agent skill so your LLM uses delta snapshots, act batches & Shadow DOM right away
+cp -r skills/v-browser ~/.claude/skills/v-browser   # or ~/.codex/skills/v-browser
 ```
+
+> Agent playbook & reference: [`AGENTS.md`](AGENTS.md) · [`skills/v-browser/SKILL.md`](skills/v-browser/SKILL.md) · [`docs/MCP.md`](docs/MCP.md)
 
 <details>
 <summary><strong>Cursor / VS Code (<code>mcp.json</code>)</strong></summary>
