@@ -152,6 +152,11 @@ priv struct CdpPageConfig {
     block_trackers: bool = false
     isolated_eval: bool = false
     no_webdriver: bool = false
+    ca_files: Vec<str> = []
+    block_hosts: Vec<str> = []
+    init_scripts: Vec<str> = []
+    nav_timeout_ms: u64 = 0
+    action_timeout_ms: u64 = 0
     proxy: str = ""
     no_proxy: str = ""
     insecure: bool = false

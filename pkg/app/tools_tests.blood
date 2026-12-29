@@ -107,3 +107,53 @@ test "agentic normalization promotes bare e-refs, scroll directions, fill text, 
     assert j_str(nav_ref, "action") == "reload"
     assert tool_validate(nav, nav_ref, true) == ""
 }
+
+test "parse_block_origins normalizes URLs, IPv4, IPv6, ports and lists" {
+    let hosts: Vec<str> = []
+    parse_block_origins("http://127.0.0.1:8080/path;localhost:3000,[::1]:9222,169.254.169.254;LOCALHOST", mut hosts)
+    assert hosts.len() == 4
+    assert hosts.contains("127.0.0.1")
+    assert hosts.contains("localhost")
+    assert hosts.contains("::1")
+    assert hosts.contains("169.254.169.254")
+}
+
+test "cookies set/delete and storage_state contracts stay outside compact catalog" {
+    let compact = compact_tool_names()
+    assert compact.len() == 11
+    assert !compact.contains("cookies")
+    assert !compact.contains("storage_state")
+
+    let ck = tool_named("cookies") ?? fail bad("cookies missing")
+    assert tool_validate(ck, std.json.Value.parse("{\"action\":\"set\",\"cookies\":[{\"name\":\"sid\",\"value\":\"abc\",\"domain\":\"example.test\",\"httpOnly\":true}]}")?) == ""
+    assert tool_validate(ck, std.json.Value.parse("{\"action\":\"delete\",\"name\":\"sid\",\"domain\":\"example.test\"}")?) == ""
+    assert tool_validate(ck, std.json.Value.parse("{\"action\":\"bogus\"}")?) != ""
+
+    let ss = tool_named("storage_state") ?? fail bad("storage_state missing")
+    assert tool_validate(ss, std.json.Value.parse("{\"action\":\"get\"}")?) == ""
+    assert tool_validate(ss, std.json.Value.parse("{\"action\":\"set\",\"state\":{\"cookies\":[],\"origins\":[]}}")?) == ""
+    assert tool_validate(ss, std.json.Value.parse("{\"action\":\"set\",\"path\":\"/tmp/state.json\"}")?) == ""
+    assert tool_validate(ss, std.json.Value.parse("{\"action\":\"drop\"}")?) != ""
+
+    assert storage_items_json(std.json.Value.parse("[{\"name\":\"a\",\"value\":\"1\"},{\"name\":\"b\",\"value\":\"2\"}]")?) == "{\"a\":\"1\",\"b\":\"2\"}"
+    assert storage_items_json(std.json.Value.parse("{\"k\":\"v\"}")?) == "{\"k\":\"v\"}"
+    assert what_of("inspect") is .Some(.Inspect)
+    assert what_of("probe") is .Some(.Inspect)
+}
+
+test "MCP tool_config parses proxy, block-origin, timeouts and rejects missing init-script" {
+    provide { std.sys.Host } {
+        let cfg = tool_config(["mcp", "--proxy-server=http://127.0.0.1:8799", "--proxy-bypass=<-loopback>", "--ignore-certificate-errors", "--block-origin=169.254.169.254;localhost:8080", "--timeout-navigation=12000", "--timeout-action=4500", "--strict-security"])?
+        assert cfg.page.proxy == "http://127.0.0.1:8799"
+        assert cfg.page.no_proxy == "<-loopback>"
+        assert cfg.page.insecure
+        assert !cfg.page.private_networks
+        assert cfg.page.block_hosts.contains("169.254.169.254")
+        assert cfg.page.block_hosts.contains("localhost")
+        assert cfg.page.nav_timeout_ms == 12000
+        assert cfg.page.action_timeout_ms == 4500
+        assert (try tool_config(["mcp", "--init-script=/nonexistent/missing_preload.js"])).is_err()
+        assert (try tool_config(["mcp", "--ca-cert=/nonexistent/missing_ca.pem"])).is_err()
+    }
+}
+

@@ -148,6 +148,9 @@ pub linear struct Tools {
     priv wake: u64 = 0
     /// Out to the front process, from inside a dialog.
     pub out: Option<ToolSink> = .None
+    /// Record dialogs (`alert`/`confirm`/`prompt`/`beforeunload`) for single-shot inspection.
+    pub record_dialogs: bool = false
+    pub dialogs: Vec<Dialog> = []
 }
 
 /// Shares the channel to the writer thread. `Host.close` releases it.
@@ -678,6 +681,9 @@ pub fn Page.name_frame(mut p: Page, doc: u32, id: str) {
 
 pub fn ask_dialog(mut h: Host, kind: str, message: str, fallback: str) -> Dialog {
     let d = Dialog { kind: base.own(kind), message: base.own(message), fallback: base.own(fallback) }
+    if h.tools.record_dialogs && h.tools.dialogs.len() < 64 {
+        h.tools.dialogs.push(Dialog { kind: d.kind.clone(), message: d.message.clone(), fallback: d.fallback.clone() })
+    }
     let window = h.window_of(h.at)
     let name = if h.view.context == NO_SLOT { "" } else { h.tools.frame_names.lookup(h.view.context) ?? "" }
     let opening = "{\"url\":${quoted(h.doc.url)},\"frameId\":${quoted(name)},\"message\":${quoted(message)},\"type\":\"$kind\",\"hasBrowserHandler\":false,\"defaultPrompt\":${quoted(fallback)}}"

@@ -38,6 +38,10 @@ pub fn host_paths(config: Config) -> Config needs { std.sys.Env } {
         let root = std.sys.Env.var("XDG_CACHE_HOME") ?? (if std.os.target() is .MacOs { "${c.home}/Library/Caches" } else { "${c.home}/.cache" })
         c.profile_dir = std.path.join(root, "blood-browser")
     }
+    for env_key in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
+        let p = (std.sys.Env.var(env_key) ?? "").trim()
+        if !p.is_empty() && !c.ca_files.contains(p) { c.ca_files.push(net.own(p)) }
+    }
     c
 }
 

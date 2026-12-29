@@ -69,6 +69,21 @@ priv fn run_job(job: Job, timezone: str, move io: net.Handle, mut cache: web.Wor
     page.host.o.data_cap_ms = cap
     // Use the same identity in script feature selection and HTTP requests.
     page.host.tools.agent = job.user_agent.clone()
+    if job.what is .Inspect {
+        page.host.tools.on = true
+        page.host.tools.automated = false
+        page.host.tools.record_dialogs = true
+        page.host.io.tap.mode = .Watch
+    }
+    if !job.init_scripts.is_empty() {
+        page.host.tools.on = true
+        for src in job.init_scripts {
+            page.host.tools.preload.push(web.ToolScript { window: 0, world: "", source: src.clone(), inherit: true })
+        }
+    }
+    if !job.storage_state.is_empty() {
+        hydrate_job_storage_state(mut page, job.storage_state)
+    }
     page.host.borrow_fonts(mut cache)
     let reuse = cache.scripts.enabled && job.session_ticket != 0 && share && job.cookies.is_empty()
     if reuse { std.mem.swap(mut page.host.script_cache, mut cache.scripts) }
@@ -287,7 +302,160 @@ priv fn one_output(mut page: web.Page, job: Job, what: What, until: u64) -> Outp
         }
         .Render => bundle(mut page, job, until)?
         .Pdf => print_page(mut page,job,until)
+        .Inspect => inspect_output(mut page, job)
     }
+}
+
+priv fn hydrate_job_storage_state(mut page: web.Page, raw: str) {
+    let state = std.json.Value.parse(raw) ?? return
+    if !state.is_object() { return }
+    let ck_list = j_at(state, "cookies")
+    if ck_list.is_array() {
+        let cks = cookies_of(ck_list)
+        if !cks.is_empty() { page.host.io.send(.LoadCookies(move cks)) }
+    }
+    let origins = j_at(state, "origins")
+    if origins.is_array() {
+        for i in 0..origins.len() {
+            if origins.at_view(i) is .Some(o) {
+                let origin = j_str(o, "origin")
+                if origin == "" { continue }
+                let ls = j_at(o, "localStorage")
+                let pairs: Vec<(str, str)> = []
+                if ls.is_array() {
+                    for j in 0..ls.len() {
+                        if ls.at_view(j) is .Some(entry) {
+                            let k = j_str(entry, "name")
+                            if k != "" { pairs.push((k, j_str(entry, "value"))) }
+                        }
+                    }
+                } else if ls.is_object() {
+                    for k in j_keys(ls) { pairs.push((k.clone(), j_str(ls, k))) }
+                }
+                if !pairs.is_empty() { page.host.set_local_storage(origin, pairs) }
+            }
+        }
+    }
+}
+
+priv struct InspectReq {
+    id: u64
+    method: str
+    url: str
+    status: u16 = 0
+    kind: str
+    size: u64 = 0
+    headers: Vec<net.Header> = []
+    response_headers: Vec<net.Header> = []
+    error: str = ""
+}
+
+priv fn inspect_dest(d: net.Dest) -> str {
+    match d {
+        .Document => "document", .Frame => "iframe", .Style => "stylesheet", .Script => "script"
+        .Image => "image", .Font => "font", .Media => "media", .Fetch => "fetch"
+        .Xhr => "xhr", .Worker => "worker", .WebSocket => "websocket", .Other => "other"
+    }
+}
+
+priv fn inspect_headers_json(hs: Vec<net.Header>) -> str {
+    let parts: Vec<str> = []
+    for h in hs { parts.push("${q(h.name)}:${q(h.value)}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+priv fn inspect_output(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } {
+    let eval_json = "null"
+    let eval_err = ""
+    if !job.source.is_empty() {
+        eval_json = page.evaluate(job.source) catch {
+            web.ScriptError { message } => { eval_err = message.clone(); "null" }
+        }
+    }
+    let dialogs: Vec<str> = []
+    for d in page.host.tools.dialogs {
+        dialogs.push("{\"type\":${q(d.kind)},\"message\":${q(d.message)},\"defaultValue\":${q(d.fallback)}}")
+    }
+    let console: Vec<str> = []
+    let blocked_net: Vec<str> = []
+    let events = std.mem.take(mut page.host.tools.events)
+    for ev in events {
+        match ev {
+            .Console { doc, kind, args, .. } => {
+                let parts: Vec<str> = []
+                if page.open_heap(doc) is .Some(h) {
+                    for a in args {
+                        let v = page.runtimes[h.ix].rooted(a)
+                        parts.push(page.runtimes[h.ix].describe(v))
+                        page.runtimes[h.ix].unroot(a)
+                    }
+                    page.close_heap(h)
+                }
+                if console.len() < 256 {
+                    console.push("{\"level\":${q(kind)},\"text\":${q(std.text.join(parts, " "))}}")
+                }
+            }
+            .Exception { doc, value, text, promise, .. } => {
+                let msg = text.clone()
+                if page.open_heap(doc) is .Some(h) {
+                    let v = page.runtimes[h.ix].rooted(value)
+                    let desc = page.runtimes[h.ix].describe(v)
+                    if !desc.is_empty() { msg = desc }
+                    page.runtimes[h.ix].unroot(value)
+                    page.close_heap(h)
+                }
+                if console.len() < 256 {
+                    let lvl = if promise { "unhandledrejection" } else { "exception" }
+                    console.push("{\"level\":\"$lvl\",\"text\":${q(msg)}}")
+                }
+            }
+            .Log { level, text, .. } => {
+                if console.len() < 256 { console.push("{\"level\":${q(level)},\"text\":${q(text)}}") }
+            }
+            .Refused { url, kind, why, .. } => {
+                if blocked_net.len() < 128 {
+                    blocked_net.push("{\"method\":\"GET\",\"url\":${q(url)},\"status\":0,\"type\":${q(kind)},\"size\":0,\"headers\":{},\"responseHeaders\":{},\"error\":${q(why)}}")
+                }
+            }
+            _ => {}
+        }
+    }
+    let reqs: Vec<InspectReq> = []
+    let notes = std.mem.take(mut page.host.io.tap.notes)
+    for n in notes {
+        match n {
+            .Start { id, req, .. } => {
+                if reqs.len() < 512 {
+                    reqs.push(InspectReq {
+                        id: id.raw, method: req.method.clone(), url: req.url.clone()
+                        kind: inspect_dest(req.dest), headers: req.headers.clone()
+                    })
+                }
+            }
+            .Head { id, head, .. } => {
+                if reqs.find_index({ r => r.id == id.raw }) is .Some(ix) {
+                    reqs[ix].status = head.status
+                    reqs[ix].response_headers = head.headers.clone()
+                }
+            }
+            .EncodedSize { id, bytes } => {
+                if reqs.find_index({ r => r.id == id.raw }) is .Some(ix) { reqs[ix].size = bytes }
+            }
+            .Failed { id, message, .. } => {
+                if reqs.find_index({ r => r.id == id.raw }) is .Some(ix) { reqs[ix].error = message.clone() }
+            }
+            _ => {}
+        }
+    }
+    let network: Vec<str> = []
+    for r in reqs {
+        network.push("{\"method\":${q(r.method)},\"url\":${q(r.url)},\"status\":${r.status},\"type\":${q(r.kind)},\"size\":${r.size},\"headers\":${inspect_headers_json(r.headers)},\"responseHeaders\":${inspect_headers_json(r.response_headers)},\"error\":${q(r.error)}}")
+    }
+    for b in blocked_net { network.push(b.clone()) }
+    let at = page.loaded()
+    let err_json = if eval_err.is_empty() { "null" } else { q(eval_err) }
+    let body = "{\"url\":${q(at.url)},\"status\":${at.status},\"title\":${q(page.title())},\"dialogs\":[${std.text.join(dialogs, ",")}],\"console\":[${std.text.join(console, ",")}],\"network\":[${std.text.join(network, ",")}],\"eval\":$eval_json,\"error\":$err_json}\n"
+    text_output("application/json", body)
 }
 
 priv fn left(until: u64) -> u64 {
@@ -368,7 +536,7 @@ priv fn net_config(job: Job) -> net.Config fails { web.LoadError } {
         windows_roots: std.os.target() is .Windows
         prefer_markdown: job.what is .Markdown && job.prefer_markdown
         cache_bytes: 4_194_304
-        user_agent: job.user_agent.clone(), insecure: job.insecure, allow_private: job.allow_private, allow_file: job.allow_file
+        user_agent: job.user_agent.clone(), insecure: job.insecure, allow_private: job.allow_private, allow_file: job.allow_file, ca_files: job.ca_files.clone()
         http2: job.http2, clock_ms: job.clock_ms, no_proxy: job.no_proxy.clone(), browser_proxy: job.browser_proxy, host_rules: job.host_rules.clone(), block_hosts: job.block_hosts.clone(), referer_policy: job.referer_policy.clone(), partition_storage: job.partition_storage, timeout_ms: job.timeout_ms
     }
     if job.block_trackers {

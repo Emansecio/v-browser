@@ -7,6 +7,7 @@ blood-browser COMMAND [OPTIONS] URL ...
   html: page markup; text: plain text
   links: links as JSON; metadata: document metadata as JSON
   tables --format json|csv; extract --spec JSON; eval --script JAVASCRIPT
+  inspect (alias probe): single-shot JSON telemetry (dialogs, console, network, eval)
   pdf: print to PDF; serve: HTTP API (serve --help)
   doctor: check the host; version: print version
   serve --webdriver: WebDriver server (serve --webdriver --help)
@@ -26,7 +27,7 @@ For several URLs the highest error code wins.
 """
 
 priv fn option(mut s: cli.Spec, name: str, short: str, help: str) {
-    let kind: cli.Kind = if name is "header" | "cookie" | "block" { .Many } else { .Maybe }
+    let kind: cli.Kind = if name is "header" | "cookie" | "block" | "ca-cert" | "block-host" | "init-script" { .Many } else { .Maybe }
     let _ = cli.arg(mut s, cli.ROOT_CMD, name.clone(), kind, cli.Attrs {
         role: .Option { long: name.clone(), short: short.clone(), aliases: match name { "timeout" => ["timeout-ms"], "wait-for" => ["wait-selector"], _ => [] } }, help: help.clone()
     })
@@ -77,15 +78,20 @@ priv fn page_spec() -> cli.Spec {
     option(mut s, "header", "H", "Name: value (repeatable)")
     option(mut s, "cookie", "b", "name=value (repeatable)")
     option(mut s, "cookie-file", "", "JSON object or array, Netscape file or name=value lines")
+    option(mut s, "storage-state", "", "Playwright storageState JSON file (cookies + localStorage)")
     option(mut s, "user-agent", "A", "User-Agent header")
     option(mut s, "language", "", "Accept-Language header")
     option(mut s, "proxy", "", "HTTP(S) or SOCKS5 proxy URL")
     option(mut s, "no-proxy", "", "Comma-separated hosts to bypass proxy")
+    option(mut s, "ca-cert", "", "Custom PEM CA certificate file (repeatable)")
     flag(mut s, "insecure", "Skip TLS certificate verification")
+    flag(mut s, "no-private", "Block private, loopback, and link-local IPs post-DNS")
+    option(mut s, "block-host", "", "Block host or pattern, e.g. 169.254.169.254 (repeatable)")
+    option(mut s, "init-script", "", "Preload JS file injected before page scripts (repeatable)")
     flag(mut s, "no-javascript", "Disable page scripts")
     flag(mut s, "dark", "Prefer dark mode")
     option(mut s, "block", "", "image,font,style,script,media (repeatable)")
-    option(mut s, "script", "", "JavaScript source for eval")
+    option(mut s, "script", "", "JavaScript source for eval or inspect")
     option(mut s, "spec", "", "Extraction specification as JSON")
     option(mut s, "actions", "", "Ordered actions as a JSON array")
     option(mut s, "outputs", "", "render: comma-separated screenshot,markdown,html,text,data (data is what --script gives)")
@@ -168,6 +174,27 @@ priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs } fails { 
         let bytes = std.sys.Fs.read(value(m, "cookie-file", ""))?
         cookies_from(mut r, std.text.from_utf8_slice(bytes) ?? fail bad("cookie file isn't UTF-8"))?
     }
+    if has(m, "storage-state") {
+        let p = value(m, "storage-state", "")
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(p, 16_777_216) ?? fail bad("cannot read --storage-state file (missing, unreadable, or >16 MiB): $p")
+        let text = raw.to_str() ?? fail bad("--storage-state must be valid UTF-8: $p")
+        let v = std.json.Value.parse(text) ?? fail bad("invalid JSON in --storage-state: $p")
+        if !v.is_object() { fail bad("--storage-state must be a JSON object") }
+        r.job.storage_state = text
+    }
+    if has(m, "no-private") { r.job.allow_private = false }
+    for ca in values(m, "ca-cert") {
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(ca, 1_048_576) ?? fail bad("cannot read --ca-cert file (missing, unreadable, or >1 MiB): $ca")
+        if raw.is_empty() { fail bad("--ca-cert file is empty: $ca") }
+        if !r.job.ca_files.contains(ca) { r.job.ca_files.push(ca.clone()) }
+    }
+    for bh in values(m, "block-host") { parse_block_origins(bh, mut r.job.block_hosts) }
+    for sc in values(m, "init-script") {
+        if r.job.init_scripts.len() >= 16 { fail bad("at most 16 --init-script files") }
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(sc, 1_048_576) ?? fail bad("cannot read --init-script file (missing, unreadable, or >1 MiB): $sc")
+        let src = raw.to_str() ?? fail bad("--init-script must be valid UTF-8: $sc")
+        r.job.init_scripts.push(src)
+    }
     if has(m, "block") { set_field(mut r, "block", .Str(std.text.join(values(m, "block"), ",")), true)? }
     r.job.links = !has(m, "no-links")
     r.job.images = !has(m, "no-images")
@@ -204,7 +231,7 @@ priv fn page_exit(kind: FailKind) -> u8 {
 
 priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError } {
     let code = page_exit(o.fail)
-    if !b.json {
+    if !b.json && !(b.job.what is .Inspect) {
         for note in o.notes {
             if note == "page did not settle" { std.sys.Stdio.eprintln("blood-browser: $note") }
         }
@@ -212,6 +239,19 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
         if pending != "" { std.sys.Stdio.eprintln("blood-browser: $pending") }
     }
     if code != 0 {
+        if b.job.what is .Inspect && !b.json {
+            let err_text = "${fail_code(o.fail)}: ${o.message}"
+            let inspect_err = "{\"url\":${q(b.job.url)},\"status\":0,\"title\":\"\",\"dialogs\":[],\"console\":[],\"network\":[],\"eval\":null,\"error\":${q(err_text)}}\n"
+            let err_bytes = std.bytes.of_str(inspect_err)
+            if b.output == "-" { std.sys.Stdio.write_out(err_bytes)? }
+            else {
+                let path = b.output.replace("{n}", "$n")
+                std.os.replace_file(path, err_bytes, if b.synced { .Synced } else { .RenameOnly }) catch {
+                    std.os.Errno { code } => fail std.sys.io_of(code, path)
+                }
+            }
+            return code
+        }
         std.sys.Stdio.eprintln("blood-browser: page $n: ${fail_code(o.fail)}: ${o.message}")
         if !b.json { return code }
     }

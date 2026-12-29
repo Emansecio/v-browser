@@ -21,13 +21,36 @@ agent-browser serve --mcp [--host IP] [--port N] [--max-clients N] [--compact] [
 Both: --allow-origin URL (repeat to restrict browser network origins);
   --strict-security to lock down private networks, local files, password fills and strict validation;
   --allow-private-networks; --search-url HTTPS_PREFIX;
-  --window-size WIDTHxHEIGHT (1280x800); --download-dir DIR to enable saving downloads.
+  --window-size WIDTHxHEIGHT (1280x800); --download-dir DIR to enable saving downloads;
+  --proxy-server URL; --proxy-bypass LIST; --ignore-certificate-errors; --ca-cert PATH;
+  --block-origin PATTERN (repeat or ';'-separated); --init-script PATH (repeat);
+  --timeout-navigation MS; --timeout-action MS.
 """
 
 priv fn mcp_command(args: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { ApiError, std.sys.IoError } {
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(MCP_HELP)?; return 0 }
     let cfg = tool_config(args)?
     cdp_serve(cfg)?
+}
+
+priv fn parse_block_origins(raw: str, mut out: Vec<str>) {
+    for part in raw.replace(",", ";").split(";") {
+        let item = part.trim()
+        if item.is_empty() { continue }
+        let host = if item.contains("://") {
+            if (try std.url.parse(item)) is .Ok(u) { u.host.clone() } else { base.own(item) }
+        } else {
+            let s = item
+            // Strip optional :port on non-IPv6 or [ipv6]:port
+            if s.starts_with("[") {
+                if (try s.find("]")) is .Ok(end) { base.own(s[1..end]) } else { base.own(s) }
+            } else if (try s.find(":")) is .Ok(colon) && (try s.rfind(":")).ok() == .Some(colon) {
+                base.own(s[..colon])
+            } else { base.own(s) }
+        }
+        let clean = lower_ascii(host.trim())
+        if !clean.is_empty() && !out.contains(clean) { out.push(clean) }
+    }
 }
 
 priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { ApiError } {
@@ -41,10 +64,16 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     let partition_storage = false
     let isolated_eval = false
     let no_webdriver = false
+    let insecure_flag = false
     let sandbox_flag: Option<bool> = .None
     let referer_policy = ""
     let timezone = ""
     let locale = ""
+    let ca_files: Vec<str> = []
+    let block_hosts: Vec<str> = []
+    let init_scripts: Vec<str> = []
+    let nav_timeout_ms: u64 = 0
+    let action_timeout_ms: u64 = 0
     let origins:Vec<str> = []
     let params: Vec<str> = ["serve"]
     let i: u64 = 1
@@ -68,11 +97,13 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
         if a == "--partition-storage" { partition_storage = true; continue }
         if a == "--isolated-eval" { isolated_eval = true; continue }
         if a == "--no-webdriver" { no_webdriver = true; continue }
+        if a == "--ignore-certificate-errors" { insecure_flag = true; params.push("--ignore-certificate-errors"); continue }
+        if a == "--no-proxy-server" { params.push("--no-proxy-server"); continue }
         if a == "--sandbox" { sandbox_flag = .Some(true); continue }
         if a == "--no-sandbox" { sandbox_flag = .Some(false); continue }
         let eq = a.find("=") ?? a.len()
         let k = base.own(a[..eq])
-        if !(k is "--port" | "--host" | "--token" | "--max-clients" | "--tools" | "--secret" | "--secret-service" | "--allow-origin" | "--download-dir" | "--search-url" | "--window-size" | "--profile" | "--user-data-dir" | "--timezone" | "--locale" | "--lang" | "--user-agent" | "--referer-policy") { fail bad("unknown mcp flag; see mcp --help") }
+        if !(k is "--port" | "--host" | "--token" | "--max-clients" | "--tools" | "--secret" | "--secret-service" | "--allow-origin" | "--download-dir" | "--search-url" | "--window-size" | "--profile" | "--user-data-dir" | "--timezone" | "--locale" | "--lang" | "--user-agent" | "--referer-policy" | "--proxy-server" | "--proxy-bypass" | "--proxy-bypass-list" | "--ca-cert" | "--block-origin" | "--blocked-origins" | "--timeout-navigation" | "--timeout-action" | "--init-script") { fail bad("unknown mcp flag; see mcp --help") }
         let v = ""
         if eq < a.len() { v = base.own(a[eq+1..]) }
         else if i < args.len() { v = args[i].clone(); i += 1 }
@@ -136,6 +167,29 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
                 }
                 referer_policy = pol
             }
+            "--proxy-bypass" | "--proxy-bypass-list" => params.push("--proxy-bypass-list=$v")
+            "--ca-cert" => {
+                let raw = std.sys.Fs.read_regular_bounded_nofollow(v, 1_048_576) ?? fail bad("cannot read --ca-cert file (missing, unreadable, or >1 MiB): $v")
+                if raw.is_empty() { fail bad("--ca-cert file is empty: $v") }
+                if !ca_files.contains(v) { ca_files.push(v) }
+            }
+            "--block-origin" | "--blocked-origins" => parse_block_origins(v, mut block_hosts)
+            "--timeout-navigation" => {
+                let ms = std.num.parse_u64(v.trim()) ?? 0
+                if ms == 0 || ms > 300_000 { fail bad("--timeout-navigation must be 1..300000 ms") }
+                nav_timeout_ms = ms
+            }
+            "--timeout-action" => {
+                let ms = std.num.parse_u64(v.trim()) ?? 0
+                if ms == 0 || ms > 300_000 { fail bad("--timeout-action must be 1..300000 ms") }
+                action_timeout_ms = ms
+            }
+            "--init-script" => {
+                if init_scripts.len() >= 16 { fail bad("at most 16 --init-script files per session") }
+                let raw = std.sys.Fs.read_regular_bounded_nofollow(v, 1_048_576) ?? fail bad("cannot read --init-script file (missing, unreadable, or >1 MiB): $v")
+                let src = raw.to_str() ?? fail bad("--init-script must be valid UTF-8: $v")
+                init_scripts.push(src)
+            }
             _ => params.push("$k=$v")
         }
     }
@@ -162,6 +216,12 @@ priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { A
     cfg.page.partition_storage = partition_storage
     cfg.page.isolated_eval = isolated_eval
     cfg.page.no_webdriver = no_webdriver
+    if insecure_flag { cfg.page.insecure = true }
+    cfg.page.ca_files = move ca_files
+    cfg.page.block_hosts = move block_hosts
+    cfg.page.init_scripts = move init_scripts
+    cfg.page.nav_timeout_ms = nav_timeout_ms
+    cfg.page.action_timeout_ms = action_timeout_ms
     cfg.page.referer_policy = move referer_policy
     cfg.page.timezone = move timezone
     if !locale.is_empty() { cfg.page.language = move locale }

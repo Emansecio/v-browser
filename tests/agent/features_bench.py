@@ -290,7 +290,7 @@ def main():
     bytes_c = len(json.dumps(tl_cmp))
     check(
         "1_tools_list_schemas",
-        len(tools_f) == 29 and bytes_f <= 14500 and len(tools_c) == 11 and bytes_c <= 3200 and schema_ok,
+        len(tools_f) == 30 and bytes_f <= 14500 and len(tools_c) == 11 and bytes_c <= 3200 and schema_ok,
         f"full={len(tools_f)}/{bytes_f}B compact={len(tools_c)}/{bytes_c}B schema_ok={schema_ok}",
     )
 

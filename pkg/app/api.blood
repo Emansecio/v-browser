@@ -479,7 +479,7 @@ pub fn what_of(name: str) -> Option<What> {
     match name {
         "render" => .Some(.Render), "screenshot" => .Some(.Screenshot), "markdown" => .Some(.Markdown), "html" => .Some(.Html), "text" => .Some(.Text)
         "links" => .Some(.Links), "metadata" => .Some(.Metadata), "extract" => .Some(.Extract), "tables" => .Some(.Tables)
-        "evaluate" | "eval" => .Some(.Evaluate), "pdf" => .Some(.Pdf)
+        "evaluate" | "eval" => .Some(.Evaluate), "pdf" => .Some(.Pdf), "inspect" | "probe" => .Some(.Inspect)
         _ => .None
     }
 }

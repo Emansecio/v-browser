@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <a href="#quickstart"><img alt="Platforms: macOS Apple Silicon & Linux" src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon%20%7C%20Linux-black.svg"></a>
   <a href="#benchmarks"><img alt="Agentic Assertiveness 12/12" src="https://img.shields.io/badge/agentic%20suite-12%2F12%20(100%25)-brightgreen.svg"></a>
-  <a href="#verification--audit"><img alt="End-to-End Verification 117/117" src="https://img.shields.io/badge/e2e%20verified-117%2F117-success.svg"></a>
+  <a href="#verification--audit"><img alt="End-to-End Verification 125/125" src="https://img.shields.io/badge/e2e%20verified-125%2F125-success.svg"></a>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 ---
 
-**`v-browser`** is a fast, self-contained native browser engine for AI agents, built in [Blood](https://blood-lang.org) on top of [`blood-browser`](https://github.com/context-dot-dev/blood-browser). It ships as a single **26.7 MB** executable with a native **MCP server**, first-class **macOS Apple Silicon** support, **encrypted profiles**, **macOS Seatbelt worker sandboxing**, and **zero media-blocking shortcuts**.
+**`v-browser`** is a fast, self-contained native browser engine for AI agents, built in [Blood](https://blood-lang.org) on top of [`blood-browser`](https://github.com/context-dot-dev/blood-browser). It ships as a single **26.9 MB** executable with a native **MCP server**, first-class **macOS Apple Silicon** support, **encrypted profiles**, **MITM proxy & custom CA support**, **Playwright-compatible `storage_state`**, **5 ms single-shot JSON inspection**, and **zero media-blocking shortcuts**.
 
 ## Quickstart
 
@@ -190,9 +190,16 @@ All 6 browsers were tested on the same machine against identical local fixtures,
 
 | Flag | Description |
 | --- | --- |
-| `--compact` | Shrinks MCP tool catalog from 29 tools (13.4 KB) to 11 core tools (2.6 KB) |
+| `--compact` | Shrinks MCP tool catalog from 30 tools (14.0 KB) to 11 core tools (2.7 KB) |
 | `--profile DIR` | Persists cookies and `localStorage` across sessions |
 | `--profile-encrypt` | Encrypts profile at rest (`VBP2` ChaCha20-Poly1305 + macOS Keychain or `VBROWSER_PROFILE_KEY`) |
+| `--proxy-server URL` | Routes traffic through HTTP/HTTPS/SOCKS5 proxy (works alongside `--strict-security` for loopback proxies) |
+| `--proxy-bypass LIST` | Proxy bypass rules (pass `<-loopback>` to proxy `localhost`/`127.0.0.1` traffic) |
+| `--ca-cert PATH` | Trusts a custom PEM CA certificate (also respects `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`) |
+| `--ignore-certificate-errors` | Opt-in TLS certificate bypass for local testing / MITM proxies |
+| `--block-origin PATTERN` | Blocks matching hosts/origins (repeatable or `;`-separated, e.g. `169.254.169.254;localhost`) |
+| `--init-script PATH` | Injects a JS preload script in main world before page scripts on every document/frame (repeatable) |
+| `--timeout-navigation MS` / `--timeout-action MS` | Sets default per-session navigation and action timeouts (`1..300000` ms) |
 | `--block-trackers` | O(1) FNV-1a host filter for 42 common analytics/ad trackers (0 ns when off) |
 | `--partition-storage` | Partitions cross-site cookies and cross-origin iframe `localStorage` by top-level site |
 | `--referer-policy POL` | Caps outgoing `Referer` header (`no-referrer`, `strict-origin`, etc.) |
@@ -202,7 +209,7 @@ All 6 browsers were tested on the same machine against identical local fixtures,
 | `--sandbox` / `--no-sandbox` | Enables macOS Seatbelt deny-default worker sandbox (auto-enabled under `--strict-security`) |
 | `--no-spare` | Disables the warm spare worker (~31 MB RAM for parallel/low-memory workloads) |
 | `--fast` | *Explicit opt-in*: skips images, fonts, and media for text-only scraping |
-| `--strict-security` | Blocks `localhost`, private networks, and `file://`; enables `--sandbox` on macOS |
+| `--strict-security` | Blocks `localhost`, private networks (post-DNS), and `file://`; enables `--sandbox` on macOS |
 
 ### Example MCP Tool Calls
 
@@ -229,6 +236,11 @@ All 6 browsers were tested on the same machine against identical local fixtures,
 { "name": "click", "arguments": { "selector": "#outer >>> #inner >>> button.go" } }
 { "name": "fill", "arguments": { "frame": 1, "selector": "#code", "value": "123456" } }
 
+// Hydrate HttpOnly cookies + localStorage BEFORE goto (Playwright storageState format)
+{ "name": "cookies", "arguments": { "action": "set", "cookies": [{ "name": "sid", "value": "tok", "url": "https://app.example", "httpOnly": true }] } }
+{ "name": "storage_state", "arguments": { "action": "set", "path": "./auth-state.json" } }
+{ "name": "storage_state", "arguments": { "action": "get" } }
+
 // Run JS in an isolated world (immune to page prototype pollution)
 { "name": "evaluate", "arguments": { "isolated": true, "expression": "document.title" } }
 ```
@@ -239,6 +251,7 @@ All 6 browsers were tested on the same machine against identical local fixtures,
 
 | Task | Command |
 | --- | --- |
+| Single-shot JSON telemetry (~5 ms) | `agent-browser inspect https://example.com --no-private --init-script hook.js --script 'document.title'` |
 | Fetch page as Markdown | `agent-browser markdown https://example.com` |
 | Render HTML after JS | `agent-browser html https://example.com` |
 | Capture PNG screenshot | `agent-browser screenshot https://example.com -o page.png` |
@@ -262,8 +275,9 @@ git diff --stat 5be02c6..HEAD -- \
   pkg/engine/web/page_settle.blood \
   pkg/engine/web/page_tasks.blood
 
-# 2. Full end-to-end verification gate (117 / 117 PASS)
+# 2. Full end-to-end verification gate (125 / 125 PASS)
 node tests/smoke/smoke.mjs ./out/agent-browser --js                                      # 50/50
+python3 tests/agent/hunt_capabilities_bench.py ./out/agent-browser                       # 8/8  (MITM CA, preload, storage_state, inspect)
 python3 tests/agent/features_bench.py ./out/agent-browser                                # 11/11
 python3 tests/agent/real_web_stress_bench.py ./out/agent-browser                         # 29/29 (13 archetypes + 16 live sites)
 python3 tests/agent/reliability_bench.py ~/.local/bin/blood-browser ./out/agent-browser  # 13/13

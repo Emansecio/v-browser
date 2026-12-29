@@ -178,7 +178,8 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
     c.tools.record = j_bool(v,"record",false)
     c.tools.retry_doc_version = 0
     if mutates {
-        let wait_ms = j_num(args,"waitMs",3000.0).to_u64()
+        let def_wait = if c.config.action_timeout_ms > 0 { c.config.action_timeout_ms.to_f64() } else { 3000.0 }
+        let wait_ms = j_num(args,"waitMs",def_wait).to_u64()
         c.tools.action_deadline = std.num.min(c.tools.deadline, web.deadline_in(wait_ms))
         c.tools.url = c.frames[0].url.clone()
         c.tools.before = p.host.doc.version
@@ -253,6 +254,8 @@ priv fn tool_turn(mut c:Cdp,mut p:web.Page) needs { std.tasks.Tasks } {
         .Ok(.Some(r)) => {
             c.tools.error_streak = 0
             c.tools.last_error_sig = ""
+            share_page_storage(mut c, mut p)
+            publish_storage(mut c, mut p)
             tool_send(mut c,r)
         }
         .Ok(.None) => {}

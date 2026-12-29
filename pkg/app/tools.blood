@@ -45,7 +45,8 @@ pub fn browser_tools() -> Vec<Tool> {
         Tool { name:"wait", description:"Wait for locator or delay ms.", fields:"$pick ms", read:true }
         Tool { name:"extract", description:"Extract JSON via {field: 'css' | {selector,attr,all}}.", fields:"schema! selector $page", read:true }
         Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! isolated $page", network:true, destructive:true }
-        Tool { name:"cookies", description:"List or clear browser cookies.", fields:"action offset limit", destructive:true }
+        Tool { name:"cookies", description:"List, set, delete, or clear cookies.", fields:"action cookies name domain url path offset limit", destructive:true }
+        Tool { name:"storage_state", description:"Export or import cookies and localStorage (Playwright storageState).", fields:"action state path", destructive:true }
         Tool { name:"tabs", description:"List, open, switch, or close tabs.", fields:"action tab offset limit", destructive:true }
         Tool { name:"upload", description:"Attach base64 file bytes and filename to file input.", fields:"$pick filename! data!", network:true, destructive:true }
     ]
@@ -81,7 +82,8 @@ priv fn tool_named(name: str) -> Option<Tool> {
         "wait" => .Some(Tool { name:"wait", description:"Wait for locator or delay ms.", fields:"$pick ms", read:true })
         "extract" => .Some(Tool { name:"extract", description:"Extract JSON via {field: 'css' | {selector,attr,all}}.", fields:"schema! selector $page", read:true })
         "evaluate" => .Some(Tool { name:"evaluate", description:"Run JS in page and await JSON result.", fields:"expression! isolated $page", network:true, destructive:true })
-        "cookies" => .Some(Tool { name:"cookies", description:"List or clear browser cookies.", fields:"action offset limit", destructive:true })
+        "cookies" => .Some(Tool { name:"cookies", description:"List, set, delete, or clear cookies.", fields:"action cookies name domain url path offset limit", destructive:true })
+        "storage_state" => .Some(Tool { name:"storage_state", description:"Export or import cookies and localStorage (Playwright storageState).", fields:"action state path", destructive:true })
         "tabs" => .Some(Tool { name:"tabs", description:"List, open, switch, or close tabs.", fields:"action tab offset limit", destructive:true })
         "upload" => .Some(Tool { name:"upload", description:"Attach base64 file bytes and filename to file input.", fields:"$pick filename! data!", network:true, destructive:true })
         _ => .None
@@ -92,8 +94,8 @@ priv fn tool_type(key: str) -> str {
     match key {
         "limit" | "offset" | "timeoutMs" | "waitMs" | "ms" | "frame" | "x" | "y" | "nth" => "integer"
         "checked" | "snapshot" | "delta" | "isolated" => "boolean"
-        "schema" => "object"
-        "steps" => "array"
+        "schema" | "state" => "object"
+        "steps" | "cookies" => "array"
         _ => "string"
     }
 }
@@ -107,12 +109,14 @@ priv fn tool_keys(t: Tool) -> Vec<str> {
 priv fn tool_detail(t: Tool, k: str) -> str {
     match k {
         "browser" => ",\"description\":\"HTTP browser handle.\""
-        "steps" => ",\"items\":{\"type\":\"object\"}"
+        "steps" | "cookies" => ",\"items\":{\"type\":\"object\"}"
         "delta" => ",\"description\":\"Diff since last snapshot.\""
         "action" => match t.name {
             "tabs" => ",\"enum\":[\"list\",\"open\",\"switch\",\"close\"]"
             "navigate" => ",\"enum\":[\"back\",\"forward\",\"reload\"]"
             "network" | "console" => ",\"enum\":[\"list\",\"errors\",\"clear\"]"
+            "cookies" => ",\"enum\":[\"list\",\"set\",\"delete\",\"clear\"]"
+            "storage_state" => ",\"enum\":[\"get\",\"set\"]"
             _ => ",\"enum\":[\"list\",\"clear\"]"
         }
         _ => ""
@@ -126,7 +130,7 @@ pub fn Tool.schema(t: Tool) -> str { tool_shape(t,"") }
 priv fn tool_shape(t: Tool, without: str) -> str {
     let props: Vec<str> = []
     let required: Vec<str> = []
-    let skip_timeout = t.name is "screenshot" | "cookies" | "tabs" | "scroll" | "console" | "network" | "links" | "html" | "markdown" | "forms" | "elements" | "tree" | "structured_data" | "extract"
+    let skip_timeout = t.name is "screenshot" | "cookies" | "storage_state" | "tabs" | "scroll" | "console" | "network" | "links" | "html" | "markdown" | "forms" | "elements" | "tree" | "structured_data" | "extract"
     for field in tool_keys(t) {
         let k = field.replace("!","")
         if k == without || (skip_timeout && k == "timeoutMs") { continue }
@@ -347,6 +351,8 @@ priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = fals
             "tabs" => a is "list" | "open" | "switch" | "close"
             "navigate" => a is "back" | "forward" | "reload"
             "network" | "console" => a is "list" | "errors" | "clear"
+            "cookies" => a is "list" | "set" | "delete" | "clear"
+            "storage_state" => a is "get" | "set"
             _ => a is "list" | "clear"
         }
         if !ok { return "Unknown action: $a." }

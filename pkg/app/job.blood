@@ -4,7 +4,7 @@
 namespace app
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum What { Screenshot, Markdown, Html, Text, Links, Metadata, Extract, Evaluate, Pdf, Tables, Render }
+pub enum What { Screenshot, Markdown, Html, Text, Links, Metadata, Extract, Evaluate, Pdf, Tables, Render, Inspect }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum ImageFormat { Png, Jpeg }
@@ -117,6 +117,9 @@ pub struct Job {
     pub browser_proxy: bool = false
     pub host_rules: str = ""
     pub insecure: bool = false
+    pub ca_files: Vec<str> = []
+    pub init_scripts: Vec<str> = []
+    pub storage_state: str = ""
     pub allow_private: bool = true
     pub allow_file: bool = true
     pub http2: bool = true

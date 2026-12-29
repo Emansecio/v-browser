@@ -6,7 +6,7 @@ priv const FRAME_TOOL: u8 = 4
 /// so font caches (~/Library/Caches/blood-browser, XDG_CACHE_HOME), user fonts,
 /// timezone, locale, and TLS CA overrides work without exposing credentials.
 priv fn safe_page_env() -> Vec<str> needs { std.sys.ProcSys } {
-    let allow = ["HOME=", "XDG_CACHE_HOME=", "XDG_DATA_HOME=", "FONTCONFIG_FILE=", "TZ=", "LANG=", "LC_ALL=", "TMPDIR=", "SSL_CERT_FILE=", "SSL_CERT_DIR="]
+    let allow = ["HOME=", "XDG_CACHE_HOME=", "XDG_DATA_HOME=", "FONTCONFIG_FILE=", "TZ=", "LANG=", "LC_ALL=", "TMPDIR=", "SSL_CERT_FILE=", "SSL_CERT_DIR=", "NODE_EXTRA_CA_CERTS="]
     let out: Vec<str> = []
     for e in std.sys.inherited_env() {
         for pfx in allow {
@@ -180,24 +180,181 @@ priv fn tools_call(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,raw_arg
     tools_dispatch(mut f,mut browser,seq,name,args,record)
 }
 
+priv fn storage_state_json(f: Front, c: u64) -> str {
+    let origins: Vec<str> = []
+    f.contexts[c].storage.for_each { origin, raw_items =>
+        let items = std.json.Value.parse(raw_items) ?? .Null
+        let entries: Vec<str> = []
+        for k in j_keys(items) {
+            entries.push("{\"name\":${q(k)},\"value\":${q(j_str(items, k))}}")
+        }
+        if !entries.is_empty() {
+            origins.push("{\"origin\":${q(origin)},\"localStorage\":[${std.text.join(entries, ",")}]}")
+        }
+    }
+    "{\"cookies\":${f.contexts[c].cookies},\"origins\":[${std.text.join(origins, ",")}]}"
+}
+
+priv fn storage_items_json(ls: std.json.Value) -> str {
+    let pairs: Vec<str> = []
+    if ls.is_array() {
+        for i in 0..ls.len() {
+            if ls.at_view(i) is .Some(entry) {
+                let k = j_str(entry, "name")
+                if k != "" { pairs.push("${q(k)}:${q(j_str(entry, "value"))}") }
+            }
+        }
+    } else if ls.is_object() {
+        for k in j_keys(ls) { pairs.push("${q(k)}:${q(j_str(ls, k))}") }
+    }
+    "{${std.text.join(pairs, ",")}}"
+}
+
+priv fn broadcast_storage(mut f: Front, c: u64, origin: str, items_json: str) needs { std.sys.Poll, Sys } {
+    let msg = "{\"op\":\"storage\",\"origin\":${q(origin)},\"items\":$items_json}"
+    let id = f.contexts[c].id.clone()
+    for i in 0..f.targets.len() {
+        if (f.targets[i].fd >= 0 || f.targets[i].waiting) && f.targets[i].ctx == id {
+            to_page(mut f, i, FRAME_CTL, 0, msg)
+        }
+    }
+}
+
+priv fn apply_storage_state(mut f: Front, c: u64, state: std.json.Value) -> Result<(u64, u64), str> needs { std.sys.Host, std.sys.Poll, Sys } {
+    if !state.is_object() { return .Err("Expected storage_state JSON object.") }
+    let ck_count: u64 = 0
+    let or_count: u64 = 0
+    let ck_list = j_at(state, "cookies")
+    if ck_list.is_array() {
+        let all = jar_of(f, c)
+        let unix = std.sys.Clock.wall().ns / 1_000_000_000
+        for i in 0..ck_list.len() {
+            if ck_list.at_view(i) is .Some(item) {
+                let ck = (try cookie_of(item)).ok() ?? return .Err("Invalid cookie at index $i in storage_state.")
+                if ck.same_site == "None" && !ck.secure { continue }
+                put_cookie(mut all, move ck, unix)
+                ck_count += 1
+            }
+        }
+        f.contexts[c].cookies = cookies_json(all)
+        share_cookies(mut f, c, .None)
+    }
+    let origins = j_at(state, "origins")
+    if origins.is_array() {
+        for i in 0..origins.len() {
+            if origins.at_view(i) is .Some(o) {
+                let origin = j_str(o, "origin")
+                if origin == "" { continue }
+                let items_json = storage_items_json(j_at(o, "localStorage"))
+                f.contexts[c].storage.insert(origin.clone(), items_json.clone())
+                broadcast_storage(mut f, c, origin, items_json)
+                or_count += 1
+            }
+        }
+    }
+    if c == 0 && (ck_count > 0 || or_count > 0) { f.unsaved = true }
+    .Ok((ck_count, or_count))
+}
+
 /// Fast path for callers (`mcp_rpc`) that already validated and normalized `args`.
 priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,args:std.json.Value,record:bool = false) -> Option<ToolResult> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     let ctx = browser.context.clone()
     let tab = browser.tab.clone()
     let strict = f.cfg.tool_policy.strict_security
     if strict && !tool_admit(mut f.cfg.tool_policy.rate,std.perf.now_ns()) { return .Some(tool_bad("Busy. Retry in one second.")) }
-    let timeout = j_num(args,"timeoutMs",30000.0).to_u64()
+    let def_timeout = if name is "goto" | "navigate" | "search" {
+        if f.cfg.page.nav_timeout_ms > 0 { f.cfg.page.nav_timeout_ms.to_f64() } else { 30000.0 }
+    } else {
+        if f.cfg.page.action_timeout_ms > 0 { f.cfg.page.action_timeout_ms.to_f64() } else { 30000.0 }
+    }
+    let timeout = j_num(args,"timeoutMs",def_timeout).to_u64()
     let action = j_str(args,"action")
     if name == "cookies" {
         let c = find_context(f,ctx) ?? return .Some(tool_bad("Browser closed. Open a new one."))
         if action == "clear" {
             f.contexts[c].cookies = "[]"
+            if c == 0 { f.unsaved = true }
             share_cookies(mut f,c,.None)
             return .Some(ToolResult { text:"Cookies cleared." })
+        } else if action == "set" {
+            let list = j_at(args, "cookies")
+            if !list.is_array() || list.len() == 0 { return .Some(tool_bad("Provide a non-empty cookies array.")) }
+            let cur_url = ""
+            if find_target(f, tab) is .Some(ti) && ti < f.targets.len() && f.targets[ti].live { cur_url = f.targets[ti].url.clone() }
+            let all = jar_of(f, c)
+            let unix = std.sys.Clock.wall().ns / 1_000_000_000
+            let added: u64 = 0
+            for i in 0..list.len() {
+                let one = if list.at_view(i) is .Some(x) { x.to_owned() } else { continue }
+                if !j_has(one, "url") && !j_has(one, "domain") && cur_url != "" {
+                    let o = std.json.object()
+                    o.push("url", .Str(cur_url.clone()))
+                    for k in ["name", "value", "path", "secure", "httpOnly", "sameSite", "expires", "partitionKey", "sourceScheme"] {
+                        if j_has(one, k) { o.push(k, j_at(one, k)) }
+                    }
+                    one = std.json.ObjectBuilder.finish(move o)
+                }
+                let ck = (try cookie_of(one)).ok() ?? return .Some(tool_bad("Invalid cookie at index $i: specify name and domain or url."))
+                if ck.same_site == "None" && !ck.secure { return .Some(tool_bad("Cookie '${ck.name}' with sameSite=None requires secure=true.")) }
+                put_cookie(mut all, move ck, unix)
+                added += 1
+            }
+            f.contexts[c].cookies = cookies_json(all)
+            if c == 0 { f.unsaved = true }
+            share_cookies(mut f, c, .None)
+            return .Some(ToolResult { text:"Set $added cookie(s) (${all.len()} total)." })
+        } else if action == "delete" {
+            let cname = j_str(args, "name")
+            if cname == "" { return .Some(tool_bad("Provide cookie name to delete.")) }
+            let domain = j_str(args, "domain")
+            let curl = j_str(args, "url")
+            let cpath = j_str(args, "path")
+            if domain.starts_with(".") { domain = base.own(domain[1..]) }
+            domain = domain.ascii_lower_str()
+            let all = jar_of(f, c)
+            let before = all.len()
+            all.retain { x =>
+                x.name != cname
+                    || (cpath != "" && x.path != cpath)
+                    || (domain != "" && x.domain != domain)
+                    || (domain == "" && curl != "" && !cookie_applies(x, curl, "", false))
+            }
+            f.contexts[c].cookies = cookies_json(all)
+            if c == 0 { f.unsaved = true }
+            share_cookies(mut f, c, .None)
+            return .Some(ToolResult { text:"Deleted ${before - all.len()} cookie(s) (${all.len()} remaining)." })
         } else {
             let text = ""
             for cookie in jar_of(f,c) { text.push("${cookie.name} ${cookie.domain}${cookie.path}\n") }
             return .Some(ToolResult { text:tool_slice(tool_mask(text,browser.masks),args) })
+        }
+    }
+    if name == "storage_state" {
+        let c = find_context(f,ctx) ?? return .Some(tool_bad("Browser closed. Open a new one."))
+        let path = j_str(args, "path")
+        if action == "set" {
+            let state_val = if j_has(args, "state") {
+                j_at(args, "state")
+            } else if path != "" {
+                if !f.cfg.page.files { return .Some(tool_bad("File access is disabled in --strict-security mode.")) }
+                let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) ?? return .Some(tool_bad("Cannot read storage_state file: $path"))
+                let text = raw.to_str() ?? return .Some(tool_bad("storage_state file is not valid UTF-8: $path"))
+                std.json.Value.parse(text) ?? return .Some(tool_bad("Invalid JSON in storage_state file: $path"))
+            } else {
+                return .Some(tool_bad("Provide state object or path for storage_state set."))
+            }
+            match apply_storage_state(mut f, c, state_val) {
+                .Ok(counts) => return .Some(ToolResult { text:"Applied storage state: ${counts.0} cookie(s), ${counts.1} origin(s)." })
+                .Err(msg) => return .Some(tool_bad(msg))
+            }
+        } else {
+            let json = storage_state_json(f, c)
+            if path != "" {
+                if !f.cfg.page.files { return .Some(tool_bad("File access is disabled in --strict-security mode.")) }
+                std.os.save_atomic(path, json) catch { _ => return .Some(tool_bad("Could not write storage_state file: $path")) }
+                return .Some(ToolResult { text:"Saved storage state to $path (${json.len()} bytes)." })
+            }
+            return .Some(ToolResult { text:tool_mask(json,browser.masks) })
         }
     }
     if name == "tabs" {

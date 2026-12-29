@@ -355,6 +355,13 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
         id: j_str(open, "id"), ctx: j_str(open, "context"), config: config.clone(), objects: Map.new(), functions: Map.new()
         net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }, trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: seed, first_url: j_str(open, "url")
     }
+    if !config.init_scripts.is_empty() {
+        for src in config.init_scripts {
+            c.next_preload += 1
+            c.preload.push(Preload { id: c.next_preload, source: src.clone(), world: "", inherit: true })
+        }
+        sync_preload(c, mut page)
+    }
     let cookies = cookies_of(j_at(open, "cookies"))
     if !cookies.is_empty() { page.host.io.send(.LoadCookies(move cookies)) }
     let stores = j_at(open, "storage")
