@@ -47,14 +47,14 @@ O **v-browser** resolve os dois lados. É um único executável nativo de **27 M
 - **12/12 em armadilhas de agentes:** detecção automática de loops, anúncio de abas popup, aviso de limite de scroll e ações em lote atômicas sem truques de bloqueio de mídia.
 - **MCP sub-milissegundo e `inspect` em 5,3 ms:** `evaluate` em **0,17 ms**, `click` em **0,71 ms**, schema `--compact` de **2,7 KB** e inspeção CLI JSON em **5,3 ms**.
 
-| Navegador | Disco | Web Real (média) | RAM (mediana) | JS + DOM (wall) | Armadilhas |
+| Navegador | Disco | Web Real | RAM | JS + DOM | Armadilhas |
 |---|---:|---:|---:|---:|---:|
-| **v-browser** | **26,9 MB** | **298 ms** | **38,2 MB** *(35 MB `--no-spare`)* | **40,1 ms** | **12 / 12** |
-| blood-browser (upstream) | 26,3 MB | 316 ms | 39,6 MB | 81,7 ms | 1 / 12 |
+| **v-browser** | **26,9 MB** | **298 ms** | **38,2 MB** | **40,1 ms** | **12 / 12** |
+| blood-browser | 26,3 MB | 316 ms | 39,6 MB | 81,7 ms | 1 / 12 |
 | Lightpanda | 74,5 MB | 298 ms | 31,9 MB | 108,4 ms | 5 / 12 |
 | Obscura | 151,2 MB | 1.070 ms | 83,5 MB | 75,0 ms | 7 / 12 |
 | Crowser | 65,2 MB | 1.515 ms | 81,7 MB | 117,5 ms | 4 / 12 |
-| Chrome / Playwright | 458,3 MB | 996 ms | 896,5 MB | 836,6 ms | — |
+| Chrome | 458,3 MB | 996 ms | 896,5 MB | 836,6 ms | — |
 
 > Os dados brutos completos estão em [`bench/results/competitor_6browsers.json`](bench/results/competitor_6browsers.json), com detalhamento por site em [`AGENT_BROWSER.md`](AGENT_BROWSER.md).
 
