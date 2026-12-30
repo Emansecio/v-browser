@@ -27,16 +27,16 @@ while test $# -gt 0; do
             cat <<'EOF'
 Usage: ./scripts/install-macos.sh [OPTIONS]
   --download      Download latest prebuilt release binary (~3s, falls back to fast local build if none published)
-  --fast-build    Fast release build (--release --opt 2, direct lld/ld64 + persistent cache)
-  --dev           Fastest dev build (--dev --opt 0 via blood daemon; ~22s incremental)
-  --pgo           Maximum speed ThinLTO + PGO build (reuses shared .blood/pgo/*.profdata in 1 pass, or trains once)
-  --pgo-retrain   Force fresh PGO profile retraining using Single-Frontend IR-Replay (no second Blood pass)
-  --plain         Standard --release --opt 3 build with direct lld/ld64 (no ThinLTO)
-  --daemon        Keep blood daemon warm for release builds (recommended on 32+ GB RAM hosts)
+  --fast-build    Fast release build (--release --opt 2, no LTO, direct lld/ld64 + isolated obj cache)
+  --dev           Fastest dev build (--dev --opt 0 via blood daemon + isolated obj cache)
+  --pgo           Maximum speed ThinLTO + PGO build (<0.15s no-op, 1-pass reuse, or fast 2-pass)
+  --pgo-retrain   Force fresh PGO profile retraining (zero-Blood IR-replay when tree IR is already captured)
+  --plain         Standard --release --opt 3 build with direct lld/ld64 (no ThinLTO + isolated obj cache)
+  --daemon        Keep blood daemon warm for release builds (bounded by BLOOD_DAEMON_MAX_MB)
   --recheck       Force re-running ./install.sh doctor and toolchain verification
   --prefix DIR    Install destination prefix (default: ~/.local)
   --register-mcp  Register v-browser in Claude Code / Codex MCP config
-Default mode: ThinLTO with symbol ordering & persistent ThinLTO cache.
+Default mode: ThinLTO with symbol ordering, isolated obj cache & persistent ThinLTO cache.
 EOF
             exit 0 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
@@ -123,12 +123,15 @@ if test "$downloaded" = 0; then
     if test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
         safe_jobs=6
         safe_lto_jobs=4
+        default_daemon_mb=4096
     elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 26; then
         safe_jobs=8
         safe_lto_jobs=6
+        default_daemon_mb=8192
     else
         safe_jobs=$cpus
         safe_lto_jobs=$cpus
+        default_daemon_mb=16384
     fi
     if test "$safe_jobs" -gt "$cpus"; then safe_jobs=$cpus; fi
     if test "$safe_jobs" -lt 1; then safe_jobs=1; fi
@@ -138,21 +141,22 @@ if test "$downloaded" = 0; then
     export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
     export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
     export THINLTO_JOBS="${THINLTO_JOBS:-$safe_lto_jobs}"
+    export BLOOD_QUERY_CACHE_MB="${BLOOD_QUERY_CACHE_MB:-256}"
     echo "[3/5] Building binary (agent-browser / v-browser, mode=$build_mode, cpus=$cpus, jobs=$BLOOD_JOBS, lto_jobs=$THINLTO_JOBS)..."
-    export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
-    mkdir -p "$THINLTO_CACHE_DIR"
 
     if test "$build_mode" = "dev" || test "$use_daemon" = 1; then
+        export BLOOD_DAEMON_MAX_MB="${BLOOD_DAEMON_MAX_MB:-$default_daemon_mb}"
         if ! blood daemon status >/dev/null 2>&1; then
             blood daemon start >/dev/null 2>&1 || true
             sleep 1
         fi
     fi
 
-    # On <= 22 GB RAM hosts without --daemon, prevent multi-GB close/rebase swap storms on release builds.
+    # Preserve existing warm .blood/store-main whenever present (cold mode discards it and re-typechecks
+    # from zero). Only default to cold on a brand-new checkout on 8+ CPU / <= 18 GB hosts.
     use_cold=0
     if test "$build_mode" != "dev" && test "$use_daemon" = 0 && test "${BLOOD_COLD:-auto}" = "auto"; then
-        if test "$mem_gb" -gt 0 && test "$mem_gb" -le 22; then
+        if test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8 && test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
             use_cold=1
         fi
     elif test "${BLOOD_COLD:-0}" = "1"; then
@@ -165,37 +169,55 @@ if test "$downloaded" = 0; then
         ./bench/pgo/build.sh out/agent-browser
     elif test "$build_mode" = "thinlto"; then
         export BLOOD_CPU="${BLOOD_CPU:-native}"
+        release_lto_cache="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache/release}"
+        release_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/thinlto-objs}"
+        mkdir -p "$release_lto_cache" "$release_obj_cache"
         if test "$use_cold" = 1; then
             cold_db=$(mktemp -d "${TMPDIR:-/tmp}/vbrowser-db.XXXXXX")
             trap 'rm -rf "$cold_db"' EXIT
-            BLOOD_QUERY_V2_COLD=1 BLOOD_DB="$cold_db" BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
+            BLOOD_QUERY_V2_COLD=1 BLOOD_DB="$cold_db" BLOOD_LTO=thin BLOOD_DIRECT_LD=0 \
+                BLOOD_CC="$PWD/tools/order/clang" BLOOD_OBJ_CACHE="$release_obj_cache" \
+                THINLTO_CACHE_DIR="$release_lto_cache" \
                 blood build pkg/app --release --opt 3 -o out/agent-browser
             rm -rf "$cold_db"
             trap - EXIT
         else
             BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
-                blood build pkg/app --release --opt 3 -o out/agent-browser
+                BLOOD_OBJ_CACHE="$release_obj_cache" THINLTO_CACHE_DIR="$release_lto_cache" \
+                blood --store-branch main build pkg/app --release --opt 3 -o out/agent-browser
         fi
     elif test "$build_mode" = "fast"; then
         export BLOOD_CPU="${BLOOD_CPU:-native}"
-        BLOOD_DIRECT_LD=1 blood build pkg/app --release --opt 2 -o out/agent-browser
+        fast_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/fast-objs}"
+        mkdir -p "$fast_obj_cache"
+        BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$fast_obj_cache" \
+            blood --store-branch main build pkg/app --release --opt 2 -o out/agent-browser
     elif test "$build_mode" = "dev"; then
         # Omit BLOOD_CPU=native in --dev so Blood uses its fast dev backend instead of LLVM.
-        BLOOD_DIRECT_LD=1 blood build pkg/app --dev --opt 0 -o out/agent-browser
+        dev_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/dev-objs}"
+        mkdir -p "$dev_obj_cache"
+        BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$dev_obj_cache" \
+            blood --store-branch main build pkg/app --dev --opt 0 -o out/agent-browser
     else
         export BLOOD_CPU="${BLOOD_CPU:-native}"
-        BLOOD_DIRECT_LD=1 blood build pkg/app --release --opt 3 -o out/agent-browser
+        plain_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/plain-objs}"
+        mkdir -p "$plain_obj_cache"
+        BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$plain_obj_cache" \
+            blood --store-branch main build pkg/app --release --opt 3 -o out/agent-browser
     fi
 fi
 
-if test "$os" = "Darwin"; then
+# bench/pgo/build.sh already ad-hoc signs out/agent-browser and seals its .build-stamp; avoid double signing.
+if test "$os" = "Darwin" && test "$build_mode" != "pgo"; then
     echo "[4/5] Ad-hoc codesigning for Apple Silicon..."
     codesign --force --sign - --identifier dev.agent-browser out/agent-browser
     codesign --verify --strict --verbose=2 out/agent-browser
 fi
 
-cp -f out/agent-browser "$prefix/bin/agent-browser"
-chmod 755 "$prefix/bin/agent-browser"
+if ! cmp -s out/agent-browser "$prefix/bin/agent-browser" 2>/dev/null; then
+    cp -f out/agent-browser "$prefix/bin/agent-browser"
+    chmod 755 "$prefix/bin/agent-browser"
+fi
 ln -sf agent-browser "$prefix/bin/v-browser"
 
 echo "[5/5] Verifying installed binary..."

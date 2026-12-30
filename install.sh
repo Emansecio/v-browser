@@ -229,9 +229,14 @@ if test "$os" = Linux && test -r /proc/meminfo && test -z "${BUILD_ANYWAY:-}"; t
         exit 1
     fi
 fi
-if test -z "${BLOOD_QUERY_V2_COLD+x}" && test -z "${THINLTO_CACHE_DIR+x}"; then
-    mkdir -p .blood/thinlto-cache
-    export THINLTO_CACHE_DIR="$PWD/.blood/thinlto-cache"
+export BLOOD_QUERY_CACHE_MB="${BLOOD_QUERY_CACHE_MB:-256}"
+if test -z "${BLOOD_OBJ_CACHE+x}"; then
+    mkdir -p .blood/thinlto-objs
+    export BLOOD_OBJ_CACHE="$PWD/.blood/thinlto-objs"
+fi
+if test -z "${THINLTO_CACHE_DIR+x}"; then
+    mkdir -p .blood/thinlto-cache/release
+    export THINLTO_CACHE_DIR="$PWD/.blood/thinlto-cache/release"
 fi
 bounded 1800 blood build app.main -o "$work/blood-browser"
 place "$work/blood-browser"

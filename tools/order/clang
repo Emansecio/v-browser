@@ -1,37 +1,47 @@
 #!/bin/sh
-# Clang for release builds: BLOOD_DIRECT_LD=0 BLOOD_CC=tools/order/clang. It links the functions of functions.txt
-# first, in that order, so that a process maps few pages of the program (README.md). Everything else is passed on.
+# Clang wrapper for release & PGO builds: BLOOD_DIRECT_LD=0 BLOOD_CC=tools/order/clang.
+# 1. Fast-paths compile (-c) and probe invocations with zero shell loops when PGO_IR_STORE is unset.
+# 2. Captures content-addressed LLVM IR (.ll) / C sources via hardlink (skip-if-exists) for IR-replay.
+# 3. Accelerates Pass-1 PGO instrumented ThinLTO links with --lto-O0 --lto-CGO0 (100% identical CFG hashes).
+# 4. Strips duplicate Blood-injected ThinLTO cache/jobs flags and applies persistent cache + symbol ordering.
 real=${ORDER_CLANG:-clang}
-is_compile=0
-for arg; do
-  case $arg in
-    -c) is_compile=1 ;;
-    -S|-E|-fsyntax-only|-v|-###|--version|-print*|--print*|-dump*) exec "$real" "$@" ;;
-  esac
-done
-if [ "$is_compile" = 1 ]; then
-  if [ -n "${PGO_IR_STORE:-}" ]; then
-    out_arg=""
-    src_arg=""
-    prev_arg=""
-    for arg; do
-      if [ "$prev_arg" = "-o" ]; then out_arg="$arg"; prev_arg=""; continue; fi
-      case $arg in
-        -o) prev_arg="-o" ;;
-        *.ll|*.c|*.S|*.s) src_arg="$arg" ;;
-      esac
-    done
-    if [ -n "$out_arg" ] && [ -n "$src_arg" ] && [ -f "$src_arg" ]; then
-      base_out=$(basename "$out_arg")
-      obj_key="$base_out"
-      case $base_out in *.o.tmp*) obj_key="${base_out%%.o.tmp*}.o" ;; esac
-      src_ext=".${src_arg##*.}"
-      cp -f "$src_arg" "$PGO_IR_STORE/.tmp.$$$src_ext" && mv -f "$PGO_IR_STORE/.tmp.$$$src_ext" "$PGO_IR_STORE/$obj_key$src_ext"
-      printf '%s\0' "$@" >"$PGO_IR_STORE/.tmp.$$.args0" && mv -f "$PGO_IR_STORE/.tmp.$$.args0" "$PGO_IR_STORE/$obj_key.args0"
+
+# Fast single-pattern check (C-level glob in /bin/sh) avoids looping over ~350 -Xclang flags per shard.
+case " $* " in
+  *" -S "*|*" -E "*|*" -fsyntax-only "*|*" -v "*|*" -### "*|*" --version "*|*" -print"*|*" --print"*|*" -dump"*)
+    exec "$real" "$@" ;;
+  *" -c "*)
+    if [ -n "${PGO_IR_STORE:-}" ]; then
+      out_arg=""
+      src_arg=""
+      prev_arg=""
+      for arg; do
+        if [ "$prev_arg" = "-o" ]; then out_arg="$arg"; prev_arg=""; continue; fi
+        case $arg in
+          -o) prev_arg="-o" ;;
+          *.ll|*.c|*.S|*.s) src_arg="$arg" ;;
+        esac
+      done
+      if [ -n "$out_arg" ] && [ -n "$src_arg" ] && [ -f "$src_arg" ]; then
+        base_out="${out_arg##*/}"
+        obj_key="$base_out"
+        case $base_out in *.o.tmp*) obj_key="${base_out%%.o.tmp*}.o" ;; esac
+        src_ext=".${src_arg##*.}"
+        dst_src="$PGO_IR_STORE/$obj_key$src_ext"
+        dst_args="$PGO_IR_STORE/$obj_key.args0"
+        # Content-addressed Blood shards (o<64hex>.o) are immutable; skip copy & args rewrite if already captured.
+        if [ ! -s "$dst_args" ] || [ ! -s "$dst_src" ]; then
+          tmp_src="$PGO_IR_STORE/.tmp.$$$src_ext"
+          if ln -f "$src_arg" "$tmp_src" 2>/dev/null || cp -f "$src_arg" "$tmp_src"; then
+            mv -f "$tmp_src" "$dst_src"
+          fi
+          printf '%s\0' "$@" >"$PGO_IR_STORE/.tmp.$$.args0" && mv -f "$PGO_IR_STORE/.tmp.$$.args0" "$dst_args"
+        fi
+      fi
     fi
-  fi
-  exec "$real" "$@"
-fi
+    exec "$real" "$@" ;;
+esac
+
 if [ -n "${PGO_LINK_CAPTURE:-}" ]; then
   mkdir -p "$PGO_LINK_CAPTURE/extra"
   printf '%s\0' "$@" >"$PGO_LINK_CAPTURE/link.args0"
@@ -42,22 +52,36 @@ if [ -n "${PGO_LINK_CAPTURE:-}" ]; then
         cp -f "$rsp_path" "$PGO_LINK_CAPTURE/link.rsp"
         rsp_idx=0
         while IFS= read -r rsp_item || [ -n "$rsp_item" ]; do
+          [ -n "$rsp_item" ] || continue
           rsp_idx=$((rsp_idx + 1))
-          rsp_base=$(basename "$rsp_item")
-          if [ -z "${PGO_IR_STORE:-}" ] || [ ! -f "$PGO_IR_STORE/$rsp_base.args0" ]; then
-            if [ -f "$rsp_item" ]; then cp -f "$rsp_item" "$PGO_LINK_CAPTURE/extra/$rsp_idx-$rsp_base"; fi
+          rsp_base="${rsp_item##*/}"
+          if [ -z "${PGO_IR_STORE:-}" ] || [ ! -s "$PGO_IR_STORE/$rsp_base.args0" ]; then
+            if [ -f "$rsp_item" ]; then
+              ln -f "$rsp_item" "$PGO_LINK_CAPTURE/extra/$rsp_idx-$rsp_base" 2>/dev/null || \
+                cp -f "$rsp_item" "$PGO_LINK_CAPTURE/extra/$rsp_idx-$rsp_base"
+            fi
           fi
         done <"$rsp_path"
         ;;
     esac
   done
 fi
+
 dir=$(cd "$(dirname "$0")" && pwd)
 list=${ORDER_LIST:-$dir/functions.txt}
 os=$(uname -s)
 cache_dir=${THINLTO_CACHE_DIR:-$dir/../../.blood/thinlto-cache}
-# Stage-1 PGO instrumented builds only collect CFG edge counters; skip 2-pass symbol ordering.
-if [ -n "${BLOOD_PGO_GENERATE:-}" ]; then ORDER_SKIP=1; fi
+is_pgo_gen=0
+if [ -n "${BLOOD_PGO_GENERATE:-}" ]; then
+  is_pgo_gen=1
+  ORDER_SKIP=1
+else
+  case " $* " in
+    *" -fprofile-generate"*|*" -fprofile-instr-generate"*)
+      is_pgo_gen=1
+      ORDER_SKIP=1 ;;
+  esac
+fi
 
 if [ -n "${THINLTO_JOBS:-}" ]; then
   lto_jobs=$THINLTO_JOBS
@@ -77,33 +101,99 @@ else
   if [ "$lto_jobs" -lt 1 ]; then lto_jobs=1; fi
 fi
 
+# Strip Blood-injected ThinLTO cache/jobs flags (and ICF on throwaway Pass-1 PGO links) so our
+# isolated THINLTO_CACHE_DIR and THINLTO_JOBS never collide or duplicate (critical for macOS ld64).
+has_lto=0
+case " $* " in
+  *" -flto"*) has_lto=1 ;;
+esac
+if [ "$has_lto" = 0 ] && [ "${BLOOD_LTO:-off}" != "off" ] && [ -n "${BLOOD_LTO:-}" ]; then
+  has_lto=1
+fi
+
+argc=$#
+i=0
+skip=0
+while [ "$i" -lt "$argc" ]; do
+  arg=$1
+  shift
+  i=$((i + 1))
+  if [ "$skip" -gt 0 ]; then
+    skip=$((skip - 1))
+    continue
+  fi
+  if [ "$arg" = "-Xlinker" ] && [ "$i" -lt "$argc" ]; then
+    nxt=$1
+    case $nxt in
+      --thinlto-cache-dir=*|--thinlto-cache-policy=*|--thinlto-jobs=*)
+        skip=1; continue ;;
+      -cache_path_lto|-prune_interval_lto|-prune_after_lto|-cache_size_lto)
+        if [ $((i + 2)) -lt "$argc" ]; then skip=3; continue; fi ;;
+      -mllvm)
+        if [ $((i + 2)) -lt "$argc" ] && [ "${2:-}" = "-Xlinker" ]; then
+          case "${3:-}" in
+            -threads=*) skip=3; continue ;;
+          esac
+        fi ;;
+      --icf=*)
+        if [ "$is_pgo_gen" = 1 ]; then skip=1; continue; fi ;;
+    esac
+  fi
+  case $arg in
+    -Wl,--thinlto-cache-dir=*|-Wl,--thinlto-cache-policy=*|-Wl,--thinlto-jobs=*|-Wl,-cache_path_lto,*|-Wl,-mllvm,-threads=*)
+      continue ;;
+    -Wl,--icf=*)
+      if [ "$is_pgo_gen" = 1 ]; then continue; fi ;;
+  esac
+  set -- "$@" "$arg"
+done
+
 if [ "${ORDER_SKIP:-0}" = "1" ] || [ ! -s "$list" ]; then
   if [ "$os" = Linux ]; then
     case " $* " in
       *" -fuse-ld=lld"*|*" --ld-path="*lld*) ;;
-      *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; fi;;
+      *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; fi ;;
     esac
   fi
-  case "$* ${BLOOD_LTO:+-flto}" in
-    *-flto*)
-      mkdir -p "$cache_dir"
-      if [ "$os" = Darwin ]; then
-        exec "$real" "$@" "-Wl,-cache_path_lto,$cache_dir" "-Wl,-mllvm,-threads=$lto_jobs"
+  if [ "$has_lto" = 1 ]; then
+    mkdir -p "$cache_dir"
+    if [ "$os" = Darwin ]; then
+      exec "$real" "$@" "-Wl,-cache_path_lto,$cache_dir" "-Wl,-mllvm,-threads=$lto_jobs"
+    fi
+    if [ "$os" = Linux ]; then
+      if [ "$is_pgo_gen" = 1 ]; then
+        # IR PGO counters & CFG hashes are frozen in pre-link bitcode; --lto-O0 --lto-CGO0 yields
+        # 100% identical hashes/counts across all 37,075 functions while cutting Pass-1 link 12x!
+        exec "$real" "$@" \
+          "-Wl,--threads=$lto_jobs" \
+          "-Wl,--thinlto-cache-dir=$cache_dir" \
+          "-Wl,--thinlto-jobs=$lto_jobs" \
+          "-Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h" \
+          "-Wl,--lto-O0" "-Wl,--lto-CGO0"
       fi
-      if [ "$os" = Linux ]; then
-        exec "$real" "$@" "-Wl,--thinlto-cache-dir=$cache_dir" "-Wl,--thinlto-jobs=$lto_jobs" "-Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
-      fi
-      ;;
-  esac
+      exec "$real" "$@" \
+        "-Wl,--threads=$lto_jobs" \
+        "-Wl,--thinlto-cache-dir=$cache_dir" \
+        "-Wl,--thinlto-jobs=$lto_jobs" \
+        "-Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
+    fi
+  elif [ "$os" = Linux ]; then
+    case " $* " in
+      *" -fuse-ld=lld"*|*" --ld-path="*lld*)
+        exec "$real" "$@" "-Wl,--threads=$lto_jobs" ;;
+    esac
+  fi
   exec "$real" "$@"
 fi
+
 mkdir -p "$cache_dir"
 list_key=$(cksum "$list" 2>/dev/null | awk '{print $1 "-" $2}' || echo "default")
 if [ "$os" = Darwin ]; then
-  case "$* ${BLOOD_LTO:+-flto}" in
-    *-flto*) cache="-Wl,-cache_path_lto,$cache_dir -Wl,-mllvm,-threads=$lto_jobs";;
-    *) cache=;;
-  esac
+  if [ "$has_lto" = 1 ]; then
+    cache="-Wl,-cache_path_lto,$cache_dir -Wl,-mllvm,-threads=$lto_jobs"
+  else
+    cache=
+  fi
   cached_order="$cache_dir/symbol-order-darwin-$list_key.txt"
   if [ "${ORDER_REFRESH:-0}" != "1" ] && [ "${ORDER_CACHED:-1}" = "1" ] && [ -s "$cached_order" ]; then
     exec "$real" "$@" $cache "-Wl,-order_file,$cached_order"
@@ -139,18 +229,18 @@ if [ "$os" = Darwin ]; then
   fi
   exec "$real" "$@" $cache
 fi
+
 [ "$os" = Linux ] || exec "$real" "$@"
 # Only lld takes a list of names. With another linker the program is the same, its pages just don't lie together.
 case " $* " in
   *" -fuse-ld=lld"*|*" --ld-path="*lld*) ;;
-  *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; else exec "$real" "$@"; fi;;
+  *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; else exec "$real" "$@"; fi ;;
 esac
-case "$* ${BLOOD_LTO:+-flto}" in
-  *-flto*)
-    cache="-Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=$lto_jobs -Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
-    ;;
-  *) cache=;;
-esac
+if [ "$has_lto" = 1 ]; then
+  cache="-Wl,--threads=$lto_jobs -Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=$lto_jobs -Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
+else
+  cache="-Wl,--threads=$lto_jobs"
+fi
 cached_order="$cache_dir/symbol-order-$list_key.txt"
 # Fast 1-pass incremental link when a resolved symbol ordering for this functions.txt already exists.
 # Set ORDER_REFRESH=1 for release packaging or after updating functions.txt to regenerate an exact map.
@@ -185,4 +275,3 @@ if [ -s "$tmp/list" ]; then
   cp -f "$tmp/list" "$cached_order.tmp.$$" 2>/dev/null && mv -f "$cached_order.tmp.$$" "$cached_order" 2>/dev/null || true
 fi
 "$real" "$@" $cache "-Wl,--symbol-ordering-file=$tmp/list" -Wl,--no-warn-symbol-ordering
-

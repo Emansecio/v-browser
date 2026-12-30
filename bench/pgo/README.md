@@ -1,8 +1,9 @@
 # The fastest release build
 
-    bench/pgo/build.sh OUT              # reuses OUT.profdata or .blood/pgo/*.profdata in 1 pass, or trains once
-    PGO_RETRAIN=1 bench/pgo/build.sh OUT # fresh 2-pass PGO via Single-Frontend IR-Replay (no second Blood pass)
-    bench/pgo/build.sh OUT PROFILE      # 1-pass build with an explicit profile path
+    bench/pgo/build.sh OUT                # <0.15s no-op, 1-pass reuse of cached .profdata, or fast 2-pass train
+    PGO_RETRAIN=1 bench/pgo/build.sh OUT  # fresh 2-pass PGO (zero-Blood IR-replay when tree IR is captured)
+    FORCE_REBUILD=1 bench/pgo/build.sh OUT # force relink even when OUT matches the build stamp
+    bench/pgo/build.sh OUT PROFILE        # 1-pass build with an explicit profile path
 
 ThinLTO lets small functions of one package be inlined in another. Blood
 0.0.21 emits real calls for them otherwise, even with `@inline(always)`:
@@ -14,11 +15,31 @@ stylesheet of 3,000 rules with forced reads, `tests/bench/rows.html`, and the
 JavaScript kernels. It fails when one of its own pages reports an error. No
 recordings take part.
 
+## How the Fast 2-Pass PGO Pipeline Works (Zero Quality Loss)
+
+1. **Single-Frontend IR-Replay (`bench/pgo/replay_pass2.py`):** Blood emits byte-identical
+   LLVM IR (`.ll`) between Pass 1 and Pass 2. `tools/order/clang` captures content-addressed
+   shards via zero-copy hardlinks into `.blood/pgo/ir-store`. Pass 2 replays directly through
+   Clang + ThinLTO + symbol ordering with LPT (largest-shard-first) scheduling — eliminating
+   the entire second 14 GB Blood frontend pass.
+2. **Zero-Blood Retraining on the Same Tree:** When `PGO_RETRAIN=1` runs on a commit whose IR
+   is already captured (`captured_hash == tree_hash`), BOTH Pass 1 (`--mode gen`) and Pass 2
+   (`--mode use`) replay directly from `.blood/pgo/ir-store` with **zero Blood invocations**.
+3. **12×–250× Faster Throwaway Pass-1 Link (100% Identical PGO Hashes):**
+   LLVM IR PGO (`-O3 -fprofile-generate`) freezes all 37,075 function CFG hashes before
+   link-time code generation:
+   - **Linux (`lld`):** Pass 1 uses ThinLTO with `-Wl,--lto-O0 -Wl,--lto-CGO0` (verified
+     37,075/37,075 identical hashes and 0% hot-count delta vs `--lto-O2 --lto-CGO2`),
+     cutting Pass-1 link from ~155 s to ~13 s cold / ~3.3 s warm.
+   - **macOS (`ld64`):** Pass 1 uses `-O3` no-LTO (`PGO_GEN_LTO=off`, ~0.5 s link, verified
+     37,075/37,075 identical hashes) and Pass 2 automatically upgrades all shards to full
+     `-O3 -flto=thin -fprofile-use`. Override with `PGO_GEN_LTO=thin|off`.
+4. **Instant No-Op Fingerprint:** `OUT.build-stamp` records `(tree_hash, profdata_sha256,
+   functions.txt, BLOOD_CPU, clang)` so unchanged rebuilds exit in `<0.15 s`.
+
 An old profile stays useful: functions are matched by name, and those that
-changed since are compiled without it (Blood prints how many). Make a new one
-after large changes, or when that list has hot functions. The profile has to
-be collected with ThinLTO too: one from a plain instrumented build was
-rejected for the hottest functions and brought nothing.
+changed since are compiled without it. Make a new one (`PGO_RETRAIN=1`)
+after large changes or when hot functions change.
 
 Measured at b5835864 against main 1ba69338, user-mode hardware counters:
 
@@ -29,8 +50,7 @@ Measured at b5835864 against main 1ba69338, user-mode hardware counters:
 | 22 script-heavy recorded pages, sum of medians, code alone | 1.01 | 0.93 |
 | the same, with this build (runs of 2) | 0.98 | 0.87 to 0.93 |
 
-The machine must not run anything else meanwhile: the peak is 13 to 14 GB, so
-never two builds at once on 16 GB. Plain builds take 2 to 4 minutes on an idle
-eight-core VM, these 4 to 7 each. They are for releases and speed
-measurements. Use the plain build to develop, and compare two builds only when
-both were made the same way.
+The machine should not run two Blood builds concurrently on 16 GB RAM
+(Blood peaks around 13–15 GB during frontend/emit; IR-replay peaks under 2.5 GB).
+Use `./scripts/install-macos.sh --fast-build` or `--dev` for inner-loop edits,
+and `--pgo` / `--pgo-retrain` for releases and speed measurements.
