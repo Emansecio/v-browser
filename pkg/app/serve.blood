@@ -183,8 +183,12 @@ priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs
     push_head(mut s.clients[i].tx, status, mime, length, extra, close)
     s.clients[i].tx.push_bytes(body)
     account(mut s,i)
-    record(mut s, i, status)
+    let us = (std.perf.now_ns() - s.clients[i].started) / 1000
+    s.requests += 1
+    s.duration_us += us
+    if status >= 400 { s.failures += 1 }
     flush_client(mut s, i)
+    std.sys.Stdio.eprintln("{\"request_id\":\"$id\",\"status\":$status,\"duration_us\":$us}")
 }
 
 priv fn reject(mut s: Server, i: u64, status: u16, code: str, why: str) needs { std.sys.Host, std.sys.ProcSys, Sys } {

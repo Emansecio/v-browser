@@ -253,6 +253,7 @@ priv fn script_tasks(mut p: Page) -> bool {
             let ix = p.host.view.scripts.blocking
             if !runnable(p.host.view.scripts, ix) { break }
             p.host.view.scripts.blocking = NO_SLOT
+            p.host.view.spec.scan.clear()
             if p.host.view.scripts.suspended && !p.host.view.parser.is_empty() {
                 p.host.view.parser[0].resume_script()
                 p.host.view.scripts.suspended = false

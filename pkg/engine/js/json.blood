@@ -72,7 +72,22 @@ priv fn raw_surrogate(b: [u8], i: u64) -> bool {
 priv fn string_span(b: [u8], start: u64) -> Token fails { Bad } {
     let i = start + 1
     let escaped = false
-    while i < b.len() {
+    let n = b.len()
+    let quote: simd<u8, 32> = std.simd.u8x32.splat('"')
+    let slash: simd<u8, 32> = std.simd.u8x32.splat('\\')
+    let sp: simd<u8, 32> = std.simd.u8x32.splat(32)
+    let hi: simd<u8, 32> = std.simd.u8x32.splat(128)
+    while i < n {
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(b, i)
+            let m: u32 = ((v == quote) | (v == slash) | (v < sp) | (v >= hi)).bitmask()
+            if m != 0 {
+                i += m.trailing_zeros().to_u64()
+                break
+            }
+            i += 32
+        }
+        if i >= n { break }
         let c = b[i]
         if c == '"' { return Token { kind: .String, start, end: i + 1, escaped } }
         if c < 32 { fail Bad { at: i } }
@@ -206,19 +221,49 @@ priv fn escaped_unit(mut out: std.bytes.Bytes, u: u16) {
 
 /// QuoteJSONString over Latin-1, copying plain ASCII spans in bulk.
 pub fn quote_latin1(mut out: std.bytes.Bytes, s: [u8]) {
+    let n = s.len()
+    out.reserve(n + 2)
     out.push_byte('"')
     let start: u64 = 0
-    for i in 0..s.len() {
+    let i: u64 = 0
+    if n >= 32 {
+        let quote: simd<u8, 32> = std.simd.u8x32.splat('"')
+        let slash: simd<u8, 32> = std.simd.u8x32.splat('\\')
+        let sp: simd<u8, 32> = std.simd.u8x32.splat(32)
+        let hi: simd<u8, 32> = std.simd.u8x32.splat(128)
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(s, i)
+            let m: u32 = ((v == quote) | (v == slash) | (v < sp) | (v >= hi)).bitmask()
+            if m == 0 {
+                i += 32
+                continue
+            }
+            let at = i + m.trailing_zeros().to_u64()
+            if start < at { out.push_bytes(s[start..at]) }
+            let c = s[at]
+            if c < 128 { escaped_unit(mut out, c.to_u16()) } else {
+                out.push_byte(0xc0 | (c >> 6))
+                out.push_byte(0x80 | (c & 63))
+            }
+            i = at + 1
+            start = i
+        }
+    }
+    while i < n {
         let c = s[i]
-        if c >= 32 && c < 128 && c != '"' && c != '\\' { continue }
+        if c >= 32 && c < 128 && c != '"' && c != '\\' {
+            i += 1
+            continue
+        }
         if start < i { out.push_bytes(s[start..i]) }
         if c < 128 { escaped_unit(mut out, c.to_u16()) } else {
             out.push_byte(0xc0 | (c >> 6))
             out.push_byte(0x80 | (c & 63))
         }
-        start = i + 1
+        i += 1
+        start = i
     }
-    if start < s.len() { out.push_bytes(s[start..]) }
+    if start < n { out.push_bytes(s[start..]) }
     out.push_byte('"')
 }
 

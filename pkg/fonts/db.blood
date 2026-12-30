@@ -514,3 +514,33 @@ pub fn FontDb.into_installed(move db: FontDb) -> Option<FontDb> {
     clean.version = 1
     .Some(move clean)
 }
+
+/// Strip web font rules, downloaded web faces, shaped runs and fallback caches in place,
+/// preserving the system font index and any already-loaded system font bytes.
+pub fn FontDb.clear_web(mut db: FontDb) -> bool {
+    let sys_files: u64 = 0
+    while sys_files < db.files.len() && !db.files[sys_files].web { sys_files += 1 }
+    for i in sys_files..db.files.len() {
+        if !db.files[i].web { return false }
+    }
+    let sys_entries: u64 = 0
+    while sys_entries < db.entries.len() && db.entries[sys_entries].file.to_u64() < sys_files { sys_entries += 1 }
+    for i in sys_entries..db.entries.len() {
+        if db.entries[i].file.to_u64() < sys_files { return false }
+    }
+    db.files.truncate(sys_files)
+    db.entries.truncate(sys_entries)
+    db.faces.clear()
+    db.web.clear()
+    db.stacks.clear()
+    db.last_stack = 0
+    db.last_resort = .None
+    db.words.clear()
+    db.miss.clear()
+    db.buf = new_buf()
+    db.log.clear()
+    db.version += 1
+    if !db.default_order.is_empty() { db.default_order_entries = sys_entries }
+    if !db.mac_tail.is_empty() { db.mac_tail_entries = sys_entries }
+    true
+}

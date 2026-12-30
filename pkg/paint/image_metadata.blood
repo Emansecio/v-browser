@@ -101,12 +101,46 @@ priv fn manage_raster(mut px:[u8],b:[u8]) {
 }
 /// Chrome's WebP output multiplies by alpha with truncation, unlike PNG.
 priv fn webp_premultiply(mut px:[u8]) {
-    for i in 0..px.len()/4 {
-        let k = i*4
-        let a = px[k+3].to_u32()
-        if a<255 {
-            for j in k..k+3 { px[j] = (px[j].to_u32()*a/255).to_u8() }
+    let n = px.len() & ~3u64
+    let k: u64 = 0
+    if n >= 32 {
+        let alpha_mask: simd<u8, 32> = std.simd.u8x32.from_array([
+            0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+            0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255
+        ])
+        while k + 32 <= n {
+            if ((std.simd.u8x32.load(px, k) & alpha_mask) == alpha_mask).all() {
+                k += 32
+                continue
+            }
+            let stop = k + 32
+            while k < stop {
+                let a = px[k+3].to_u32()
+                if a == 0 {
+                    px[k] = 0
+                    px[k+1] = 0
+                    px[k+2] = 0
+                } else if a < 255 {
+                    px[k] = (((px[k].to_u32() * a) * 0x8081) >> 23).to_u8()
+                    px[k+1] = (((px[k+1].to_u32() * a) * 0x8081) >> 23).to_u8()
+                    px[k+2] = (((px[k+2].to_u32() * a) * 0x8081) >> 23).to_u8()
+                }
+                k += 4
+            }
         }
+    }
+    while k < n {
+        let a = px[k+3].to_u32()
+        if a == 0 {
+            px[k] = 0
+            px[k+1] = 0
+            px[k+2] = 0
+        } else if a < 255 {
+            px[k] = (((px[k].to_u32() * a) * 0x8081) >> 23).to_u8()
+            px[k+1] = (((px[k+1].to_u32() * a) * 0x8081) >> 23).to_u8()
+            px[k+2] = (((px[k+2].to_u32() * a) * 0x8081) >> 23).to_u8()
+        }
+        k += 4
     }
 }
 

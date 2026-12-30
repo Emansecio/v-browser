@@ -182,34 +182,39 @@ priv fn tool_schema_compact(t: Tool, omit_browser: bool) -> str {
 /// e-ref passed as selector, scroll direction, fill text->value, stringified
 /// numbers/booleans, benign extra fields) into canonical tool args so any model
 /// (small or large) succeeds with near-zero validation errors.
-priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.json.Value {
-    if !forgiving || !args.is_object() { return args.clone() }
+priv fn tool_is_clean(t: Tool, args: std.json.Value, forgiving: bool) -> bool {
+    if !forgiving || !args.is_object() { return true }
     let keys = j_keys(args)
-    if keys.is_empty() { return args.clone() }
+    if keys.is_empty() { return true }
     let fields = tool_keys(t)
-    // Fast path: most calls already use canonical field names and native JSON types.
-    // Still fall through if `selector` holds a bare e-ref (e.g. "e5"), or `fill`
-    // passed `text` without `value`/`secret`, or `navigate` passed "refresh".
-    let clean = true
     for raw_k in keys {
-        if !fields.contains(raw_k) && !fields.contains("$raw_k!") { clean = false; break }
-        let x = j_at(args, raw_k)
+        if !fields.contains(raw_k) && !fields.contains("$raw_k!") { return false }
+        let .Some(x) = args.get_view(raw_k) else { return false }
         let ty = tool_type(raw_k)
         if (ty == "integer" && x.as_i64().is_none())
             || (ty == "boolean" && x.as_bool().is_none())
             || (ty == "string" && x.as_str().is_none()) {
-            clean = false
-            break
+            return false
         }
-        if raw_k == "selector" && !j_has(args, "ref") && agent_ref(x.as_str() ?? "") { clean = false; break }
-        if t.name == "navigate" && raw_k == "action" && lower_ascii(x.as_str() ?? "") == "refresh" { clean = false; break }
+        if raw_k == "selector" && !j_has(args, "ref") && agent_ref(x.as_str() ?? "") { return false }
+        if t.name == "navigate" && raw_k == "action" && std.text.eq_ignore_ascii_case(x.as_str() ?? "", "refresh") { return false }
         if t.name == "fill" && raw_k == "text" && !j_has(args, "value") && !j_has(args, "secret")
             && (j_has(args, "ref") || j_has(args, "selector") || j_has(args, "role") || j_has(args, "name")) {
-            clean = false
-            break
+            return false
         }
     }
-    if clean { return args.clone() }
+    true
+}
+
+priv fn tool_normalize_owned(t: Tool, move args: std.json.Value, forgiving: bool) -> std.json.Value {
+    if tool_is_clean(t, args, forgiving) { return move args }
+    tool_normalize(t, args, forgiving)
+}
+
+priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.json.Value {
+    if tool_is_clean(t, args, forgiving) { return args.clone() }
+    let keys = j_keys(args)
+    let fields = tool_keys(t)
     let out = std.json.object()
     let added: Set<str> = Set.new()
     let has_primary_loc = j_has(args, "ref") || j_has(args, "selector") || j_has(args, "css") || j_has(args, "element") || j_has(args, "target") || j_has(args, "role") || j_has(args, "name")
@@ -326,12 +331,14 @@ priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = fals
     if !args.is_object() { return "Expected an arguments object." }
     let fields = tool_keys(t)
     for f in fields {
-        let k = f.replace("!","")
-        if f.ends_with("!") && !j_has(args,k) { return "Missing required argument: $k." }
+        if f.ends_with("!") {
+            let k: view str = f[..f.len() - 1]
+            if !j_has(args,k) { return "Missing required argument: $k." }
+        }
     }
     for k in j_keys(args) {
         if k.ends_with("!") || !fields.contains(k) && !fields.contains("$k!") { return "Unknown argument. Check tools/list for the accepted fields." }
-        let x = j_at(args,k)
+        let .Some(x) = args.get_view(k) else { continue }
         let ty = tool_type(k)
         if ty == "integer" {
             let n = x.as_i64() ?? return "Expected integer: $k."

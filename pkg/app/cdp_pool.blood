@@ -16,6 +16,7 @@ priv struct Spare {
     until: u64
     received: u64 = 0
     ready: bool = false
+    virgin: bool = false
 }
 
 priv fn discard_spare(mut f: Front, i: u64) needs { std.sys.Poll, std.sys.ProcSys, Sys } {
@@ -34,10 +35,14 @@ priv fn expire_spares(mut f: Front) needs { std.sys.Poll, std.sys.ProcSys, Sys }
     if (f.cfg.private_clients || f.cfg.webdriver) && !f.targets.any({ x => x.live }) {
         for s in mut f.spares { s.until = std.num.min(s.until, now + CLEANUP_NS) }
     }
+    let keep_virgin = f.cfg.pipe && !f.cfg.tool_policy.no_spare && !f.quit
     let i = f.spares.len()
     while i != 0 {
         i -= 1
-        if now >= f.spares[i].until { discard_spare(mut f, i) }
+        if now >= f.spares[i].until {
+            if keep_virgin && f.spares[i].virgin { f.spares[i].until = now + 300_000_000_000 }
+            else { discard_spare(mut f, i) }
+        }
     }
 }
 
@@ -134,7 +139,7 @@ priv fn prime_pool(mut f: Front) needs { std.sys.Host, std.os.Libc, std.sys.Proc
     let mode = if f.cfg.tool_policy.enabled { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
     let (pid, fd) = spawn_page("", ["blood-browser", mode], f.env) ?? return
     let token = std.sys.Token { raw: TAG_SPARE | TAG_TARGET }
-    f.spares.push(Spare { pid, fd, ticket: TAG_TARGET, until: std.perf.now_ns() + PARK_NS, ready: true })
+    f.spares.push(Spare { pid, fd, ticket: TAG_TARGET, until: std.perf.now_ns() + PARK_NS, ready: true, virgin: true })
     std.sys.Poll.register(mut f.poller, fd, token, std.sys.Interest.of(.Readable)) catch {
         std.sys.IoError { .. } => discard_spare(mut f,0)
     }

@@ -36,6 +36,7 @@ pub struct Engine {
     pub inline_vars: bool = false
     pub media: Media
     priv sizes: Map<u32, base.Size>
+    priv anim_nodes: Set<u32> = Set.new()
     priv font_samples:Vec<FontSample> = []
     priv sheets: Vec<Sheet>
     priv pending: UaCache = UaCache {}
@@ -307,6 +308,7 @@ pub fn Engine.release(mut e: Engine) {
     e.sheets.clear()
     e.sizes.clear()
     e.anims = Map.new()
+    e.anim_nodes = Set.new()
     e.registrations.clear()
     e.script_regs.clear()
     e.index = empty_index()

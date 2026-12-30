@@ -1,6 +1,7 @@
 namespace app
 
 priv const FRAME_TOOL: u8 = 4
+priv const FRAME_TOOL_REPLY: u8 = 5
 
 /// Safe non-secret environment variables forwarded to MCP/agent page processes
 /// so font caches (~/Library/Caches/blood-browser, XDG_CACHE_HOME), user fonts,
@@ -91,6 +92,16 @@ priv fn tool_slice(text:str,args:std.json.Value) -> str {
     "$more${text[a..b]}"
 }
 
+priv fn tool_slice_owned(move text:str,args:std.json.Value) -> str {
+    let start = std.num.min(j_num(args,"offset",0.0).to_u64(),text.len())
+    let a = text.floor_char_boundary(start)
+    let size = std.num.min(j_num(args,"limit",8000.0).to_u64(),64000)
+    let b = text.floor_char_boundary(std.num.min(a+std.num.max(size,4),text.len()))
+    if a == 0 && b == text.len() { return move text }
+    let more = if b < text.len() { "nextOffset=$b\n" } else { "" }
+    "$more${text[a..b]}"
+}
+
 priv fn tool_query(s:str) -> str {
     let b = std.bytes.Bytes.new()
     for x in octets(s) {
@@ -163,9 +174,14 @@ priv fn tool_mask(text:str,masks:Vec<str>) -> str {
     safe
 }
 
+priv fn tool_mask_owned(move text:str,masks:Vec<str>) -> str {
+    if masks.is_empty() { return move text }
+    tool_mask(text, masks)
+}
+
 priv fn tool_output(browser:ToolBrowser,move result:ToolResult) -> ToolResult {
     if browser.masks.is_empty() { return move result }
-    ToolResult { text:tool_mask(result.text,browser.masks),failed:result.failed,replay:tool_mask(result.replay,browser.masks) }
+    ToolResult { text:tool_mask(result.text,browser.masks),failed:result.failed,png:move result.png,replay:tool_mask(result.replay,browser.masks) }
 }
 
 /// Some: answer immediately. None: match the "tool" control frame by
@@ -326,7 +342,7 @@ priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,arg
         } else {
             let text = ""
             for cookie in jar_of(f,c) { text.push("${cookie.name} ${cookie.domain}${cookie.path}\n") }
-            return .Some(ToolResult { text:tool_slice(tool_mask(text,browser.masks),args) })
+            return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move text,browser.masks),args) })
         }
     }
     if name == "storage_state" {
@@ -354,7 +370,7 @@ priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,arg
                 std.os.save_atomic(path, json) catch { _ => return .Some(tool_bad("Could not write storage_state file: $path")) }
                 return .Some(ToolResult { text:"Saved storage state to $path (${json.len()} bytes)." })
             }
-            return .Some(ToolResult { text:tool_mask(json,browser.masks) })
+            return .Some(ToolResult { text:tool_mask_owned(move json,browser.masks) })
         }
     }
     if name == "tabs" {
@@ -401,7 +417,7 @@ priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,arg
         browser.tab = tab
         let _ = tool_sync_tabs(f, mut browser)
         if text == "" { text = "No tabs. Use goto or tabs open." }
-        return .Some(ToolResult { text:tool_slice(tool_mask(text,browser.masks),args),replay })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move text,browser.masks),args),replay })
     }
     let t = find_target(f,tab) ?? std.u32.MAX
     // Auto-recover transparently if the previous tab crashed or was closed.
@@ -440,5 +456,7 @@ priv fn tools_dispatch(mut f: Front,mut browser:ToolBrowser,seq:u64,name:str,arg
     let rec_part = if record { ",\"record\":true" } else { "" }
     let msg = "{\"seq\":$seq,\"name\":${q(name)}$url_part,\"timeout\":$timeout,\"strict\":$strict,\"tabs\":$tab_count$rec_part,\"args\":${args.encode()}$credential}"
     to_page(mut f,t.to_u64(),FRAME_TOOL,f.targets[t].win,msg)
+    let h = host_of(f, t.to_u64())
+    if f.targets[h].fd >= 0 && !f.targets[h].waiting { flush_page(mut f, h) }
     .None
 }

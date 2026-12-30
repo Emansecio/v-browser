@@ -57,10 +57,10 @@ priv fn mcp_name_matches(header:str,expected:str) -> bool {
     header == expected
 }
 
-priv fn mcp_headers(headers:str,method:str,params:std.json.Value,version:str) -> bool {
+priv fn mcp_headers(headers:str,method:str,target_name:str,version:str) -> bool {
     if header_of(headers,"mcp-protocol-version") != version || version == "" || header_of(headers,"mcp-method") != method { return false }
     if method is "tools/call" | "prompts/get" | "resources/read" {
-        return mcp_name_matches(header_of(headers,"mcp-name"),j_str(params,if method == "resources/read" { "uri" } else { "name" }))
+        return mcp_name_matches(header_of(headers,"mcp-name"),target_name)
     }
     true
 }
@@ -68,29 +68,36 @@ priv fn mcp_headers(headers:str,method:str,params:std.json.Value,version:str) ->
 priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     let .Ok(v) = try std.json.decode_value_bytes(bytes,64) else { mcp_error(mut f,i,"null",-32700,"Invalid JSON"); return }
     let method = j_str(v,"method")
-    let idv = j_at(v,"id")
-    let id = idv.encode()
-    let notice = v.get_view("id").is_none()
-    if method == "" || j_str(v,"jsonrpc") != "2.0" || !notice && idv.as_str().is_none() && idv.as_i64().is_none() {
+    let id_opt = v.get_view("id")
+    let notice = id_opt.is_none()
+    let id_ok = if id_opt is .Some(idv) { idv.as_str().is_some() || idv.as_i64().is_some() } else { true }
+    if method == "" || j_str(v,"jsonrpc") != "2.0" || (!notice && !id_ok) {
         mcp_error(mut f,i,"null",-32600,"Expected one JSON-RPC 2.0 message")
         return
     }
-    let params = j_at(v,"params")
-    let meta = j_at(params,"_meta")
+    let id = if id_opt is .Some(idv) { idv.encode() } else { "null" }
+    let pv_opt = v.get_view("params")
+    let mv_opt: Option<view std.json.Value> = if pv_opt is .Some(pv) { pv.get_view("_meta") } else { .None }
     let pipe = f.peers[i].pipe
     let key = if pipe { f.pipe_browser.clone() } else { header_of(headers,"mcp-session-id") }
-    let version = j_str(meta,"io.modelcontextprotocol/protocolVersion")
+    let version = if mv_opt is .Some(mv) { j_str(mv,"io.modelcontextprotocol/protocolVersion") } else { "" }
     let hv = header_of(headers,"mcp-protocol-version")
     let modern = version != "" || hv == MCP_NOW || method == "server/discover"
     if notice {
         if method == "notifications/cancelled" && mcp_index(f,key) is .Some(k) {
-            if f.browsers[k].seq != 0 && f.browsers[k].id == j_at(params,"requestId").encode() { mcp_abort(mut f,k,false) }
+            let req_id = if pv_opt is .Some(pv) {
+                if pv.get_view("requestId") is .Some(rv) { rv.encode() } else { "null" }
+            } else { "null" }
+            if f.browsers[k].seq != 0 && f.browsers[k].id == req_id { mcp_abort(mut f,k,false) }
         }
         mcp_output(mut f,i,"",202,"",false)
         return
     }
     if modern {
-        if !pipe && !mcp_headers(headers,method,params,version) {
+        let target_name = if pv_opt is .Some(pv) {
+            j_str(pv, if method == "resources/read" { "uri" } else { "name" })
+        } else { "" }
+        if !pipe && !mcp_headers(headers,method,target_name,version) {
             mcp_error(mut f,i,id,-32020,"Header mismatch: send MCP-Protocol-Version, Mcp-Method and the tool's Mcp-Name")
             return
         }
@@ -98,24 +105,32 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
             mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"requested\":${q(version)},\"supported\":[\"$MCP_NOW\",\"$MCP_PREV\"]}}}",400,"",false)
             return
         }
-        if version == "" || !j_at(meta,"io.modelcontextprotocol/clientCapabilities").is_object() {
+        let has_caps = if mv_opt is .Some(mv) {
+            if mv.get_view("io.modelcontextprotocol/clientCapabilities") is .Some(cv) { cv.is_object() } else { false }
+        } else { false }
+        if version == "" || !has_caps {
             mcp_error(mut f,i,id,-32602,"Missing request metadata: protocolVersion or clientCapabilities")
             return
         }
     }
-    if v.get_view("params").is_some() && !params.is_object() {
+    if pv_opt is .Some(pv) && !pv.is_object() {
         mcp_error(mut f,i,id,-32602,"Params must be an object")
         return
     }
-    let guide = q(MCP_GUIDE)
     if method == "server/discover" {
+        let guide = q(MCP_GUIDE)
         mcp_ok(mut f,i,id,"{\"ttlMs\":0,\"cacheScope\":\"private\",\"supportedVersions\":[\"$MCP_NOW\",\"$MCP_PREV\"],\"capabilities\":{\"tools\":{}},\"instructions\":$guide}",true)
         return
     }
     if method == "initialize" && !modern {
         if key != "" { mcp_error(mut f,i,id,-32600,"Already initialized"); return }
-        let requested = j_str(params,"protocolVersion")
-        if requested == "" || !j_at(params,"capabilities").is_object() || !j_at(params,"clientInfo").is_object() {
+        let requested = if pv_opt is .Some(pv) { j_str(pv,"protocolVersion") } else { "" }
+        let has_init = if pv_opt is .Some(pv) {
+            let c1 = if pv.get_view("capabilities") is .Some(cv) { cv.is_object() } else { false }
+            let c2 = if pv.get_view("clientInfo") is .Some(iv) { iv.is_object() } else { false }
+            c1 && c2
+        } else { false }
+        if requested == "" || !has_init {
             mcp_error(mut f,i,id,-32602,"Expected protocolVersion, capabilities and clientInfo")
             return
         }
@@ -123,6 +138,7 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
         let n = mcp_create(mut f,use) ?? { mcp_error(mut f,i,id,-32000,"Session limit",429); return }
         let token = f.browsers[n].key.clone()
         if pipe { f.pipe_browser = token.clone() }
+        let guide = q(MCP_GUIDE)
         mcp_ok(mut f,i,id,"{\"protocolVersion\":\"$use\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$MCP_INFO,\"instructions\":$guide}",false,"Mcp-Session-Id: $token\r\n")
         return
     }
@@ -136,7 +152,8 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
     }
     if method == "ping" && !modern { mcp_ok(mut f,i,id,"{}",false); return }
     if method == "tools/list" {
-        if j_has(params,"cursor") { mcp_error(mut f,i,id,-32602,"No such cursor"); return }
+        let has_cursor = if pv_opt is .Some(pv) { j_has(pv,"cursor") } else { false }
+        if has_cursor { mcp_error(mut f,i,id,-32602,"No such cursor"); return }
         let cached = if modern { f.mcp_tools_cache_modern.clone() } else { f.mcp_tools_cache.clone() }
         if cached == "" {
             let list: Vec<str> = []
@@ -153,12 +170,14 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
         return
     }
     if method != "tools/call" { mcp_error(mut f,i,id,-32601,"Method not found",if modern { 404 } else { 200 }); return }
-    let name = j_str(params,"name")
-    let raw_args = if params.get_view("arguments").is_some() { j_at(params,"arguments") } else { std.json.Value.parse("{}") ?? .Null }
+    let name = if pv_opt is .Some(pv) { j_str(pv,"name") } else { "" }
     let .Some(tool) = tool_named(name) else { mcp_error(mut f,i,id,-32602,"Unknown tool '$name'. Request tools/list.",200); return }
     if !f.cfg.tool_policy.allow.is_empty() && !f.cfg.tool_policy.allow.contains(name) { mcp_error(mut f,i,id,-32602,"Tool is not exposed.",200); return }
     let strict = f.cfg.tool_policy.strict_security
-    let args = tool_normalize(tool, raw_args, !strict)
+    let args = if pv_opt is .Some(pv) {
+        if pv.get_view("arguments") is .Some(av) { tool_normalize(tool, av, !strict) }
+        else { std.json.Value.parse("{}") ?? .Null }
+    } else { std.json.Value.parse("{}") ?? .Null }
     let why = tool_validate(tool,args,!strict)
     if why != "" { mcp_failure(mut f,i,id,why,modern); return }
     if modern && !pipe { key = j_str(args,"browser") }
@@ -180,11 +199,14 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
     f.browsers[n].generation = f.peers[i].tag
     f.browsers[n].last = std.perf.now_ns()
     f.browsers[n].deadline = web.deadline_in(j_num(args,"timeoutMs",30000.0).to_u64()+1000)
-    let progress = j_at(meta,"progressToken")
-    if progress.as_str().is_some() || progress.as_i64().is_some() {
-        f.browsers[n].progress = progress.encode()
-        let copy = f.browsers[n].clone()
-        mcp_progress(mut f,copy,0,"Running $name")
+    if mv_opt is .Some(mv) {
+        if mv.get_view("progressToken") is .Some(ptv) {
+            if ptv.as_str().is_some() || ptv.as_i64().is_some() {
+                f.browsers[n].progress = ptv.to_owned().encode()
+                let copy = f.browsers[n].clone()
+                mcp_progress(mut f,copy,0,"Running $name")
+            }
+        }
     }
     let browser = std.mem.replace(mut f.browsers[n].browser, ToolBrowser { context:"" })
     let immediate = tools_dispatch(mut f,mut browser,seq,name,args,false)
@@ -240,6 +262,16 @@ priv fn mcp_tool_reply(mut f: Front,t:u64,v:std.json.Value) needs { std.sys.Host
     for k in 0..f.browsers.len() {
         if f.browsers[k].seq == seq && f.browsers[k].browser.active == f.targets[t].id {
             mcp_done(mut f,k,ToolResult { text:j_str(v,"text"),failed:j_bool(v,"failed",false),png:j_str(v,"png") })
+            return
+        }
+    }
+}
+
+priv fn mcp_tool_reply_raw(mut f: Front,t:u64,seq:u64,move res:ToolResult) needs { std.sys.Host, Sys } {
+    if seq == 0 { return }
+    for k in 0..f.browsers.len() {
+        if f.browsers[k].seq == seq && f.browsers[k].browser.active == f.targets[t].id {
+            mcp_done(mut f,k,move res)
             return
         }
     }

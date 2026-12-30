@@ -202,18 +202,38 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
     let step = rt.host.slots.event.at[i].path[pos]
     let at_target = pos == 0 || step.invocation == step.target
     if !capture && !at_target && !Event_bubbles(rt, h) { return }
-    let target = wrap(mut rt, step.target)
-    let related = wrap(mut rt, step.related)
-    rt.host.slots.event.at[i].target = target
-    rt.host.slots.event.at[i].related = related
-    if rt.host.slots.event.at[i].stopped { return }
+    if rt.host.slots.event.at[i].stopped {
+        if pos == 0 {
+            let target = wrap(mut rt, step.target)
+            let related = wrap(mut rt, step.related)
+            rt.host.slots.event.at[i].target = target
+            rt.host.slots.event.at[i].related = related
+        }
+        return
+    }
     if on_atom is .Some(a) { sync_handler_atom(mut rt, step.invocation, prop, a) }
     if Event_is_trusted(rt, h) && (name is "animationstart" | "animationiteration" | "animationend" | "transitionend") {
         let old = legacy_type([], name, true)
         sync_handler(mut rt, step.invocation, handler_property(old))
     }
-    let .Some(k) = rt.host.events.index.lookup(event_key(step.invocation)) else { return }
-    let current = wrap(mut rt, step.invocation)
+    let listener_slot = rt.host.events.index.lookup(event_key(step.invocation))
+    if listener_slot.is_none() {
+        if pos == 0 {
+            let target = wrap(mut rt, step.target)
+            let related = wrap(mut rt, step.related)
+            rt.host.slots.event.at[i].target = target
+            rt.host.slots.event.at[i].related = related
+        }
+        return
+    }
+    let .Some(k) = listener_slot else { return }
+    let target = if pos > 0 && step.target == rt.host.slots.event.at[i].path[pos - 1].target && !rt.host.slots.event.at[i].target.is_undefined() {
+        rt.host.slots.event.at[i].target
+    } else { wrap(mut rt, step.target) }
+    let related = if step.related.cls == 0 { js.NULL } else { wrap(mut rt, step.related) }
+    rt.host.slots.event.at[i].target = target
+    rt.host.slots.event.at[i].related = related
+    let current = if step.invocation == step.target { target } else { wrap(mut rt, step.invocation) }
     rt.host.slots.event.at[i].current = current
     rt.host.slots.event.at[i].pos = pos
     rt.host.slots.event.at[i].phase = if at_target { 2 } else if capture { 1 } else { 3 }

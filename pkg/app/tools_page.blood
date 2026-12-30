@@ -2,6 +2,36 @@
 /// timer is resumed on the next turn; never nest the page pump.
 namespace app
 
+priv struct ToolRef {
+    frame: u32
+    node_ix: u32
+    frame_id: str
+    loader: str
+}
+
+priv fn contains_ascii_ci(hay: str, needle_lower: str) -> bool {
+    let h: [u8] = hay
+    let n: [u8] = needle_lower
+    if n.is_empty() { return true }
+    if h.len() < n.len() { return false }
+    let first = n[0]
+    let end = h.len() - n.len() + 1
+    for i in 0..end {
+        let c = h[i]
+        let lo = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if lo == first {
+            let ok = true
+            for j in 1..n.len() {
+                let d = h[i + j]
+                let dlo = if d >= 'A' && d <= 'Z' { d + 32 } else { d }
+                if dlo != n[j] { ok = false; break }
+            }
+            if ok { return true }
+        }
+    }
+    false
+}
+
 priv struct ToolPage {
     seq: u64 = 0
     ever_used: bool = false
@@ -17,8 +47,7 @@ priv struct ToolPage {
     batch_log: Vec<str> = []
     batch_waiting: bool = false
     batch_step_deadline_for: u64 = std.u64.MAX
-    refs: Vec<(u32,str)> = []
-    numbers: Map<str,u64> = Map.new()
+    refs: Vec<ToolRef> = []
     before: u64 = 0
     before_fp: u64 = 0
     url: str = ""
@@ -46,20 +75,21 @@ priv struct ToolPage {
     same_action_streak: u32 = 0
     last_error_sig: str = ""
     error_streak: u32 = 0
-    // Baseline for snapshot({ delta: true }).
+    // Baseline for snapshot({ delta: true }). Parsed structures are built lazily only on non-trivial diffs.
     snap_loader: str = ""
     snap_frame: u64 = std.u64.MAX
     snap_selector: str = ""
+    snap_elems_raw: str = ""
+    snap_elems_parsed: bool = false
     snap_elems: Map<str, str> = Map.new()
     snap_elem_order: Vec<str> = []
     snap_elems_truncated: bool = false
-    snap_md_hash: u64 = 0
+    snap_md_raw: str = ""
+    snap_md_parsed: bool = false
     snap_md_lines: Vec<str> = []
 }
 
-priv fn tool_frames_fp(c: Cdp, mut p: web.Page, args: std.json.Value) -> u64 {
-    let has_f = j_has(args, "frame")
-    let only_f = j_num(args, "frame", 0.0).to_u64()
+priv fn tool_frames_fp_opt(c: Cdp, mut p: web.Page, has_f: bool, only_f: u64) -> u64 {
     let fp: u64 = 14695981039346656037
     for i in 0..c.frames.len() {
         if !c.frames[i].live || c.frames[i].worker != 0 { continue }
@@ -71,10 +101,8 @@ priv fn tool_frames_fp(c: Cdp, mut p: web.Page, args: std.json.Value) -> u64 {
     fp
 }
 
-priv fn tool_fnv64(s: str) -> u64 {
-    let h: u64 = 14695981039346656037
-    for b in octets(s) { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
-    h
+priv fn tool_frames_fp(c: Cdp, mut p: web.Page, args: std.json.Value) -> u64 {
+    tool_frames_fp_opt(c, mut p, j_has(args, "frame"), j_num(args, "frame", 0.0).to_u64())
 }
 
 priv fn tool_press_in_doc(mut p: web.Page, doc: u32, key: str) fails { DriverError } {
@@ -144,8 +172,8 @@ priv fn tool_scroll_bounds(mut p: web.Page) -> (i32, i32) {
     (max_x, max_y)
 }
 
-priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
-    let seq = j_at(v,"seq").as_u64() ?? return
+priv fn tool_enter(mut c:Cdp,mut p:web.Page,move v:std.json.Value) {
+    let seq = if v.get_view("seq") is .Some(sv) { sv.as_u64() ?? return } else { return }
     if j_bool(v,"cancel",false) {
         if c.tools.seq == seq {
             tool_release(mut c,mut p)
@@ -164,11 +192,9 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
     if hidden != "" && !c.tools.masks.contains(hidden) { c.tools.masks.push(hidden) }
     let timeout_ms = j_num(v,"timeout",30000.0).to_u64()
     c.tools.deadline = web.deadline_in(timeout_ms)
-    let args = j_at(v,"args")
     let name = j_str(v,"name")
     let mutates = name is "click" | "fill" | "select" | "check" | "press" | "scroll" | "upload" | "wait" | "goto" | "search" | "navigate" | "act"
-    c.tools.name = name
-    c.tools.message = v.clone()
+    c.tools.name = name.clone()
     c.tools.acted = false
     c.tools.ready = 0
     c.tools.replay = ""
@@ -179,11 +205,18 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
     c.tools.retry_doc_version = 0
     if mutates {
         let def_wait = if c.config.action_timeout_ms > 0 { c.config.action_timeout_ms.to_f64() } else { 3000.0 }
-        let wait_ms = j_num(args,"waitMs",def_wait).to_u64()
+        let wait_ms = if v.get_view("args") is .Some(av) { j_num(av,"waitMs",def_wait).to_u64() } else { def_wait.to_u64() }
         c.tools.action_deadline = std.num.min(c.tools.deadline, web.deadline_in(wait_ms))
         c.tools.url = c.frames[0].url.clone()
         c.tools.before = p.host.doc.version
-        c.tools.before_fp = tool_frames_fp(c, mut p, args)
+        if name is "click" | "fill" | "select" | "check" | "press" {
+            let (has_f, only_f) = if v.get_view("args") is .Some(av) {
+                (j_has(av, "frame"), j_num(av, "frame", 0.0).to_u64())
+            } else { (false, 0u64) }
+            c.tools.before_fp = tool_frames_fp_opt(c, mut p, has_f, only_f)
+        } else {
+            c.tools.before_fp = 0
+        }
         c.tools.batch_index = 0
         c.tools.batch_log = []
         c.tools.batch_waiting = false
@@ -194,12 +227,23 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,v:std.json.Value) {
         c.tools.cached_step_tool = ""
         c.tools.cached_step_args = .Null
     }
+    c.tools.message = move v
 }
 
 priv fn tool_send(mut c:Cdp,result:ToolResult) {
-    let replay_part = if c.tools.replay != "" { ",\"replay\":${q(c.tools.replay)}" } else { "" }
-    let png_part = if result.png != "" { ",\"png\":\"${result.png}\"" } else { "" }
-    c.tell_front("{\"op\":\"tool\"$replay_part,\"seq\":${c.tools.seq},\"failed\":${result.failed},\"text\":${q(result.text)}$png_part}")
+    let body_len = 21 + result.text.len() + result.png.len() + c.tools.replay.len()
+    c.tx.reserve(FRAME_HEAD + body_len)
+    c.tx.push_u32_le((5 + body_len).to_u32())
+    c.tx.push_byte(FRAME_TOOL_REPLY)
+    c.tx.push_u32_le(c.win)
+    c.tx.push_u64_le(c.tools.seq)
+    c.tx.push_byte(if result.failed { 1u8 } else { 0u8 })
+    c.tx.push_u32_le(result.text.len().to_u32())
+    c.tx.push_u32_le(result.png.len().to_u32())
+    c.tx.push_u32_le(c.tools.replay.len().to_u32())
+    c.tx.push_str(result.text)
+    c.tx.push_str(result.png)
+    c.tx.push_str(c.tools.replay)
     c.tools.seq = 0
     c.tools.message = .Null
     c.tools.cached_step_args = .Null
@@ -265,11 +309,12 @@ priv fn tool_turn(mut c:Cdp,mut p:web.Page) needs { std.tasks.Tasks } {
 /// Read-only detector for human-verification / CAPTCHA interstitials so agents
 /// stop retrying in loops and either use an official API or ask the user.
 priv fn tool_interstitial_alert(p:web.Page) -> str {
-    let lo_title = lower_ascii(p.title().trim())
-    let title_hit = lo_title == "just a moment..."
-        || lo_title == "attention required! | cloudflare"
-        || lo_title.starts_with("checking your browser")
-        || lo_title == "access to this page has been denied"
+    let raw_title = p.title()
+    let tview: view str = raw_title.trim_view()
+    let title_hit = std.text.eq_ignore_ascii_case(tview, "just a moment...")
+        || std.text.eq_ignore_ascii_case(tview, "attention required! | cloudflare")
+        || (tview.len() >= 21 && tview.is_char_boundary(21) && std.text.eq_ignore_ascii_case(tview[..21], "checking your browser"))
+        || std.text.eq_ignore_ascii_case(tview, "access to this page has been denied")
     let d: view dom.Document = p.host.doc
     let dom_hit = false
     if !title_hit {
@@ -277,16 +322,36 @@ priv fn tool_interstitial_alert(p:web.Page) -> str {
         let limit = if n > 400 { 400 } else { n }
         for i in 0..limit {
             let nid = base.NodeId { ix: i.to_u32() }
-            if !(d.at(nid).kind is .Element) { continue }
-            let id = lower_ascii(attr_text(d, nid, "id"))
-            if id is "challenge-running" | "cf-challenge-running" | "px-captcha" { dom_hit = true; break }
-            let cls = lower_ascii(attr_text(d, nid, "class"))
-            if cls.contains("cf-turnstile") || cls.contains("g-recaptcha") || cls.contains("h-captcha") { dom_hit = true; break }
-            if tag_of(d, nid) == "iframe" {
-                let src = lower_ascii(attr_text(d, nid, "src"))
-                if src.contains("challenges.cloudflare.com") || src.contains("captcha-delivery.com") || src.contains("hcaptcha.com/captcha") || src.contains("recaptcha/api2") {
+            let node: view dom.Node = d.at(nid)
+            if !(node.kind is .Element) { continue }
+            if node.id != base.NO_ATOM {
+                let id_txt: view str = d.atoms.text(node.id)
+                if std.text.eq_ignore_ascii_case(id_txt, "challenge-running")
+                    || std.text.eq_ignore_ascii_case(id_txt, "cf-challenge-running")
+                    || std.text.eq_ignore_ascii_case(id_txt, "px-captcha") {
                     dom_hit = true
                     break
+                }
+            }
+            for cls_atom in node.classes {
+                let cls_txt: view str = d.atoms.text(cls_atom)
+                if contains_ascii_ci(cls_txt, "cf-turnstile")
+                    || contains_ascii_ci(cls_txt, "g-recaptcha")
+                    || contains_ascii_ci(cls_txt, "h-captcha") {
+                    dom_hit = true
+                    break
+                }
+            }
+            if dom_hit { break }
+            if node.name == base.atom.IFRAME {
+                if d.attr(nid, base.atom.SRC) is .Some(src) {
+                    if contains_ascii_ci(src, "challenges.cloudflare.com")
+                        || contains_ascii_ci(src, "captcha-delivery.com")
+                        || contains_ascii_ci(src, "hcaptcha.com/captcha")
+                        || contains_ascii_ci(src, "recaptcha/api2") {
+                        dom_hit = true
+                        break
+                    }
                 }
             }
         }
@@ -305,20 +370,26 @@ priv fn tool_summary(mut c:Cdp,mut p:web.Page,partial_load:bool) -> str {
     }
     let scroll_moved = c.tools.name == "scroll" && (p.host.view.scroll.x.to_i32() != c.tools.scroll_before_x || p.host.view.scroll.y.to_i32() != c.tools.scroll_before_y)
     let dom_mutated = if c.tools.name is "click" | "fill" | "select" | "check" | "press" {
-        tool_frames_fp(c, mut p, j_at(c.tools.message, "args")) != c.tools.before_fp
+        let (has_f, only_f) = if c.tools.message.get_view("args") is .Some(av) {
+            (j_has(av, "frame"), j_num(av, "frame", 0.0).to_u64())
+        } else { (false, 0u64) }
+        tool_frames_fp_opt(c, mut p, has_f, only_f) != c.tools.before_fp
     } else {
         c.tools.before != p.host.doc.version
     }
     let changed = url != c.tools.url || dom_mutated || scroll_moved
     let action = if url != c.tools.url { "Navigated" } else if dom_mutated { "DOM changed" } else if scroll_moved { "Scrolled" } else { "No navigation" }
     let detail = match c.tools.name {
-        "fill" => "Field replaced", "select" => "Option selected", "check" => if j_bool(j_at(c.tools.message,"args"),"checked",true) { "Checked" } else { "Unchecked" }
+        "fill" => "Field replaced", "select" => "Option selected", "check" => {
+            let checked = if c.tools.message.get_view("args") is .Some(av) { j_bool(av,"checked",true) } else { true }
+            if checked { "Checked" } else { "Unchecked" }
+        }
         "press" => "Key sent", "hover" => "Pointer moved"
         "scroll" => {
             let (max_x, max_y) = tool_scroll_bounds(mut p)
             let cur_x = p.host.view.scroll.x.to_i32()
             let cur_y = p.host.view.scroll.y.to_i32()
-            let req_y = j_num(j_at(c.tools.message,"args"),"y",500.0)
+            let req_y = if c.tools.message.get_view("args") is .Some(av) { j_num(av,"y",500.0) } else { 500.0 }
             let edge = if !scroll_moved {
                 if max_y <= 0 && max_x <= 0 { " (page fits in viewport — nothing to scroll)" }
                 else if cur_y >= max_y - 2 && req_y > 0.0 { " (already at page bottom — cannot scroll further down)" }
@@ -345,7 +416,8 @@ priv fn tool_summary(mut c:Cdp,mut p:web.Page,partial_load:bool) -> str {
     }
     if c.tools.name is "click" | "fill" | "select" | "check" | "press" | "scroll" {
         if !changed {
-            let sig = "${c.tools.name}:${j_at(c.tools.message,"args").encode()}@$url"
+            let encoded_args = if c.tools.message.get_view("args") is .Some(av) { av.encode() } else { "null" }
+            let sig = "${c.tools.name}:$encoded_args@$url"
             if sig == c.tools.last_action_sig { c.tools.same_action_streak += 1 }
             else { c.tools.last_action_sig = sig; c.tools.same_action_streak = 1 }
             if c.tools.same_action_streak >= 2 {
@@ -400,12 +472,12 @@ priv fn snap_ref_alive(c: Cdp, mut p: web.Page, key: str) -> bool {
     if !key.starts_with("e") { return false }
     let n = std.num.parse_u64(key[1..]) ?? 0
     if n == 0 || n > c.tools.refs.len() { return false }
-    let r: view (u32, str) = c.tools.refs[n - 1]
-    if r.0 >= c.frames.len() || !c.frames[r.0].live || c.frames[r.0].worker != 0 { return false }
-    let doc = c.frames[r.0].doc
+    let r: view ToolRef = c.tools.refs[n - 1]
+    if r.frame >= c.frames.len() || !c.frames[r.frame].live || c.frames[r.frame].worker != 0 { return false }
+    let doc = c.frames[r.frame].doc
     let prev = p.host.at
     p.host.enter(doc)
-    let ok = match try known_node(c, p.host.doc, r.0, r.1, false) {
+    let ok = match try known_tool_node(c, p.host.doc, r) {
         .Ok(node) => web.connected(p.host.doc, node)
         .Err(_) => false
     }
@@ -464,7 +536,7 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     if !child_frames.is_empty() {
         out.push("Frames: ${std.text.join(child_frames, " ")} (pass frame:N to target)\n")
     }
-    if (p.host.doc.atoms.find("dialog").is_some() || p.host.doc.atoms.find("aria-modal").is_some())
+    if (p.host.doc.has_tag(base.atom.DIALOG) || p.host.doc.atoms.find("aria-modal").is_some())
         && (try css.parse_selector("dialog[open], [aria-modal=\"true\"]")) is .Ok(msel) {
         let modals = css.query(p.host.doc, p.host.doc.root, msel, true)
         for m in modals {
@@ -472,8 +544,8 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
             let vis = false
             for b in boxes { if b.w > 0.5 && b.h > 0.5 { vis = true; break } }
             if !vis { continue }
-            let al = attr_text(p.host.doc, m, "aria-label")
-            let summary = if al != "" { al } else { base.own(web.collapse(p.host.doc.text_content(m)).trim()) }
+            let al = p.host.doc.attr(m, base.atom.ARIA_LABEL) ?? ""
+            let summary = if al != "" { base.own(al) } else { base.own(web.collapse(p.host.doc.text_content(m)).trim()) }
             out.push("Modal/Dialog open: ${tool_short(summary, 140)}\n")
             break
         }
@@ -481,11 +553,9 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     let js_errs: u64 = 0
     for entry in c.past { if entry.method == "Runtime.exceptionThrown" { js_errs += 1 } }
     let net_errs: u64 = 0
-    for id in c.net.reqs.keys_view() {
-        if c.net.reqs.get_view(id) is .Some(rec) {
-            let status: u16 = if rec.head is .Some(hd) { hd.status } else { 0 }
-            if rec.failed || status >= 400 { net_errs += 1 }
-        }
+    for rec in c.net.reqs.values_view() {
+        let status: u16 = if rec.head is .Some(hd) { hd.status } else { 0 }
+        if rec.failed || status >= 400 { net_errs += 1 }
     }
     if js_errs > 0 || net_errs > 0 {
         out.push("Alerts: $js_errs JS error(s), $net_errs failed network request(s) (call console/network for details)\n")
@@ -502,39 +572,56 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     let elems = tool_tree(mut c,mut p,"elements",elem_args,3500)?
     let has_elems = elems != "No matches. Check tree or try a different locator."
     let now_trunc = has_elems && elems.len() > 3500
-    let trimmed_elems = if !has_elems { "" } else if now_trunc { "${elems[..elems.floor_char_boundary(3500)]}...\n" } else { elems }
-    let (cur_map, cur_order) = snap_parse_elems(trimmed_elems)
+    let trimmed_elems = if !has_elems { "" } else if now_trunc { "${elems[..elems.floor_char_boundary(3500)]}...\n" } else { move elems }
 
     p.host.enter(target_doc)
     let md = tool_read(mut p,"markdown",args)?
-    let md_hash = tool_fnv64(md)
-    let cur_lines = snap_split_lines(md)
 
     if can_delta {
-        let ediff: Vec<str> = []
-        for k in cur_order {
-            let line = cur_map.lookup(k) ?? ""
-            match c.tools.snap_elems.lookup(k) {
-                .None => ediff.push("+ $line")
-                .Some(prev) => if prev != line { ediff.push("~ $line") }
-            }
-        }
         let check_live = c.tools.snap_elems_truncated || now_trunc
-        for k in c.tools.snap_elem_order {
-            if !cur_map.contains_str(k) {
-                if !check_live || !snap_ref_alive(c, mut p, k) {
-                    ediff.push("- $k")
-                }
-            }
-        }
-        if ediff.is_empty() {
+        if !check_live && trimmed_elems == c.tools.snap_elems_raw {
             out.push("\nElements: (unchanged)\n")
         } else {
-            out.push("\nElements Changed:\n${std.text.join(ediff, "\n")}\n")
+            if !c.tools.snap_elems_parsed {
+                let (pm, po) = snap_parse_elems(c.tools.snap_elems_raw)
+                c.tools.snap_elems = move pm
+                c.tools.snap_elem_order = move po
+            }
+            let (cur_map, cur_order) = snap_parse_elems(trimmed_elems)
+            let ediff: Vec<str> = []
+            for k in cur_order {
+                let line = cur_map.lookup(k) ?? ""
+                match c.tools.snap_elems.lookup(k) {
+                    .None => ediff.push("+ $line")
+                    .Some(prev) => if prev != line { ediff.push("~ $line") }
+                }
+            }
+            for k in c.tools.snap_elem_order {
+                if !cur_map.contains_str(k) {
+                    if !check_live || !snap_ref_alive(c, mut p, k) {
+                        ediff.push("- $k")
+                    }
+                }
+            }
+            if ediff.is_empty() {
+                out.push("\nElements: (unchanged)\n")
+            } else {
+                out.push("\nElements Changed:\n${std.text.join(ediff, "\n")}\n")
+            }
+            c.tools.snap_elems = move cur_map
+            c.tools.snap_elem_order = move cur_order
+            c.tools.snap_elems_parsed = true
         }
-        if md_hash == c.tools.snap_md_hash {
+        c.tools.snap_elems_raw = move trimmed_elems
+        c.tools.snap_elems_truncated = now_trunc
+
+        if md == c.tools.snap_md_raw {
             out.push("\nContent: (unchanged)\n")
         } else {
+            if !c.tools.snap_md_parsed {
+                c.tools.snap_md_lines = snap_split_lines(c.tools.snap_md_raw)
+            }
+            let cur_lines = snap_split_lines(md)
             let prev_set: Set<str> = Set.new()
             for l in c.tools.snap_md_lines { let _ = prev_set.insert(l.clone()) }
             let cur_set: Set<str> = Set.new()
@@ -554,6 +641,9 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
             } else {
                 out.push("\nContent Changes:\n${std.text.join(cdiff, "\n")}\n")
             }
+            c.tools.snap_md_lines = move cur_lines
+            c.tools.snap_md_parsed = true
+            c.tools.snap_md_raw = move md
         }
     } else {
         if has_elems {
@@ -562,17 +652,17 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
         if md != "" {
             out.push("\nContent:\n$md")
         }
+        // Defer parsing/splitting until a follow-up snapshot({ delta: true }) actually needs a diff.
+        c.tools.snap_loader = loader
+        c.tools.snap_frame = f_ix
+        c.tools.snap_selector = sel
+        c.tools.snap_elems_raw = move trimmed_elems
+        c.tools.snap_elems_parsed = false
+        c.tools.snap_elems_truncated = now_trunc
+        c.tools.snap_md_raw = move md
+        c.tools.snap_md_parsed = false
     }
 
-    // Always refresh baseline so subsequent snapshot({ delta: true }) calls chain cleanly.
-    c.tools.snap_loader = loader
-    c.tools.snap_frame = f_ix
-    c.tools.snap_selector = sel
-    c.tools.snap_elems = cur_map
-    c.tools.snap_elem_order = cur_order
-    c.tools.snap_elems_truncated = now_trunc
-    c.tools.snap_md_hash = md_hash
-    c.tools.snap_md_lines = cur_lines
     p.host.enter(p.top)
     out
 }
@@ -659,13 +749,12 @@ priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { 
         let idx = c.tools.batch_index
         if c.tools.cached_step_idx != idx {
             let .Some(step_view) = steps.at_view(idx) else { fail invalid_arg("Step ${idx + 1} missing.") }
-            let raw_step = step_view.clone()
-            if !raw_step.is_object() { fail invalid_arg("Step ${idx + 1} must be a JSON object.") }
-            let st_name = j_str(raw_step,"tool")
-            if st_name == "" { st_name = j_str(raw_step,"action") }
+            if !step_view.is_object() { fail invalid_arg("Step ${idx + 1} must be a JSON object.") }
+            let st_name = j_str(step_view,"tool")
+            if st_name == "" { st_name = j_str(step_view,"action") }
             let .Some(t) = tool_named(st_name) else { fail invalid_arg("Step ${idx + 1}: unknown tool '$st_name'.") }
             c.tools.cached_step_tool = st_name
-            c.tools.cached_step_args = tool_normalize(t, raw_step, !c.tools.strict_security)
+            c.tools.cached_step_args = tool_normalize(t, step_view, !c.tools.strict_security)
             c.tools.cached_step_idx = idx
         }
         let step_tool = c.tools.cached_step_tool.clone()
@@ -799,7 +888,7 @@ priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { 
         let snap = tool_snapshot(mut c,mut p,.Null)?
         summary.push("\n\n$snap")
     }
-    .Some(ToolResult { text:tool_slice(tool_mask(summary,c.tools.masks),args) })
+    .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move summary,c.tools.masks),args) })
 }
 
 priv fn tool_history(mut c:Cdp,mut p:web.Page,action:str) needs { std.tasks.Tasks } fails { DriverError } {
@@ -823,7 +912,8 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
         return tool_batch_step(mut c,mut p)?
     }
     if c.tools.acted {
-        let dom_only = c.tools.name == "goto" && lower_ascii(j_str(j_at(c.tools.message,"args"),"waitUntil")) == "domcontentloaded"
+        let wait_until = if c.tools.message.get_view("args") is .Some(av) { j_str(av, "waitUntil") } else { "" }
+        let dom_only = c.tools.name == "goto" && std.text.eq_ignore_ascii_case(wait_until, "domcontentloaded")
         let (done, partial) = tool_load_settled(mut c, dom_only)
         if !done { return .None }
         if c.tools.file { return .Some(ToolResult { text:"Download requested. Check the configured download folder." }) }
@@ -850,10 +940,10 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
         return .None
     }
     if name == "console" {
-        return .Some(ToolResult { text:tool_slice(tool_mask(tool_console(mut c,args),c.tools.masks),args) })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(tool_console(mut c,args),c.tools.masks),args) })
     }
     if name == "network" {
-        return .Some(ToolResult { text:tool_slice(tool_mask(tool_network(mut c,args),c.tools.masks),args) })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(tool_network(mut c,args),c.tools.masks),args) })
     }
     if c.tools.record && j_has(args,"ref") && c.tools.replay == "" {
         let found = try tool_ref(c,mut p,args)
@@ -875,17 +965,17 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
     if !frame_live && !may_wait_frame { fail no_frame() }
     if name == "snapshot" {
         let text = tool_snapshot(mut c,mut p,args)?
-        return .Some(ToolResult { text:tool_slice(tool_mask(text,c.tools.masks),args) })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move text,c.tools.masks),args) })
     }
     if name == "evaluate" { return tool_eval(mut c,mut p,f.to_u32(),args)? }
     if name is "markdown" | "links" | "html" | "structured_data" | "extract" {
         p.host.enter(c.frames[f].doc)
         let text = tool_read(mut p,name,args)?
-        return .Some(ToolResult { text:tool_slice(tool_mask(text,c.tools.masks),args) })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move text,c.tools.masks),args) })
     }
     if name is "tree" | "find" | "elements" | "forms" {
         let text = tool_tree(mut c,mut p,name,args)?
-        return .Some(ToolResult { text:tool_slice(tool_mask(text,c.tools.masks),args) })
+        return .Some(ToolResult { text:tool_slice_owned(tool_mask_owned(move text,c.tools.masks),args) })
     }
     let target = tool_has_locator(args)
     if name == "wait" {
@@ -907,9 +997,12 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
                 }
             }
         } else if !j_has(args,"ms") { fail invalid_arg("Provide a locator to wait for, or ms.") }
-        c.tools.acted = true
-        c.tools.retry_doc_version = 0
         let delay = j_num(args,"ms",0.0).to_u64()
+        c.tools.retry_doc_version = 0
+        if delay == 0 && c.nav.is_none() && !c.frames[0].loading && c.downloads.is_empty() && !c.tools.file {
+            return .Some(ToolResult { text:tool_summary(mut c,mut p,false) })
+        }
+        c.tools.acted = true
         if delay != 0 { c.tools.ready = web.deadline_in(delay) }
         return .None
     }
@@ -1004,7 +1097,7 @@ priv fn tool_eval(mut c:Cdp,mut p:web.Page,f:u32,args:std.json.Value) -> Option<
     let r = try tool_js(mut p.runtimes[h.ix],mut c.tools.waiting,ctx,args)
     p.close_heap(h)
     match r {
-        .Ok(.Some(text)) => .Some(ToolResult { text:tool_slice(text,args) })
+        .Ok(.Some(text)) => .Some(ToolResult { text:tool_slice_owned(move text,args) })
         .Ok(.None) => .None
         .Err(e) => fail script_error(e.message)
     }
@@ -1024,8 +1117,14 @@ priv fn tool_js(mut rt:js.Runtime,mut pending:Option<(u32,js.Root)>,ctx:u32,args
         value = rt.eval_script(j_str(args,"expression"),"<evaluate>") catch {
             js.Throw { v } => fail script_error(tool_short(rt.format_uncaught(v),512))
         }
-        if value.is_object() && is_thenable(mut rt,value) {
-            if wait_for(mut rt,value) is .Wait(root) { pending = .Some((ctx,root)); return .None }
+        if value.is_object() {
+            // Fast single-turn path for an already-fulfilled native Promise with no queued microtasks.
+            if rt.class_of(value) == js.CLASS_PROMISE && rt.hidden(value, 0).bits == 1 && rt.jobs.is_empty() && !rt.host.database_commit_pending() {
+                rt.set_hidden(value, 4, js.TRUE)
+                value = rt.hidden(value, 1)
+            } else if is_thenable(mut rt,value) {
+                if wait_for(mut rt,value) is .Wait(root) { pending = .Some((ctx,root)); return .None }
+            }
         }
     }
     let out = std.bytes.Bytes.new()

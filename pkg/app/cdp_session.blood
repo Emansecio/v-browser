@@ -121,6 +121,11 @@ priv fn maybe_run(mut f: Front, t: u32) needs { std.sys.Poll, Sys } {
 }
 
 priv fn changed(mut f: Front, t: u32, kind: SessKind) needs { std.sys.Poll, Sys } {
+    let any = false
+    for s in 1..f.sessions.len() {
+        if f.sessions[s].live && f.sessions[s].discover { any = true; break }
+    }
+    if !any { return }
     let info = target_info(f, t, kind)
     for s in 1..f.sessions.len() {
         if f.sessions[s].live && f.sessions[s].discover && advertises(f.targets[t],f.sessions[s].seen,kind) && sees(f, f.sessions[s].peer, f.targets[t].ctx) {

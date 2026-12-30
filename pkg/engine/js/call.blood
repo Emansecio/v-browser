@@ -123,22 +123,39 @@ priv fn record_hit(mut rt: Runtime, n: u32) {
 
 /// Nothing is collected while `f` runs, so the caller may hold values in variables.
 pub fn Runtime.call(mut rt: Runtime, f: Value, this: Value, args: [Value]) -> Value fails { Throw } {
-    let v = call_leaf(mut rt, f, args)
+    let v = call_leaf(mut rt, f, this, args)
     if !v.is_empty() { return v }
     apply(mut rt, f, this, args, UNDEFINED)?
 }
 
-/// A native looping over callbacks already protects its inputs. For a proven numeric leaf there are no
-/// allocations, coercions or handlers. EMPTY when `f` isn't one, or not for these arguments.
+/// A native looping over callbacks already protects its inputs. For a proven numeric leaf or straight-line
+/// inline expression there are no allocations, coercions or handlers. EMPTY when `f` isn't one, or not for these arguments.
 @inline
-priv fn call_leaf(mut rt: Runtime, f: Value, args: [Value]) -> Value {
-    if rt.no_gc != 0 && rt.depth != 0 && rt.class_of(f) == CLASS_FUNCTION && rt.fuel > 0 &&
+priv fn call_leaf(mut rt: Runtime, f: Value, this: Value, args: [Value]) -> Value {
+    if rt.no_gc != 0 && rt.depth != 0 && rt.class_of(f) == CLASS_FUNCTION &&
         !rt.terminated && !rt.out_of_memory && rt.depth < rt.max_depth && rt.frames.len() < 16384 {
         let n = rt.hidden(f, 0).ix()
         let leaf = rt.funcs[n].leaf
-        if leaf != 0 && rt.top.to_u64() + args.len() + 2 + rt.funcs[n].regs.to_u64() <= rt.max_stack {
-            let v = leaf_value(leaf, args)
-            if !v.is_empty() { record_hit(mut rt, n); rt.fuel -= 1; return v }
+        let has_expr = rt.funcs[n].expression.op != 0 && rt.units[rt.funcs[n].unit].realm == rt.realm
+        if leaf != 0 || has_expr {
+            if rt.fuel <= 0 {
+                if rt.gc_stress || (try rt.poll()).is_err() { return EMPTY }
+                rt.refuel()
+            }
+            let top = rt.top
+            let need = args.len() + 2
+            if top.to_u64() + need + rt.funcs[n].regs.to_u64() <= rt.max_stack {
+                if leaf != 0 {
+                    let v = leaf_value(leaf, args)
+                    if !v.is_empty() { record_hit(mut rt, n); rt.fuel -= 1; return v }
+                } else if top.to_u64() + need <= rt.stack.len() {
+                    rt.stack[top] = f
+                    rt.stack[top + 1] = this
+                    for k in 0..args.len() { rt.stack[top + 2 + k.to_u32()] = args[k] }
+                    let v = inline_expr(mut rt, n, f, top, args.len().to_u32())
+                    if !v.is_empty() { record_hit(mut rt, n); rt.fuel -= 1; return v }
+                }
+            }
         }
     }
     EMPTY
@@ -156,7 +173,7 @@ pub fn Runtime.call_open(mut rt: Runtime, f: Value, this: Value, args: [Value]) 
 /// runtime's stack or in objects there. Garbage of one turn can then go during the next. Without effect
 /// when somebody else is waiting between the native and the script before it.
 pub fn Runtime.call_rooted(mut rt: Runtime, f: Value, this: Value, args: [Value]) -> Value fails { Throw } {
-    let v = call_leaf(mut rt, f, args)
+    let v = call_leaf(mut rt, f, this, args)
     if !v.is_empty() { return v }
     if rt.no_gc != rt.entry.level + 1 { return apply(mut rt, f, this, args, UNDEFINED)? }
     rt.no_gc -= 1

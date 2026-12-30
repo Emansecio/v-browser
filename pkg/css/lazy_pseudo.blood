@@ -45,6 +45,7 @@ pub fn Engine.ask_pseudo(mut e: Engine, mut doc: dom.Document, mut st: Styles, n
         if st.pseudos.remove((n.ix, q)) is .Some(id) { pseudos.push((q, id)) }
         if st.bases.remove((n.ix, q)) is .Some(id) { bases.push((q, id)) }
     }
+    if n.ix.to_u64() < st.pseudo_bits.len() { st.pseudo_bits[n.ix.to_u64()] = 0 }
     st.of_node[n.ix] = NO_STYLE
     st.prints[n.ix] = Print {}
     // What was made before for the like of it lacks this pseudo-element too.
@@ -56,7 +57,8 @@ pub fn Engine.ask_pseudo(mut e: Engine, mut doc: dom.Document, mut st: Styles, n
     st.made = move made
     let id = st.pseudos.lookup((n.ix, p)) ?? NO_STYLE
     for q in ALL_PSEUDOS { let _ = st.pseudos.remove((n.ix, q)); let _ = st.bases.remove((n.ix, q)) }
-    for x in pseudos { st.pseudos.insert((n.ix, x.0), x.1) }
+    if n.ix.to_u64() < st.pseudo_bits.len() { st.pseudo_bits[n.ix.to_u64()] = 0 }
+    for x in pseudos { put_pseudo(mut st, n.ix, x.0, x.1) }
     for x in bases { st.bases.insert((n.ix, x.0), x.1) }
     let _ = st.base_prints.remove(n.ix)
     if move base_print is .Some(x) { st.base_prints.insert(n.ix, move x) }

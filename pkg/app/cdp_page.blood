@@ -344,6 +344,8 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     page.sync_hook = .Some(web.SyncHook { run: sync_network })
     page.host.platform.pause_workers = true
     page.host.platform.model_context = config.model_context
+    page.host.script_cache.enabled = true
+    page.host.enable_asset_cache()
     if config.no_webdriver { page.host.tools.automated = false }
     if !config.user_agent.is_empty() { set_agent(mut page, config.user_agent, "", "") }
     if !config.timezone.is_empty() { let _ = set_timezone(mut page, config.timezone) }
@@ -620,7 +622,7 @@ priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks
     let session = f[1].to_u32() | (f[2].to_u32() << 8) | (f[3].to_u32() << 16) | (f[4].to_u32() << 24)
     let v = std.json.decode_value_bytes(f[5..], 512) catch { std.json.Bad { .. } => { c.damaged = true; return } }
     if f[0] == FRAME_TOOL {
-        tool_enter(mut c,mut p,v)
+        tool_enter(mut c,mut p,move v)
         if c.tools.seq != 0 && p.host.io.tap.notes.is_empty() && p.host.tools.events.is_empty() {
             tool_turn(mut c,mut p)
         }

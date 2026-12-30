@@ -70,7 +70,7 @@ pub fn markdown_at(doc: dom.Document, styles: Option<view css.Styles>, o: Option
     if root != doc.root && excluded(doc, styles, root, k.tags, k.known) { return "" }
     let top = if o.main_only { main_node(doc, styles, root, k.tags, k.known) } else { root }
     k.prune = o.main_only && top != root
-    if o.links { hang_links(mut k, doc, styles) }
+    if o.links && doc.has_tag(base.atom.A) && doc.has_aria_label { hang_links(mut k, doc, styles, top) }
     walk(mut k, doc, styles, top)
     let out = std.mem.take(mut k.w.out)
     if out.len() > 0 { out.push_byte('\n') }
@@ -745,20 +745,23 @@ priv fn leave_cell(mut k: Walk) {
 /// Cards often show a name and lay an empty link with that name over everything, for screen readers. A reader wants the
 /// name once, as the link: note which text says it. Only a text in the same card, item or section that shows and isn't a
 /// link itself.
-priv fn hang_links(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>) {
-    for i in 0..doc.nodes.len() {
-        let n = base.NodeId { ix: i.to_u32() }
-        if !doc.is_element(n, base.atom.A) || !doc.has_attr(n, base.atom.ARIA_LABEL) { continue }
+priv fn hang_links(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, top: base.NodeId) {
+    let n = doc.next_in(top, top)
+    while n.is_some() {
+        let next = doc.next_in(n, top)
+        if !doc.is_element(n, base.atom.A) || !doc.has_attr(n, base.atom.ARIA_LABEL) { n = next; continue }
         let name = attr_or(doc, n, base.atom.ARIA_LABEL).trim_view()
         let href = attr_or(doc, n, base.atom.HREF)
-        if name.is_empty() || href.is_empty() || href.byte(0) == '#' || !doc.text_content(n).trim().is_empty() { continue }
+        if name.is_empty() || href.is_empty() || href.byte(0) == '#' || !doc.text_content(n).trim().is_empty() { n = next; continue }
         let pictured = false
         let c = doc.next_in(n, n)
         while c.is_some() { if doc.is_element(c, base.atom.IMG) { pictured = true }; c = doc.next_in(c, n) }
         let t = if pictured { base.NO_NODE } else { same_words(k, doc, styles, n, name) }
-        if t.is_none() { continue }
-        k.hung.insert(t.ix, n.ix)
-        let _ = k.carried.insert(n.ix)
+        if t.is_some() {
+            k.hung.insert(t.ix, n.ix)
+            let _ = k.carried.insert(n.ix)
+        }
+        n = next
     }
 }
 

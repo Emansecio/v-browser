@@ -85,6 +85,41 @@ const work = {
     fs.mkdirSync(path.join(root, 'commands'));
     for (const url of PAGES) { await run('commands', 'markdown', base + url); await run('commands', 'screenshot', base + url, '-o', path.join(root, 'shot.png')); }
     for (const what of ['html', 'text', 'links']) await run('commands', what, base + '/table');
+    await run('commands', 'inspect', base + '/form', '--script', 'document.title');
+  },
+  mcp: async () => {
+    const p = spawn(tracer, ['mcp'], { env: env('mcp'), stdio: ['pipe', 'pipe', 'ignore'] });
+    let id = 0, buf = '';
+    const waiters = new Map();
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', chunk => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && waiters.has(msg.id)) { const r = waiters.get(msg.id); waiters.delete(msg.id); r(msg); }
+      }
+    });
+    const rpc = (method, params = {}) => new Promise(resolve => {
+      const cur = ++id;
+      waiters.set(cur, resolve);
+      p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: cur, method, params }) + '\n');
+    });
+    await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'order', version: '1' } });
+    await rpc('tools/list', {});
+    for (const url of ['/', '/form', '/table', '/roles']) {
+      await rpc('tools/call', { name: 'goto', arguments: { url: base + url } });
+      await rpc('tools/call', { name: 'snapshot', arguments: {} });
+      await rpc('tools/call', { name: 'snapshot', arguments: { delta: true } });
+      await rpc('tools/call', { name: 'elements', arguments: {} });
+      await rpc('tools/call', { name: 'evaluate', arguments: { expression: 'document.title' } });
+    }
+    p.stdin.end();
+    p.kill('SIGTERM');
+    await ended(p);
   },
 };
 for (const [name, f] of Object.entries(work)) { await f(); console.log(name, fs.readdirSync(path.join(root, name)).length, 'processes'); }

@@ -101,6 +101,12 @@ priv fn agent_reply(mut f:Front,t:u64,v:std.json.Value) {
     f.local_result = .Some(ToolResult { text:j_str(v,"text"),failed:j_bool(v,"failed",false),png:j_str(v,"png"),replay:j_str(v,"replay") })
 }
 
+priv fn agent_reply_raw(mut f:Front,t:u64,seq:u64,move res:ToolResult) {
+    if f.local_target == f.targets[t].id && seq == f.local_call {
+        f.local_result = .Some(move res)
+    }
+}
+
 priv fn agent_poll(mut f:Front,signals:std.sys.SignalWatcher,wait:u64) -> bool needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { std.sys.IoError } {
     reap(mut f)
     expire_spares(mut f)

@@ -7,18 +7,43 @@ dir=$(cd "$(dirname "$0")" && pwd)
 list=${ORDER_LIST:-$dir/functions.txt}
 os=$(uname -s)
 cache_dir=${THINLTO_CACHE_DIR:-$dir/../../.blood/thinlto-cache}
+# Stage-1 PGO instrumented builds only collect CFG edge counters; skip 2-pass symbol ordering.
+if [ -n "${BLOOD_PGO_GENERATE:-}" ]; then ORDER_SKIP=1; fi
+
+if [ -n "${THINLTO_JOBS:-}" ]; then
+  lto_jobs=$THINLTO_JOBS
+else
+  cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  mem_gb=0
+  if [ "$os" = Linux ] && [ -r /proc/meminfo ]; then
+    mem_gb=$(awk '/^MemTotal:/ { printf "%d", ($2 + 524288) / 1048576 }' /proc/meminfo 2>/dev/null || echo 0)
+  elif [ "$os" = Darwin ]; then
+    mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+    mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
+  fi
+  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 18 ]; then lto_jobs=2
+  elif [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 26 ]; then lto_jobs=3
+  else lto_jobs=$cpus; fi
+  if [ "$lto_jobs" -gt "$cpus" ]; then lto_jobs=$cpus; fi
+  if [ "$lto_jobs" -lt 1 ]; then lto_jobs=1; fi
+fi
+
 if [ "${ORDER_SKIP:-0}" = "1" ] || [ ! -s "$list" ]; then
   if [ "$os" = Linux ]; then
     case " $* " in
-      *" -fuse-ld=lld "*|*" --ld-path="*lld*) ;;
+      *" -fuse-ld=lld"*|*" --ld-path="*lld*) ;;
       *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; fi;;
     esac
   fi
   case "$* ${BLOOD_LTO:+-flto}" in
     *-flto*)
       mkdir -p "$cache_dir"
-      if [ "$os" = Darwin ]; then exec "$real" "$@" "-Wl,-cache_path_lto,$cache_dir"; fi
-      if [ "$os" = Linux ]; then exec "$real" "$@" "-Wl,--thinlto-cache-dir=$cache_dir"; fi
+      if [ "$os" = Darwin ]; then
+        exec "$real" "$@" "-Wl,-cache_path_lto,$cache_dir" "-Wl,-mllvm,-threads=$lto_jobs"
+      fi
+      if [ "$os" = Linux ]; then
+        exec "$real" "$@" "-Wl,--thinlto-cache-dir=$cache_dir" "-Wl,--thinlto-jobs=$lto_jobs" "-Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
+      fi
       ;;
   esac
   exec "$real" "$@"
@@ -26,9 +51,13 @@ fi
 if [ "$os" = Darwin ]; then
   tmp=$(mktemp -d) || exit 1
   trap 'rm -rf "$tmp"' EXIT
-  case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,-cache_path_lto,$cache_dir";; *) cache=;; esac
-  "$real" "$@" $cache "-Wl,-map,$tmp/map" || exit
-  awk '
+  case "$* ${BLOOD_LTO:+-flto}" in
+    *-flto*) mkdir -p "$cache_dir"; cache="-Wl,-cache_path_lto,$cache_dir -Wl,-mllvm,-threads=$lto_jobs";;
+    *) cache=;;
+  esac
+  "$real" "$@" $cache "-Wl,-map,$tmp/map" "-o" "$tmp/pass1" || exit
+  rm -f "$tmp/pass1"
+  LC_ALL=C awk '
     function bare(s) {
       sub(/^_/, "", s)
       sub(/\$[0-9a-f]+$/, "", s)
@@ -52,21 +81,36 @@ if [ "$os" = Darwin ]; then
   if [ -s "$tmp/list" ]; then
     exec "$real" "$@" $cache "-Wl,-order_file,$tmp/list"
   fi
-  exit 0
+  exec "$real" "$@" $cache
 fi
 [ "$os" = Linux ] || exec "$real" "$@"
 # Only lld takes a list of names. With another linker the program is the same, its pages just don't lie together.
 case " $* " in
-  *" -fuse-ld=lld "*|*" --ld-path="*lld*) ;;
+  *" -fuse-ld=lld"*|*" --ld-path="*lld*) ;;
   *) if "$real" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then set -- "$@" -fuse-ld=lld; else exec "$real" "$@"; fi;;
 esac
+case "$* ${BLOOD_LTO:+-flto}" in
+  *-flto*)
+    mkdir -p "$cache_dir"
+    cache="-Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=$lto_jobs -Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
+    ;;
+  *) cache=;;
+esac
+mkdir -p "$cache_dir"
+list_key=$(cksum "$list" 2>/dev/null | awk '{print $1 "-" $2}' || echo "default")
+cached_order="$cache_dir/symbol-order-$list_key.txt"
+# Fast 1-pass incremental link when a resolved symbol ordering for this functions.txt already exists.
+# Set ORDER_REFRESH=1 for release packaging or after updating functions.txt to regenerate an exact map.
+if [ "${ORDER_REFRESH:-0}" != "1" ] && [ "${ORDER_CACHED:-1}" = "1" ] && [ -s "$cached_order" ]; then
+  exec "$real" "$@" $cache "-Wl,--symbol-ordering-file=$cached_order" -Wl,--no-warn-symbol-ordering
+fi
 # The hash in a name changes with the function's types, and link-time optimization adds a suffix nobody can know
 # before. So link once to read the names, and once more in the right order (reusing the persistent ThinLTO cache).
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-case "$* ${BLOOD_LTO:+-flto}" in *-flto*) mkdir -p "$cache_dir"; cache="-Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=all";; *) cache=;; esac
-"$real" "$@" $cache "-Wl,-Map=$tmp/map" || exit
-awk '
+"$real" "$@" $cache "-Wl,-Map=$tmp/map" "-o" "$tmp/pass1" || exit
+rm -f "$tmp/pass1"
+LC_ALL=C awk '
   function bare(s) {
     sub(/\$[0-9a-f]+$/, "", s)
     if (match(s, /[_.][0-9a-f]+$/) && RLENGTH > 20) s = substr(s, 1, RSTART - 1)
@@ -84,4 +128,8 @@ awk '
     if (i in found) print found[i]
     else if (plain[i] in other && count[plain[i]] <= 8) { printf "%s", other[plain[i]]; delete other[plain[i]] }
   } }' "$list" "$tmp/map" >"$tmp/list"
+if [ -s "$tmp/list" ]; then
+  cp -f "$tmp/list" "$cached_order.tmp.$$" 2>/dev/null && mv -f "$cached_order.tmp.$$" "$cached_order" 2>/dev/null || true
+fi
 "$real" "$@" $cache "-Wl,--symbol-ordering-file=$tmp/list" -Wl,--no-warn-symbol-ordering
+

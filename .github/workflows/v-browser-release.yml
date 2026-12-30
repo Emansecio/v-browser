@@ -47,8 +47,9 @@ jobs:
             .blood/pkgs
             .blood/store-main
             .blood/thinlto-cache
-          key: vbrowser-${{ matrix.target }}-${{ hashFiles('package.lock', 'workspace.blood') }}
+          key: vbrowser-${{ matrix.target }}-${{ hashFiles('package.lock', 'workspace.blood') }}-${{ github.sha }}
           restore-keys: |
+            vbrowser-${{ matrix.target }}-${{ hashFiles('package.lock', 'workspace.blood') }}-
             vbrowser-${{ matrix.target }}-
 
       - name: Install pinned Blood toolchain
@@ -61,8 +62,14 @@ jobs:
           BLOOD_CPU: ${{ matrix.cpu }}
           BLOOD_LTO: thin
           BLOOD_DIRECT_LD: '0'
+          ORDER_REFRESH: '1'
         run: |
           mkdir -p out .blood/thinlto-cache
+          cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+          export BLOOD_THREADS="$cpus"
+          # Standard GitHub runners have 14-16 GB RAM; 2 heavy LLVM module workers prevents swap thrashing/OOM.
+          export BLOOD_JOBS=2
+          export THINLTO_JOBS=2
           export BLOOD_CC="$PWD/tools/order/clang"
           export THINLTO_CACHE_DIR="$PWD/.blood/thinlto-cache"
           blood build pkg/app --release --opt 3 -o out/agent-browser

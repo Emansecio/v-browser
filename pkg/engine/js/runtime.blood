@@ -708,26 +708,26 @@ priv fn native_cell(mut rt: Runtime, m: u32, id: u32, len: u32, flags: u32, name
 
 /// A function that runs native `id` of module `m`.
 pub fn Runtime.new_native(mut rt: Runtime, m: u32, id: u32, name: str, len: u32) -> Value {
-    let n = rt.str(name)
+    let n = if name.is_empty() { EMPTY_STRING } else { rt.str(name) }
     native_cell(mut rt, m, id, len, 0, n, [])
 }
 
 /// Keep the usual WebIDL callback for direct calls and every guard miss.
 pub fn Runtime.node_getter(mut rt: Runtime, m: u32, id: u32, name: str, op: u32) -> Value {
-    let n = rt.str(name)
+    let n = if name.is_empty() { EMPTY_STRING } else { rt.str(name) }
     native_cell(mut rt, m, id, 0, NATIVE_NODE_GETTER, n, [Value.raw(op.to_u64())])
 }
 
 /// The same, carrying values the native finds in `rt.hidden(rt.callee(a), 2 + i)`.
 pub fn Runtime.new_native_with(mut rt: Runtime, m: u32, id: u32, name: str, len: u32, state: [Value]) -> Value {
-    let n = rt.str(name)
+    let n = if name.is_empty() { EMPTY_STRING } else { rt.str(name) }
     native_cell(mut rt, m, id, len, 0, n, state)
 }
 
 /// A constructor: native `id` can be called with `new` (then `rt.new_target` is set). `proto` becomes
 /// its `prototype`, and gets it as `constructor`; pass undefined for a constructor without one.
 pub fn Runtime.new_ctor(mut rt: Runtime, m: u32, id: u32, name: str, len: u32, proto: Value) -> Value {
-    let n = rt.str(name)
+    let n = if name.is_empty() { EMPTY_STRING } else { rt.str(name) }
     let f = native_cell(mut rt, m, id, len, NATIVE_CTOR, n, [])
     if proto.is_object() {
         rt.unlazy(f.ix())

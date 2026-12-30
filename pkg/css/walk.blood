@@ -195,10 +195,31 @@ priv fn share_key(el: dom.Node, parent: u32, hits: [Hit]) -> u32 {
     h
 }
 priv fn has_samples(e: Engine, n: base.NodeId) -> bool {
-    for p in [Pseudo.None, Pseudo.Before, Pseudo.After, Pseudo.Marker, Pseudo.FirstLine, Pseudo.FirstLetter, Pseudo.Placeholder, Pseudo.Selection, Pseudo.Backdrop, Pseudo.FileSelectorButton, Pseudo.DetailsContent, Pseudo.Scrollbar] {
-        if e.anims.contains((n.ix, p)) { return true }
+    e.anim_nodes.contains(n.ix)
+}
+@inline
+priv fn pseudo_bit(p: Pseudo) -> u16 {
+    match p {
+        .Before => 1u16
+        .After => 2u16
+        .Marker => 4u16
+        .FirstLine => 8u16
+        .FirstLetter => 16u16
+        .Placeholder => 32u16
+        .Selection => 64u16
+        .Backdrop => 128u16
+        .FileSelectorButton => 256u16
+        .DetailsContent => 512u16
+        .Scrollbar => 1024u16
+        _ => 2048u16
     }
-    false
+}
+@inline
+priv fn put_pseudo(mut st: Styles, nix: u32, p: Pseudo, id: u32) {
+    st.pseudos.insert((nix, p), id)
+    let u = nix.to_u64()
+    while st.pseudo_bits.len() <= u { st.pseudo_bits.push(0u16) }
+    st.pseudo_bits[u] |= pseudo_bit(p)
 }
 // Universal resets commonly list multiple pseudo-elements of the same
 // originating element. They have the same parent and substitution inputs;
@@ -286,14 +307,20 @@ priv fn press(mut p:Print, x:u64) {
 priv fn press_text(mut p:Print, s:str) {
     press(mut p,s.len())
     let b:[u8] = s
+    let n = b.len()
     let i:u64 = 0
-    let word:u64 = 0
-    while i < b.len() {
-        word = word << 8 | b[i].to_u64()
-        i += 1
-        if i & 7 == 0 { press(mut p,word); word = 0 }
+    while i + 8 <= n {
+        press(mut p, std.bytes.load_u64_be(b, i))
+        i += 8
     }
-    if i & 7 != 0 { press(mut p,word) }
+    if i < n {
+        let word:u64 = 0
+        while i < n {
+            word = word << 8 | b[i].to_u64()
+            i += 1
+        }
+        press(mut p, word)
+    }
 }
 /// What the cascade of an element reads of the elements around it, beside its parent's style: whether it is
 /// in the closed part of a `<details>`, and the padding that its table wants for cells.
@@ -345,6 +372,25 @@ priv fn print_of(e:Engine, el:dom.Node, parent:u32, hits:[Hit], root_size:f64, a
 
 priv fn clear_pseudos(mut st: Styles, n: base.NodeId) {
     if st.pseudos.len() == 0 { return }
+    let u = n.ix.to_u64()
+    if u < st.pseudo_bits.len() {
+        let bits = st.pseudo_bits[u]
+        if bits == 0 { return }
+        st.pseudo_bits[u] = 0
+        if bits & 1 != 0 { let _ = st.pseudos.remove((n.ix, .Before)) }
+        if bits & 2 != 0 { let _ = st.pseudos.remove((n.ix, .After)) }
+        if bits & 4 != 0 { let _ = st.pseudos.remove((n.ix, .Marker)) }
+        if bits & 8 != 0 { let _ = st.pseudos.remove((n.ix, .FirstLine)) }
+        if bits & 16 != 0 { let _ = st.pseudos.remove((n.ix, .FirstLetter)) }
+        if bits & 32 != 0 { let _ = st.pseudos.remove((n.ix, .Placeholder)) }
+        if bits & 64 != 0 { let _ = st.pseudos.remove((n.ix, .Selection)) }
+        if bits & 128 != 0 { let _ = st.pseudos.remove((n.ix, .Backdrop)) }
+        if bits & 256 != 0 { let _ = st.pseudos.remove((n.ix, .FileSelectorButton)) }
+        if bits & 512 != 0 { let _ = st.pseudos.remove((n.ix, .DetailsContent)) }
+        if bits & 1024 != 0 { let _ = st.pseudos.remove((n.ix, .Scrollbar)) }
+        if bits & 2048 != 0 { let _ = st.pseudos.remove((n.ix, .Vendor)) }
+        return
+    }
     for p in [Pseudo.Before, Pseudo.After, Pseudo.Marker, Pseudo.FirstLine, Pseudo.FirstLetter, Pseudo.Placeholder, Pseudo.Selection, Pseudo.Backdrop, Pseudo.FileSelectorButton, Pseudo.DetailsContent, Pseudo.Scrollbar] {
         st.pseudos.remove((n.ix, p))
     }
@@ -358,8 +404,22 @@ priv fn clear_bases(mut st: Styles, n: base.NodeId) {
 }
 /// Room for every node of the document.
 priv fn grow(mut st: Styles, doc: dom.Document) {
-    while st.of_node.len() < doc.nodes.len() { st.of_node.push(NO_STYLE) }
-    while st.prints.len() < doc.nodes.len() { st.prints.push(Print {}); st.met.push(0); st.under.push(NO_STYLE) }
+    let target = doc.nodes.len()
+    if st.of_node.len() < target {
+        st.of_node.reserve(target - st.of_node.len())
+        while st.of_node.len() < target { st.of_node.push(NO_STYLE) }
+    }
+    if st.prints.len() < target {
+        let add = target - st.prints.len()
+        st.prints.reserve(add)
+        st.met.reserve(add)
+        st.under.reserve(add)
+        while st.prints.len() < target { st.prints.push(Print {}); st.met.push(0); st.under.push(NO_STYLE) }
+    }
+    if st.pseudo_bits.len() < target {
+        st.pseudo_bits.reserve(target - st.pseudo_bits.len())
+        while st.pseudo_bits.len() < target { st.pseudo_bits.push(0u16) }
+    }
 }
 // Class names in utility sheets are often absent from this document.
 // Eliminate impossible universal candidates once per whole-tree walk,
@@ -483,7 +543,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     let class_bkt: Vec<u32> = if use_bkt_cache && !e.index.classes.is_empty() { Vec.filled(natoms, 0u32) } else { [] }
     let attr_bkt: Vec<u32> = if use_bkt_cache && !e.index.attrs.is_empty() { Vec.filled(natoms, 0u32) } else { [] }
     if top == doc.root {
-        let estimate = std.num.min(doc.nodes.len(), std.num.min((e.index.classes.len() + e.index.ids.len()) * 4 + 16, 512))
+        let estimate = std.num.min(doc.nodes.len(), std.num.min((e.index.classes.len() + e.index.ids.len()) * 4 + 16, 4096))
         cache.reserve(estimate)
         st.resolved.reserve(estimate)
         st.pool.reserve(estimate)
@@ -670,7 +730,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                     (!(el.ns is .Svg) || doc.at(el.parent).ns == doc.at(doc.at(old.node).parent).ns)
                 )
                 if parent_ok && same_cascade(hits,old.hits) && equivalent(el, doc.at(old.node), old.saw_attr) {
-                    for pair in old.pseudos { st.pseudos.insert((n.ix, pair.0), pair.1) }
+                    for pair in old.pseudos { put_pseudo(mut st, n.ix, pair.0, pair.1) }
                     shared = cand
                     let exact = st.resolved[shared].asks_parent
                     if old.saw_attr != print.all_attrs || exact != print.exact {
@@ -680,7 +740,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
             }
             if !same && shared == NO_STYLE && share && !print.all_attrs && !print.exact && st.made.get_view((print.a,print.b)) is .Some(old) {
                 shared = old.id
-                for pair in old.pseudos { st.pseudos.insert((n.ix, pair.0), pair.1) }
+                for pair in old.pseudos { put_pseudo(mut st, n.ix, pair.0, pair.1) }
             }
             if same {
                 if st.resolved[earlier].query_box { list_container(mut st,n) }
@@ -782,7 +842,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                         if !starting.is_empty() { starting_style(e, mut doc, mut st, n, p, id, ix, starting, root_size) }
                         if move rest is .Some(r) { ix = animated(e, mut doc, n, hits, p, mut st, ix, move r, root_size, false) }
                     }
-                    st.pseudos.insert((n.ix, p), ix)
+                    put_pseudo(mut st, n.ix, p, ix)
                     if save || pseudos.len() > 1 { entry.pseudos.push((p, ix)) }
                 }
                 if share {

@@ -10,15 +10,14 @@ priv fn tool_has_non_ref_locator(v:std.json.Value) -> bool {
     false
 }
 
-priv fn tool_interactive_fast(d:dom.Document,n:base.NodeId,role:str,tabindex_a:Option<base.Atom>,onclick_a:Option<base.Atom>,editable_a:Option<base.Atom>) -> bool {
+priv fn tool_interactive_fast(d:dom.Document,n:base.NodeId,role:str) -> bool {
     if role is "button" | "link" | "textbox" | "searchbox" | "combobox" | "listbox" | "checkbox" | "radio" | "spinbutton" | "slider" | "menuitem" | "tab" | "switch" | "DisclosureTriangle" { return true }
-    (if tabindex_a is .Some(a) { d.attr(n, a).is_some() } else { false })
-        || (if onclick_a is .Some(a) { d.attr(n, a).is_some() } else { false })
-        || (if editable_a is .Some(a) { d.attr(n, a).is_some() } else { false })
+    if d.at(n).attrs.is_empty() { return false }
+    d.has_attr(n, base.atom.TABINDEX) || d.has_attr(n, base.atom.ONCLICK) || d.has_attr(n, base.atom.CONTENTEDITABLE)
 }
 
 priv fn tool_interactive(d:dom.Document,n:base.NodeId,role:str) -> bool {
-    tool_interactive_fast(d, n, role, d.atoms.find("tabindex"), d.atoms.find("onclick"), d.atoms.find("contenteditable"))
+    tool_interactive_fast(d, n, role)
 }
 
 /// Evaluate a selector that may contain `>>>` shadow-piercing combinators.
@@ -72,12 +71,11 @@ priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str,max_out:u64 = 10000) -
                 css.query(d, d.root, list, false)
             }
             if !direct.is_empty() {
-                let ah_a = d.atoms.find("aria-hidden")
                 let inert_a = d.atoms.find("inert")
                 let has_inner = !h.html_api.inner_aria.is_empty()
                 let fast_out: Vec<base.NodeId> = []
                 for x in direct {
-                    if !ax_hidden_fast(h,x,ah_a,inert_a,has_inner) {
+                    if !ax_hidden_fast(h,x,inert_a,has_inner) {
                         fast_out.push(x)
                         if fast_out.len() >= max_out { break }
                     }
@@ -87,21 +85,20 @@ priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str,max_out:u64 = 10000) -
         }
     }
     let labels = ax_labels(h)
-    tool_scan_with(h,labels,args,kind,max_out)?
+    let pairs = tool_scan_with(h,labels,args,kind,max_out)?
+    let nodes: Vec<base.NodeId> = Vec.with_capacity(pairs.len())
+    for pair in pairs { nodes.push(pair.0) }
+    nodes
 }
 
-priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,max_out:u64 = 10000) -> Vec<base.NodeId> fails { DriverError } {
+priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,max_out:u64 = 10000) -> Vec<(base.NodeId, str)> fails { DriverError } {
     let d: view dom.Document = h.doc
     let sel = j_str(args,"selector")
     let role = j_str(args,"role")
     let label = j_str(args,"name")
     let text = lower_ascii(j_str(args,"text"))
-    let ah_a = d.atoms.find("aria-hidden")
     let inert_a = d.atoms.find("inert")
     let has_inner = !h.html_api.inner_aria.is_empty()
-    let tabindex_a = d.atoms.find("tabindex")
-    let onclick_a = d.atoms.find("onclick")
-    let editable_a = d.atoms.find("contenteditable")
     let matches: Set<u32> = Set.new()
     let parsed_sel: Option<css.SelectorList> = .None
     if sel != "" {
@@ -111,10 +108,10 @@ priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,m
             let list = css.parse_selector(sel) ?? fail bad_selector()
             let direct = css.query(d,d.root,list,false)
             if d.shadows == 0 && kind == "find" && role == "" && label == "" && text == "" && !direct.is_empty() {
-                let fast_out: Vec<base.NodeId> = []
+                let fast_out: Vec<(base.NodeId, str)> = []
                 for x in direct {
-                    if !ax_hidden_fast(h,x,ah_a,inert_a,has_inner) {
-                        fast_out.push(x)
+                    if !ax_hidden_fast(h,x,inert_a,has_inner) {
+                        fast_out.push((x, ax_role(h,labels,x)))
                         if fast_out.len() >= max_out { break }
                     }
                 }
@@ -124,14 +121,14 @@ priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,m
             parsed_sel = .Some(move list)
         }
     }
-    let out: Vec<base.NodeId> = []
+    let out: Vec<(base.NodeId, str)> = []
     let stack: Vec<base.NodeId> = [d.root]
     let count: u64 = 0
     while !stack.is_empty() && count < 200000 && out.len() < max_out {
         let n = stack.remove(stack.len()-1) ?? break
         count += 1
         let element = d.at(n).kind is .Element
-        if element && ax_hidden_fast(h,n,ah_a,inert_a,has_inner) { continue }
+        if element && ax_hidden_fast(h,n,inert_a,has_inner) { continue }
         let child = d.at(n).last
         while child.is_some() && stack.len() < 200000 {
             stack.push(child)
@@ -145,30 +142,31 @@ priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,m
             stack.push(shadow)
         }
         if !element || sel != "" && !matches.contains(n.ix) { continue }
+        if kind == "forms" {
+            let tag = d.at(n).name
+            if !(tag == base.atom.FORM || tag == base.atom.INPUT || tag == base.atom.SELECT || tag == base.atom.OPTION || tag == base.atom.TEXTAREA || tag == base.atom.BUTTON || tag == base.atom.LABEL) { continue }
+        }
         let r = ax_role(h,labels,n)
         if r == "none" || role != "" && role != r { continue }
-        if kind == "forms" {
-            let tag = d.atoms.text(d.at(n).name)
-            if !(tag is "form" | "input" | "select" | "option" | "textarea" | "button" | "label") { continue }
-        } else if kind == "elements" {
-            if !tool_interactive_fast(d,n,r,tabindex_a,onclick_a,editable_a) { continue }
+        if kind == "elements" {
+            if !tool_interactive_fast(d,n,r) { continue }
         } else if kind == "tree" {
-            if r == "generic" && !tool_interactive_fast(d,n,r,tabindex_a,onclick_a,editable_a) && !d.at(n).first.is_none() && !(d.at(d.at(n).first).kind is .Text) { continue }
+            if r == "generic" && !tool_interactive_fast(d,n,r) && !d.at(n).first.is_none() && !(d.at(d.at(n).first).kind is .Text) { continue }
         }
         if label != "" || text != "" {
             let name = ax_text(h,labels,n)
             if label != "" && name != label { continue }
-            if text != "" && !lower_ascii(name).contains(text) {
+            if text != "" && !contains_ascii_ci(name, text) {
                 let k = d.at(n).first
                 let hit = false
                 while k.is_some() {
-                    if d.at(k).kind is .Text && lower_ascii(d.at(k).text).contains(text) { hit = true; break }
+                    if d.at(k).kind is .Text && contains_ascii_ci(d.at(k).text, text) { hit = true; break }
                     k = d.at(k).next
                 }
                 if !hit { continue }
             }
         }
-        out.push(n)
+        out.push((n, r))
     }
     out
 }
@@ -178,11 +176,11 @@ priv fn tool_ref(c:Cdp,mut p:web.Page,args:std.json.Value) -> NodeAt fails { Dri
     if !key.starts_with("e") { fail invalid_arg("Use an e-number from tree or snapshot.") }
     let n = std.num.parse_u64(key[1..]) ?? 0
     if n == 0 || n > c.tools.refs.len() { fail stale() }
-    let r: view (u32,str) = c.tools.refs[n-1]
-    if r.0 >= c.frames.len() || !c.frames[r.0].live || c.frames[r.0].worker != 0 { fail stale() }
-    let doc = c.frames[r.0].doc
+    let r: view ToolRef = c.tools.refs[n-1]
+    if r.frame >= c.frames.len() || !c.frames[r.frame].live || c.frames[r.frame].worker != 0 { fail stale() }
+    let doc = c.frames[r.frame].doc
     p.host.enter(doc)
-    let a = known_node(c,p.host.doc,r.0,r.1,false)?
+    let a = known_tool_node(c,p.host.doc,r)?
     if !web.connected(p.host.doc,a) { fail stale() }
     NodeAt { doc,node:a }
 }
@@ -295,32 +293,22 @@ priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,limit_ov
     if text == "" { "No matches. Check tree or try a different locator." } else { text }
 }
 
-priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,labels:AxLabels,only:Option<NodeAt>,budget:u64) -> str fails { DriverError } {
+priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<(base.NodeId, str)>,labels:AxLabels,only:Option<NodeAt>,budget:u64) -> str fails { DriverError } {
     let text = ""
-    let id_a = rt.host.doc.atoms.find("id")
-    let type_a = rt.host.doc.atoms.find("type")
-    let name_a = rt.host.doc.atoms.find("name")
-    let href_a = rt.host.doc.atoms.find("href")
-    let action_a = rt.host.doc.atoms.find("action")
-    let method_a = rt.host.doc.atoms.find("method")
-    let disabled_a = rt.host.doc.atoms.find("disabled")
-    let placeholder_a = rt.host.doc.atoms.find("placeholder")
-    let expanded_a = rt.host.doc.atoms.find("aria-expanded")
-    for n in nodes {
+    for (n, role) in nodes {
         if only is .Some(a) && (a.doc != rt.host.at || a.node != n) { continue }
-        let id = hold_node(mut c,mut rt,frame,n)?
-        let num = c.tools.numbers.lookup(id) ?? 0
+        hold_node_fast(mut c,mut rt,frame,n)?
+        let num = c.frames[frame].tool_nums.lookup(n.ix) ?? 0
         if num == 0 {
             if c.tools.refs.len() >= 100000 { fail invalid_arg("Reference limit. Open a new tab.") }
-            c.tools.refs.push((frame,id.clone()))
+            c.tools.refs.push(ToolRef { frame, node_ix: n.ix, frame_id: c.frames[frame].id.clone(), loader: c.frames[frame].loader.clone() })
             num = c.tools.refs.len()
-            c.tools.numbers.insert(id,num)
+            c.frames[frame].tool_nums.insert(n.ix, num)
         }
-        let role = ax_role(rt.host,labels,n)
         let name = ax_text(rt.host,labels,n)
         let tag_atom = rt.host.doc.at(n).name
         let tag = rt.host.doc.atoms.text(tag_atom)
-        if name == "" && !(tag is "input" | "select" | "textarea" | "form" | "iframe") {
+        if name == "" && !(tag_atom == base.atom.INPUT || tag_atom == base.atom.SELECT || tag_atom == base.atom.TEXTAREA || tag_atom == base.atom.FORM || tag_atom == base.atom.IFRAME) {
             let k = rt.host.doc.at(n).first
             while k.is_some() && name.len() < 160 {
                 if rt.host.doc.at(k).kind is .Text { name.push(tool_short(rt.host.doc.at(k).text,160)) }
@@ -332,17 +320,20 @@ priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.Node
         while at.is_some() && level < 10 { at = rt.host.doc.at(at).parent; level += 1 }
         for _x in 0u32..level { text.push(" ") }
         text.push("e$num $role ${q(tool_short(web.collapse(name),160))}")
-        if id_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" id=${q(tool_short(val,180))}") }
+        let has_attrs = !rt.host.doc.at(n).attrs.is_empty()
         let ty_lo = ""
-        if type_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" {
-            ty_lo = lower_ascii(val)
-            text.push(" type=${q(tool_short(val,180))}")
+        if has_attrs {
+            if rt.host.doc.attr(n, base.atom.ID) is .Some(val) && val != "" { text.push(" id=${q(tool_short(val,180))}") }
+            if rt.host.doc.attr(n, base.atom.TYPE) is .Some(val) && val != "" {
+                ty_lo = lower_ascii(val)
+                text.push(" type=${q(tool_short(val,180))}")
+            }
+            if rt.host.doc.attr(n, base.atom.NAME) is .Some(val) && val != "" { text.push(" name=${q(tool_short(val,180))}") }
+            if rt.host.doc.attr(n, base.atom.HREF) is .Some(val) && val != "" { text.push(" href=${q(tool_short(val,180))}") }
+            if rt.host.doc.attr(n, base.atom.ACTION) is .Some(val) && val != "" { text.push(" action=${q(tool_short(val,180))}") }
+            if rt.host.doc.attr(n, base.atom.METHOD) is .Some(val) && val != "" { text.push(" method=${q(tool_short(val,180))}") }
+            if rt.host.doc.attr(n, base.atom.PLACEHOLDER) is .Some(val) && val != "" { text.push(" placeholder=${q(tool_short(val,80))}") }
         }
-        if name_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" name=${q(tool_short(val,180))}") }
-        if href_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" href=${q(tool_short(val,180))}") }
-        if action_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" action=${q(tool_short(val,180))}") }
-        if method_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" method=${q(tool_short(val,180))}") }
-        if placeholder_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" placeholder=${q(tool_short(val,80))}") }
         if tag == "option" { text.push(" value=${q(tool_short(web.HTMLOptionElement_value(rt.host.doc,n),100))}") }
         else if tag == "input" && role is "checkbox" | "radio" { text.push(" checked=${web.HTMLInputElement_checked(rt.host.doc,n)}") }
         else if tag == "input" && !(ty_lo is "button" | "submit" | "reset" | "image" | "hidden" | "file") {
@@ -358,8 +349,10 @@ priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.Node
             let cur = web.HTMLSelectElement_value(rt.host.doc, n)
             if cur != "" { text.push(" value=${q(tool_short(cur,100))}") }
         }
-        if expanded_a is .Some(a) && rt.host.doc.attr(n, a) is .Some(val) && val != "" { text.push(" expanded=$val") }
-        if disabled_a is .Some(a) && rt.host.doc.attr(n, a).is_some() { text.push(" disabled") }
+        if has_attrs {
+            if rt.host.doc.attr(n, base.atom.ARIA_EXPANDED) is .Some(val) && val != "" { text.push(" expanded=$val") }
+            if rt.host.doc.attr(n, base.atom.DISABLED).is_some() { text.push(" disabled") }
+        }
         text.push("\n")
         if text.len() >= budget { break }
     }
@@ -401,15 +394,14 @@ priv fn tool_dom_click(mut p:web.Page,a:NodeAt) -> bool {
 /// Resolve an editable control when an LLM targets a `<label>`, Web Component
 /// shadow host (`<sl-input>`, `<md-outlined-text-field>`), or single-input wrapper.
 priv fn tool_resolve_editable(d:dom.Document, n:base.NodeId) -> base.NodeId {
-    let tag = tag_of(d, n)
+    let tag: view str = tag_view(d, n)
     if tag is "input" | "textarea" || web.ElementContentEditable_is_content_editable(d, n) { return n }
     if tag == "label" {
-        let for_id = attr_text(d, n, "for")
-        if for_id != "" {
+        if d.attr(n, base.atom.FOR) is .Some(for_id) && for_id != "" {
             if d.atoms.find(for_id) is .Some(a) {
                 let target = d.by_id(d.root_of(n), a)
                 if target.is_some() {
-                    let ttag = tag_of(d, target)
+                    let ttag: view str = tag_view(d, target)
                     if ttag is "input" | "textarea" { return target }
                 }
             }
@@ -431,10 +423,10 @@ priv fn tool_resolve_editable(d:dom.Document, n:base.NodeId) -> base.NodeId {
         let at = stack.remove(stack.len() - 1) ?? break
         visited += 1
         if d.at(at).kind is .Element {
-            let ttag = tag_of(d, at)
+            let ttag: view str = tag_view(d, at)
             if ttag == "textarea"
                 || web.ElementContentEditable_is_content_editable(d, at)
-                || (ttag == "input" && !(lower_ascii(attr_text(d, at, "type")) is "hidden" | "button" | "submit" | "reset" | "image" | "checkbox" | "radio" | "file")) {
+                || (ttag == "input" && !(lower_ascii(d.attr(at, base.atom.TYPE) ?? "") is "hidden" | "button" | "submit" | "reset" | "image" | "checkbox" | "radio" | "file")) {
                 found = at
                 hits += 1
                 if hits > 1 { return n }
@@ -456,29 +448,31 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
     let n = if name == "fill" && !strict_security { tool_resolve_editable(p.host.doc, a.node) } else { a.node }
     let at_node = NodeAt { doc: a.doc, node: n }
     let tag = tag_of(p.host.doc,n)
-    let ty = lower_ascii(attr_text(p.host.doc,n,"type"))
+    let ty = lower_ascii(p.host.doc.attr(n,base.atom.TYPE) ?? "")
     let value = j_str(args,"value")
     if web.control_disabled(p.host.doc,n) { fail inactive() }
     if name == "select" {
         if tag != "select" { fail invalid_arg("Choose a select control from forms or snapshot.") }
-        let query = css.parse_selector("option") ?? fail bad_selector()
-        let opts = css.query(p.host.doc,n,query,false)
-        let lo_val = lower_ascii(value.trim())
+        let val_trim = value.trim()
+        let lo_val = lower_ascii(val_trim)
         let by_text: Option<base.NodeId> = .None
         let by_ci: Option<base.NodeId> = .None
-        for option in opts {
-            if web.is_off(p.host.doc,option) { continue }
-            if web.HTMLOptionElement_value(p.host.doc,option) == value {
-                if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option })? }
-                return
+        let option = p.host.doc.next_in(n, n)
+        while option.is_some() {
+            if p.host.doc.is_element(option, base.atom.OPTION) && !web.is_off(p.host.doc, option) {
+                if web.HTMLOptionElement_value(p.host.doc, option) == value {
+                    if !web.HTMLOptionElement_selected(p.host.doc, option) { option_click(mut p, NodeAt { doc: a.doc, node: option })? }
+                    return
+                }
+                let label_text = web.collapse(p.host.doc.text_content(option)).trim()
+                if by_text.is_none() && label_text == val_trim { by_text = .Some(option) }
+                if by_ci.is_none() && lower_ascii(label_text) == lo_val { by_ci = .Some(option) }
             }
-            let label_text = web.collapse(p.host.doc.text_content(option)).trim()
-            if by_text.is_none() && label_text == value.trim() { by_text = .Some(option) }
-            if by_ci.is_none() && lower_ascii(label_text) == lo_val { by_ci = .Some(option) }
+            option = p.host.doc.next_in(option, n)
         }
         let matched_opt = if by_text.is_some() { by_text } else { by_ci }
-        if matched_opt is .Some(option) {
-            if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option })? }
+        if matched_opt is .Some(opt) {
+            if !web.HTMLOptionElement_selected(p.host.doc,opt) { option_click(mut p,NodeAt { doc:a.doc,node:opt })? }
             return
         }
         fail invalid_arg("No enabled option matching '$value'. Inspect forms or snapshot.")

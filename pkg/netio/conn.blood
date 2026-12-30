@@ -335,7 +335,7 @@ pub fn Io.load_roots(mut io: Io) needs { std.sys.Fs, std.sys.TlsRoots } {
 }
 
 pub fn Io.read_roots(io: Io) -> tls.TrustStore needs { std.sys.Fs, std.sys.TlsRoots } {
-    let store = tls.TrustStore.system() ?? tls.TrustStore.new()
+    let store = if io.config.insecure { tls.TrustStore.new() } else { tls.TrustStore.system() ?? tls.TrustStore.new() }
     for path in io.config.ca_files.clone() {
         for der in pem_certificates(std.sys.Fs.read(path) ?? []) { let _ = try store.insert_der(der) }
     }
@@ -347,11 +347,17 @@ pub fn pem_certificates(pem: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     let text = std.text.from_utf8_lossy(pem)
     let at: u64 = 0
+    let clean = std.bytes.Bytes.new()
     while (try text.find_from("-----BEGIN CERTIFICATE-----", at)).ok() is .Some(b) {
         let from = b + 27
         let .Some(to) = (try text.find_from("-----END CERTIFICATE-----", from)).ok() else { break }
-        let body = net.own(text[from..to]).replace("\r", "").replace("\n", "").replace(" ", "")
-        if (try std.enc.base64_decode_vec(body, .Standard)).ok() is .Some(der) { out.push(move der) }
+        clean.clear()
+        clean.reserve(to - from)
+        let span: [u8] = text[from..to]
+        for c in span {
+            if c != '\r' && c != '\n' && c != ' ' && c != '\t' { clean.push_byte(c) }
+        }
+        if (try std.enc.base64_decode_vec(clean.view_of(), .Standard)).ok() is .Some(der) { out.push(move der) }
         at = to
     }
     out

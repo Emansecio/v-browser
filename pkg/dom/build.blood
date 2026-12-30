@@ -22,7 +22,7 @@ pub fn Document.create_element_with(mut d: Document, name: base.Atom, ns: Ns, pr
     let id = d.create_element_ns(name, ns)
     if attrs.len() > 0 {
         for i in 0..attrs.len() {
-            if attrs[i].ns is .None && (attrs[i].name == base.atom.ID || attrs[i].name == base.atom.CLASS || attrs[i].name == base.atom.NAME) {
+            if attrs[i].ns is .None && (attrs[i].name == base.atom.ID || attrs[i].name == base.atom.CLASS || attrs[i].name == base.atom.NAME || attrs[i].name == base.atom.ARIA_LABEL) {
                 index_attr(mut d, id, attrs[i].name, attrs[i].value)
             }
         }

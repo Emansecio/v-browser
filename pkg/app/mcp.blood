@@ -235,6 +235,15 @@ priv fn mcp_pipe(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.sy
         let end = std.bytes.find_byte(f.peers[i].rx.view_range(0,n),0,n,'\n')
         if end > MCP_SIZE { f.quit = true; return }
         if end == n { return }
+        if end + 1 == n {
+            let buf = std.mem.replace(mut f.peers[i].rx, std.bytes.Bytes.new())
+            if end > 0 { mcp_receive(mut f,i,"",buf.view_range(0,end)) }
+            if f.peers[i].fd >= 0 && f.peers[i].rx.is_empty() {
+                buf.clear()
+                f.peers[i].rx = move buf
+            }
+            return
+        }
         let body = std.slice.to_vec(f.peers[i].rx.view_range(0,end))
         f.peers[i].rx.consume(end+1)
         if end > 0 { mcp_receive(mut f,i,"",body) }
@@ -288,20 +297,27 @@ priv fn mcp_http(mut f: Front, i: u64, h: ReqHead, end: u64, raw: str) needs { s
         f.peers[i].tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
         flush_peer(mut f,i)
     }
-    let b = std.bytes.Bytes.new()
-    if h.chunked {
-        let state = ChunkState.Size
-        let pos = end
-        match read_chunks(f.peers[i].rx.view_of(),mut pos,mut state,mut b,MCP_SIZE) {
-            .More => return
-            .Done => {}
-            _ => { http_answer(mut f,i,400,"text/plain","Bad chunks"); return }
-        }
-    } else {
+    if !h.chunked {
         let len = h.length ?? 0
         if len > MCP_SIZE { http_answer(mut f,i,413,"text/plain","Maximum 2 MiB"); return }
         if f.peers[i].rx.len() < end + len { return }
-        b.push_bytes(f.peers[i].rx.view_range(end,end+len))
+        let buf = std.mem.replace(mut f.peers[i].rx, std.bytes.Bytes.new())
+        f.peers[i].pending = true
+        f.peers[i].until = std.perf.now_ns() + 70_000_000_000
+        mcp_receive(mut f,i,raw,buf.view_range(end,end+len))
+        if f.peers[i].fd >= 0 && f.peers[i].rx.is_empty() {
+            buf.clear()
+            f.peers[i].rx = move buf
+        }
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    let state = ChunkState.Size
+    let pos = end
+    match read_chunks(f.peers[i].rx.view_of(),mut pos,mut state,mut b,MCP_SIZE) {
+        .More => return
+        .Done => {}
+        _ => { http_answer(mut f,i,400,"text/plain","Bad chunks"); return }
     }
     f.peers[i].rx.clear()
     f.peers[i].pending = true
@@ -335,7 +351,10 @@ priv fn mcp_error(mut f: Front,i:u64,id:str,code:i64,msg:str,status:u16 = 400) n
 }
 
 priv fn mcp_ok(mut f: Front,i:u64,id:str,result:str,modern:bool,extra:str = "") needs { std.sys.Poll, Sys } {
-    let meta = if modern { "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$MCP_INFO}," } else { "" }
-    let text = if !modern || result == "{}" { base.own(result) } else { "{$meta${result[1..]}" }
-    mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$text}",200,extra,false)
+    if !modern || result == "{}" {
+        mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}",200,extra,false)
+        return
+    }
+    let meta = "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$MCP_INFO},"
+    mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$meta${result[1..]}}}",200,extra,false)
 }

@@ -448,6 +448,7 @@ pub struct Styles {
     pub texts: Vec<TextStyle>
     /// Pseudo-elements that generate boxes, keyed by node and kind.
     pub pseudos: Map<(u32, Pseudo), u32>
+    pub pseudo_bits: Vec<u16> = []
     /// Styles of others that don't show, made because someone asked, until the next change.
     pub asked_for: Map<(u32, Pseudo), u32> = Map.new()
     /// By node: what its style was made from, to keep it when a walk finds the same again.

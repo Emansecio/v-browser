@@ -20,10 +20,10 @@ priv fn aria_text(h: web.Host, n: base.NodeId, name: str) -> str { aria_of(h, n,
 priv fn ax_hidden(h: web.Host, n: base.NodeId) -> bool { ax_gone(h, n) || !ax_visible(h, n) }
 
 /// Fast visibility check with pre-resolved atoms for tight DOM scan loops.
-priv fn ax_hidden_fast(h: web.Host, n: base.NodeId, ah_atom: Option<base.Atom>, inert_atom: Option<base.Atom>, has_inner_aria: bool) -> bool {
+priv fn ax_hidden_fast(h: web.Host, n: base.NodeId, inert_atom: Option<base.Atom>, has_inner_aria: bool) -> bool {
     let tag_atom = h.doc.at(n).name
     if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && !ax_shown(h, n) { return true }
-    if ah_atom is .Some(ah) && h.doc.attr(n, ah) == .Some("true") { return true }
+    if h.doc.attr(n, base.atom.ARIA_HIDDEN) == .Some("true") { return true }
     if has_inner_aria && web.inner_aria(h, n, "aria-hidden") == .Some("true") { return true }
     if inert_atom is .Some(ia) && h.doc.attr(n, ia).is_some() { return true }
     !ax_visible(h, n)
@@ -33,9 +33,7 @@ priv fn ax_hidden_fast(h: web.Host, n: base.NodeId, ah_atom: Option<base.Atom>, 
 priv fn ax_gone(h: web.Host, n: base.NodeId) -> bool {
     let tag_atom = h.doc.at(n).name
     if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && !ax_shown(h, n) { return true }
-    if h.doc.atoms.find("aria-hidden") is .Some(ah) {
-        if h.doc.attr(n, ah) == .Some("true") { return true }
-    }
+    if h.doc.attr(n, base.atom.ARIA_HIDDEN) == .Some("true") { return true }
     if !h.html_api.inner_aria.is_empty() && web.inner_aria(h, n, "aria-hidden") == .Some("true") { return true }
     if h.doc.atoms.find("inert") is .Some(ia) && h.doc.attr(n, ia).is_some() { return true }
     false
@@ -69,6 +67,11 @@ priv fn xlink_text(d: dom.Document, n: base.NodeId, name: str) -> str {
     if d.attr_in(n, a, .XLink) is .Some(v) { base.own(v) } else { "" }
 }
 
+@inline
+priv fn tag_view(d: dom.Document, n: base.NodeId) -> view str {
+    if d.at(n).kind is .Element { d.atoms.text(d.at(n).name) } else { "" }
+}
+
 priv fn tag_of(d: dom.Document, n: base.NodeId) -> str { if d.at(n).kind is .Element { base.own(d.atoms.text(d.at(n).name)) } else { "" } }
 
 /// What is worked out once for a document, so that asking for many names doesn't look through all of it
@@ -89,15 +92,13 @@ priv struct AxLabels {
 priv fn ax_labels(h: web.Host) -> AxLabels {
     let d: view dom.Document = h.doc
     let out = AxLabels {}
-    let word = d.atoms.find("label") ?? base.NO_ATOM
-    let table = d.atoms.find("table") ?? base.NO_ATOM
+    let has_label = d.has_tag(base.atom.LABEL)
+    let has_table = d.has_tag(base.atom.TABLE)
     let owns_atom = d.atoms.find("aria-owns")
     let has_inner_aria = !h.html_api.inner_aria.is_empty()
     let owns = owns_atom.is_some() || has_inner_aria
-    // O(1) early exit: if the document contains no <label>, <table>, or aria-owns,
-    // no node in the document can populate AxLabels.
-    if word == base.NO_ATOM && table == base.NO_ATOM && !owns { return out }
-    let for_atom = d.atoms.find("for")
+    // True O(1) early exit using d.seen_tags (atoms "label" & "table" are pre-interned in KNOWN_ATOMS).
+    if !has_label && !has_table && !owns { return out }
     for i in 0..d.nodes.len() {
         let m = base.NodeId { ix: i.to_u32() }
         if !(d.at(m).kind is .Element) { continue }
@@ -107,15 +108,18 @@ priv fn ax_labels(h: web.Host) -> AxLabels {
             if has_owns && in_document(d, m) { ax_take(h, mut out, m) }
         }
         let name = d.at(m).name
-        if name == table && in_document(d, m) { out.tables.insert(m.ix, ax_data_table(h, m)); continue }
-        if name != word || !in_document(d, m) { continue }
+        if has_table && name == base.atom.TABLE && in_document(d, m) { out.tables.insert(m.ix, ax_data_table(h, m)); continue }
+        if !has_label || name != base.atom.LABEL || !in_document(d, m) { continue }
         let to = base.NO_NODE
-        if for_atom is .Some(fa) && d.attr(m, fa) is .Some(id) {
+        if d.attr(m, base.atom.FOR) is .Some(id) {
             if d.atoms.find(id) is .Some(a) { to = d.by_id(d.root_of(m), a) }
         } else {
             let k = d.at(m).first
             while k.is_some() && to.is_none() {
-                if tag_of(d, k) is "input" | "textarea" | "select" | "button" | "meter" | "output" | "progress" && lower_ascii(attr_text(d, k, "type")) != "hidden" { to = k }
+                let kn = d.at(k).name
+                if d.at(k).kind is .Element
+                    && (kn == base.atom.INPUT || kn == base.atom.TEXTAREA || kn == base.atom.SELECT || kn == base.atom.BUTTON || kn == base.atom.METER || kn == base.atom.OUTPUT || kn == base.atom.PROGRESS)
+                    && !std.text.eq_ignore_ascii_case(d.attr(k, base.atom.TYPE) ?? "", "hidden") { to = k }
                 k = d.next_in(k, m)
             }
         }
@@ -131,7 +135,7 @@ priv fn ax_labels(h: web.Host) -> AxLabels {
 /// What `n` takes for its children by `aria-owns`: nothing it's in, nothing that is hidden, and nothing
 /// that something else took before.
 priv fn ax_take(h: web.Host, mut l: AxLabels, n: base.NodeId) {
-    if tag_of(h.doc, n) is "input" | "textarea" | "select" | "img" | "br" | "hr" | "iframe" || ax_hidden_up(h, n) { return }
+    if tag_view(h.doc, n) is "input" | "textarea" | "select" | "img" | "br" | "hr" | "iframe" || ax_hidden_up(h, n) { return }
     for m in ax_refs(h, n, "aria-owns") {
         if l.owner.contains(m.ix) || h.doc.is_inclusive_ancestor(m, n) || ax_out_of_page(h, m) { continue }
         // No circles.
@@ -208,13 +212,18 @@ priv const OTHER_ARIA: [str; 34] = ["aria-actions", "aria-activedescendant", "ar
     "aria-rowindex", "aria-rowindextext", "aria-rowspan", "aria-selected", "aria-setsize", "aria-sort", "aria-valuenow"]
 
 priv fn has_aria(h: web.Host, n: base.NodeId, names: [str]) -> bool {
+    if h.doc.at(n).attrs.is_empty() && h.html_api.inner_aria.is_empty() { return false }
     for a in names { if aria_of(h, n, a).is_some() { return true } }
     false
 }
 
 /// The role a `role` attribute gives, "" for none that counts. What can be focused can't be nothing.
 priv fn ax_given(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
-    let all = aria_of(h, n, "role") ?? return ""
+    let has_inner = !h.html_api.inner_aria.is_empty()
+    if h.doc.at(n).attrs.is_empty() && !has_inner { return "" }
+    let all = if h.doc.attr(n, base.atom.ROLE) is .Some(v) { base.own(v) }
+        else if has_inner { web.inner_aria(h, n, "role") ?? return "" }
+        else { return "" }
     for r in lower_ascii(all).replace("\n", " ").replace("\t", " ").split(" ") {
         let name = r.trim()
         if !aria_role(name) { continue }
@@ -236,7 +245,10 @@ priv fn ax_given(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
 }
 
 /// A label by attribute or a title, whatever they come to.
-priv fn ax_titled(h: web.Host, n: base.NodeId) -> bool { ax_label_attr(h, n) != "" || attr_text(h.doc, n, "title").trim() != "" }
+priv fn ax_titled(h: web.Host, n: base.NodeId) -> bool {
+    if h.doc.at(n).attrs.is_empty() && h.html_api.inner_aria.is_empty() { return false }
+    ax_label_attr(h, n) != "" || (h.doc.attr(n, base.atom.TITLE) ?? "").trim_view() != ""
+}
 
 priv fn ax_label_attr(h: web.Host, n: base.NodeId) -> str {
     let by = ax_refs(h, n, "aria-labelledby")
@@ -302,7 +314,8 @@ priv fn ax_implied(h: web.Host, n: base.NodeId) -> str {
 
 /// Something without a role of its own that can be dragged, popped up or focused at the start is a group.
 priv fn ax_grouped(d: dom.Document, n: base.NodeId) -> bool {
-    d.at(n).ns is .Html && (attr_of(d, n, "popover").is_some() || attr_of(d, n, "draggable").is_some() || attr_of(d, n, "autofocus").is_some())
+    if !(d.at(n).ns is .Html) || d.at(n).attrs.is_empty() { return false }
+    d.has_attr(n, base.atom.DRAGGABLE) || d.has_attr(n, base.atom.AUTOFOCUS) || attr_of(d, n, "popover").is_some()
 }
 
 /// Whether some parent of `n` is one of the elements that make a header a part of theirs, or an aside.
@@ -313,7 +326,7 @@ priv fn in_section(h: web.Host, l: AxLabels, n: base.NodeId, aside: bool) -> boo
         if given is "article" | "complementary" | "navigation" { return true }
         if given == "main" && !aside { return true }
         if given is "" | "none" {
-            let tag = tag_of(h.doc, at)
+            let tag: view str = tag_view(h.doc, at)
             if tag is "article" | "aside" | "nav" | "section" || tag == "main" && !aside { return true }
         }
         at = ax_up(h, at)
@@ -325,7 +338,7 @@ priv fn in_section(h: web.Host, l: AxLabels, n: base.NodeId, aside: bool) -> boo
 priv fn table_role(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
     let at = h.doc.at(n).parent
     while at.is_some() {
-        if tag_of(h.doc, at) == "table" { return ax_role(h, l, at) }
+        if h.doc.at(at).kind is .Element && h.doc.at(at).name == base.atom.TABLE { return ax_role(h, l, at) }
         at = h.doc.at(at).parent
     }
     ""
@@ -335,37 +348,40 @@ priv fn in_svg(d: dom.Document, n: base.NodeId) -> bool { d.at(n).kind is .Eleme
 
 priv fn ax_native(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
     let d: view dom.Document = h.doc
-    let tag = tag_of(d, n)
+    let tag: view str = tag_view(d, n)
     if in_svg(d, n) {
         return match tag {
             "svg" => if ax_svg_said(h, n) || ax_marked(h, n) { "image" } else if !ax_has_element(d, n) { "none" } else if ax_svg_named(d, n) { "SvgRoot" } else { "image" }
             "g" | "foreignObject" | "foreignobject" => "group", "image" => "image", "use" => "graphics-object"
             "rect" | "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" => "graphics-symbol"
-            "a" => if attr_of(d, n, "href").is_some() || xlink_text(d, n, "href") != "" { "link" } else { "group" }
+            "a" => if d.has_attr(n, base.atom.HREF) || xlink_text(d, n, "href") != "" { "link" } else { "group" }
             _ => "generic"
         }
     }
-    let kind = lower_ascii(attr_text(d, n, "type"))
     match tag {
-        "a" | "area" => if attr_of(d, n, "href").is_some() || tag == "a" && ax_clicked(h, n) { "link" } else { "generic" }
+        "div" | "span" => "generic"
+        "a" | "area" => if d.has_attr(n, base.atom.HREF) || tag == "a" && ax_clicked(h, n) { "link" } else { "generic" }
         "button" | "usermedia" | "geolocation" => "button", "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading"
         "rt" | "rp" => "RubyAnnotation"
-        "img" => if attr_of(d, n, "alt") == .Some("") && !ax_titled(h, n) && !web.takes_focus(d, n) { "none" } else { "image" }
-        "input" => match kind {
-            "checkbox" => "checkbox", "radio" => "radio", "range" => "slider", "password" => "textbox"
-            "button" | "submit" | "reset" | "image" | "file" => "button", "hidden" => "none"
-            "color" => "ColorWell"
-            _ => if attr_of(d, n, "list").is_some() { "combobox" } else {
-                match kind { "number" => "spinbutton", "search" => "searchbox", "date" => "Date", "month" | "week" | "datetime-local" => "DateTime", "time" => "InputTime", _ => "textbox" }
+        "img" => if d.attr(n, base.atom.ALT) == .Some("") && !ax_titled(h, n) && !web.takes_focus(d, n) { "none" } else { "image" }
+        "input" => {
+            let kind = lower_ascii(d.attr(n, base.atom.TYPE) ?? "")
+            match kind {
+                "checkbox" => "checkbox", "radio" => "radio", "range" => "slider", "password" => "textbox"
+                "button" | "submit" | "reset" | "image" | "file" => "button", "hidden" => "none"
+                "color" => "ColorWell"
+                _ => if d.has_attr(n, base.atom.LIST) { "combobox" } else {
+                    match kind { "number" => "spinbutton", "search" => "searchbox", "date" => "Date", "month" | "week" | "datetime-local" => "DateTime", "time" => "InputTime", _ => "textbox" }
+                }
             }
         }
         "textarea" => "textbox"
-        "select" => if attr_of(d, n, "multiple").is_some() || (std.num.parse_u64(attr_text(d, n, "size")) ?? 1) > 1 { "listbox" } else { "combobox" }
+        "select" => if d.has_attr(n, base.atom.MULTIPLE) || (std.num.parse_u64(d.attr(n, base.atom.SIZE) ?? "") ?? 1) > 1 { "listbox" } else { "combobox" }
         "option" => "option", "optgroup" => "group", "nav" => "navigation", "main" => "main", "ul" | "ol" | "menu" | "dir" => "list"
         "li" => {
             // The items of a list that is something else are nothing.
             let up = d.at(n).parent
-            if up.is_some() && tag_of(d, up) is "ul" | "ol" | "menu" | "dir" && aria_text(h, up, "role").trim() != "" && ax_given(h, l, up) != "list" { "none" }
+            if up.is_some() && tag_view(d, up) is "ul" | "ol" | "menu" | "dir" && aria_text(h, up, "role").trim() != "" && ax_given(h, l, up) != "list" { "none" }
             else { "listitem" }
         }
         "dl" => "DescriptionList", "dt" | "dfn" => "term", "dd" => "definition"
@@ -379,12 +395,12 @@ priv fn ax_native(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
         "td" => match table_role(h, l, n) { "table" => "cell", "grid" | "treegrid" => "gridcell", "LayoutTable" => "LayoutTableCell", _ => "generic" }
         "th" => {
             match table_role(h, l, n) { "table" | "grid" | "treegrid" => {}, "LayoutTable" => return "LayoutTableCell", _ => return "generic" }
-            let scope = lower_ascii(attr_text(d, n, "scope"))
+            let scope = lower_ascii(d.attr(n, base.atom.SCOPE) ?? "")
             if scope is "row" | "rowgroup" { return "rowheader" }
             if scope is "col" | "colgroup" { return "columnheader" }
             let k = d.at(d.at(n).parent).first
             while k.is_some() {
-                if tag_of(d, k) == "td" { return "rowheader" }
+                if tag_view(d, k) == "td" { return "rowheader" }
                 k = d.at(k).next
             }
             "columnheader"
@@ -396,8 +412,8 @@ priv fn ax_native(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
         "iframe" | "frame" => if lower_ascii(aria_text(h, n, "role")).trim() is "none" | "presentation" { "IframePresentational" } else { "Iframe" }
         "summary" => {
             let up = d.at(n).parent
-            if up.is_none() || tag_of(d, up) != "details" || ax_part(d, up, "summary") != n { "generic" }
-            else if attr_text(d, up, "name") != "" { "DisclosureTriangleGrouped" } else { "DisclosureTriangle" }
+            if up.is_none() || tag_view(d, up) != "details" || ax_part(d, up, "summary") != n { "generic" }
+            else if (d.attr(up, base.atom.NAME) ?? "") != "" { "DisclosureTriangleGrouped" } else { "DisclosureTriangle" }
         }
         "blockquote" => "blockquote", "code" => "code"
         "em" => "emphasis", "strong" => "strong", "output" => "status", "canvas" => "Canvas", "math" => "MathMLMath"
@@ -419,7 +435,7 @@ priv fn ax_internal(role: str) -> bool {
 
 priv fn ax_part(d: dom.Document, n: base.NodeId, tag: str) -> base.NodeId {
     let k = d.at(n).first
-    while k.is_some() { if tag_of(d, k) == tag { return k }; k = d.at(k).next }
+    while k.is_some() { if tag_view(d, k) == tag { return k }; k = d.at(k).next }
     k
 }
 priv fn ax_has_element(d: dom.Document, n: base.NodeId) -> bool {
@@ -435,7 +451,7 @@ priv fn ax_svg_said(h: web.Host, n: base.NodeId) -> bool {
 priv fn ax_svg_named(d: dom.Document, n: base.NodeId) -> bool {
     let k = d.at(n).first
     while k.is_some() {
-        if d.at(k).kind is .Element && (tag_of(d, k) is "title" | "a" | "text" || attr_of(d, k, "aria-label").is_some() || attr_of(d, k, "role").is_some()) { return true }
+        if d.at(k).kind is .Element && (tag_view(d, k) is "title" | "a" | "text" || d.has_attr(k, base.atom.ARIA_LABEL) || d.has_attr(k, base.atom.ROLE)) { return true }
         k = d.next_in(k, n)
     }
     false
@@ -443,19 +459,22 @@ priv fn ax_svg_named(d: dom.Document, n: base.NodeId) -> bool {
 
 priv fn ax_clicked(h: web.Host, n: base.NodeId) -> bool {
     let d: view dom.Document = h.doc
-    attr_of(d, n, "onclick").is_some() || attr_of(d, n, "onmousedown").is_some() || attr_of(d, n, "onmouseup").is_some() || web.hears_clicks(h, n)
+    if !d.at(n).attrs.is_empty() && (d.has_attr(n, base.atom.ONCLICK) || attr_of(d, n, "onmousedown").is_some() || attr_of(d, n, "onmouseup").is_some()) {
+        return true
+    }
+    web.hears_clicks(h, n)
 }
 
 /// Whether something about `n` itself makes it count, whatever its role.
 priv fn ax_marked(h: web.Host, n: base.NodeId) -> bool {
-    has_aria(h, n, GLOBAL_ARIA) || has_aria(h, n, OTHER_ARIA) || attr_text(h.doc, n, "title") != "" || ax_clicked(h, n)
+    has_aria(h, n, GLOBAL_ARIA) || has_aria(h, n, OTHER_ARIA) || (h.doc.attr(n, base.atom.TITLE) ?? "") != "" || ax_clicked(h, n)
         || web.takes_focus(h.doc, n) || web.editable_region(h.doc, n) == n
 }
 
 priv fn row_cells(d: dom.Document, r: base.NodeId) -> Vec<base.NodeId> {
     let out: Vec<base.NodeId> = []
     let c = d.at(r).first
-    while c.is_some() { if tag_of(d, c) is "td" | "th" { out.push(c) }; c = d.at(c).next }
+    while c.is_some() { if tag_view(d, c) is "td" | "th" { out.push(c) }; c = d.at(c).next }
     out
 }
 
@@ -467,10 +486,10 @@ priv fn ax_data_table(h: web.Host, n: base.NodeId) -> bool {
     let rows: Vec<base.NodeId> = []
     let k = d.at(n).first
     while k.is_some() {
-        match tag_of(d, k) {
+        match tag_view(d, k) {
             "caption" | "thead" | "tfoot" | "col" | "colgroup" => return true
             "tr" => rows.push(k)
-            "tbody" => { let r = d.at(k).first; while r.is_some() { if tag_of(d, r) == "tr" { rows.push(r) }; r = d.at(r).next } }
+            "tbody" => { let r = d.at(k).first; while r.is_some() { if tag_view(d, r) == "tr" { rows.push(r) }; r = d.at(r).next } }
             _ => {}
         }
         k = d.at(k).next
@@ -488,7 +507,7 @@ priv fn ax_data_table(h: web.Host, n: base.NodeId) -> bool {
     let stripes: Vec<base.Color> = []
     for i in 0..rows.len() {
         for c in row_cells(d, rows[i]) {
-            if tag_of(d, c) == "th" || attr_text(d, c, "headers") != "" || attr_text(d, c, "abbr") != "" || attr_text(d, c, "axis") != "" || attr_text(d, c, "scope") != "" { return true }
+            if tag_view(d, c) == "th" || (d.attr(c, base.atom.HEADERS) ?? "") != "" || (d.attr(c, base.atom.ABBR) ?? "") != "" || (d.attr(c, base.atom.AXIS) ?? "") != "" || (d.attr(c, base.atom.SCOPE) ?? "") != "" { return true }
             if c.ix >= h.view.tree.of_node.len() || h.view.tree.of_node[c.ix] == layout.NONE { continue }
             let b: view layout.LBox = h.view.tree.boxes[h.view.tree.of_node[c.ix]]
             if b.w < 1.0 || b.h < 1.0 || b.style >= h.view.styles.pool.len() { continue }
@@ -521,11 +540,11 @@ priv fn ax_data_table(h: web.Host, n: base.NodeId) -> bool {
 priv fn ax_left_out(h: web.Host, l: AxLabels, n: base.NodeId, role: str, in_button_text: bool) -> str {
     let in_button = in_button_text && role == "generic"
     let d: view dom.Document = h.doc
-    let tag = tag_of(d, n)
+    let tag: view str = tag_view(d, n)
     let given = ax_given(h, l, n)
     if in_svg(d, n) {
         if tag == "svg" { return if role == "none" { "drop" } else { "" } }
-        if tag == "symbol" || role == "none" || tag is "tspan" | "textPath" | "textpath" && !(tag_of(d, d.at(n).parent) is "text" | "tspan") { return "drop" }
+        if tag == "symbol" || role == "none" || tag is "tspan" | "textPath" | "textpath" && !(tag_view(d, d.at(n).parent) is "text" | "tspan") { return "drop" }
         if given != "" || role == "link" || ax_marked(h, n) { return "" }
         if tag is "foreignObject" | "foreignobject" { return "presentationalRole" }
         if ax_part(d, n, "title").is_some() || ax_part(d, n, "desc").is_some() { return "" }
@@ -546,14 +565,14 @@ priv fn ax_left_out(h: web.Host, l: AxLabels, n: base.NodeId, role: str, in_butt
     if s == css.NO_STYLE { return "uninteresting" }
     let style: view css.ComputedStyle = h.view.styles.pool[s]
     if !in_button {
-        if attr_text(d, n, "id") != "" || ax_marked(h, n) { return "" }
-        if tag == "a" && attr_text(d, n, "name") != "" { return "" }
+        if d.at(n).id != base.NO_ATOM || ax_marked(h, n) { return "" }
+        if tag == "a" && (d.attr(n, base.atom.NAME) ?? "") != "" { return "" }
         if style.display is .InlineBlock | .InlineFlex | .InlineGrid | .InlineTable { return "" }
         // A span means nothing, wherever it stands.
         if tag != "span" && (ax_lined(h, n) || ax_placed(h, n)) { return "" }
     }
     let up = d.at(n).parent
-    let kept = up.is_some() && d.at(up).flags & dom.F_SHADOW_ROOT != 0 || role == "group" || attr_text(d, n, "lang") != ""
+    let kept = up.is_some() && d.at(up).flags & dom.F_SHADOW_ROOT != 0 || role == "group" || (d.attr(n, base.atom.LANG) ?? "") != ""
         || web.generated_text(h, n, .Before).text != "" || web.generated_text(h, n, .After).text != ""
     if kept || !(style.display is .Inline | .Contents) { "uninteresting" } else { "drop" }
 }
@@ -562,7 +581,7 @@ priv fn ax_left_out(h: web.Host, l: AxLabels, n: base.NodeId, role: str, in_butt
 priv fn ax_why(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
     let yes = "{\"type\":\"boolean\",\"value\":true}"
     let d: view dom.Document = h.doc
-    if d.at(n).kind is .Element && tag_of(d, n) is "script" | "style" | "template" | "head" | "meta" | "title" | "link" { return "{\"name\":\"notRendered\",\"value\":$yes}" }
+    if d.at(n).kind is .Element && tag_view(d, n) is "script" | "style" | "template" | "head" | "meta" | "title" | "link" { return "{\"name\":\"notRendered\",\"value\":$yes}" }
     let at = n
     while at.is_some() && !(d.at(at).kind is .Document) {
         if d.at(at).kind is .Element {
@@ -570,18 +589,18 @@ priv fn ax_why(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
                 return if at == n { "{\"name\":\"ariaHiddenElement\",\"value\":$yes}" } else { "{\"name\":\"ariaHiddenSubtree\",\"value\":{\"type\":\"idref\",\"relatedNodes\":[{\"backendDOMNodeId\":${node_number(h.at, at)}}]}}" }
             }
             if attr_of(d, at, "inert").is_some() { return "{\"name\":\"inertElement\",\"value\":$yes}" }
-            if !(tag_of(d, at) is "option" | "optgroup") && !ax_shown(h, at) { return "{\"name\":\"notRendered\",\"value\":$yes}" }
+            if !(tag_view(d, at) is "option" | "optgroup") && !ax_shown(h, at) { return "{\"name\":\"notRendered\",\"value\":$yes}" }
         }
         at = ax_up(h, at)
     }
     if !(d.at(n).kind is .Element) { return "{\"name\":\"uninteresting\",\"value\":$yes}" }
-    let why = if !ax_visible(h, n) { "notVisible" } else if ax_role(h, l, n) == "none" { if tag_of(d, n) == "img" && ax_given(h, l, n) == "" { "emptyAlt" } else { "presentationalRole" } } else { "uninteresting" }
+    let why = if !ax_visible(h, n) { "notVisible" } else if ax_role(h, l, n) == "none" { if tag_view(d, n) == "img" && ax_given(h, l, n) == "" { "emptyAlt" } else { "presentationalRole" } } else { "uninteresting" }
     "{\"name\":\"$why\",\"value\":$yes}"
 }
 
 /// Whether text stands in `n` directly: its box has lines of its own.
 priv fn ax_lined(h: web.Host, n: base.NodeId) -> bool {
-    if n.ix >= h.view.tree.of_node.len() || tag_of(h.doc, n) == "html" { return false }
+    if n.ix >= h.view.tree.of_node.len() || tag_view(h.doc, n) == "html" { return false }
     let b = h.view.tree.of_node[n.ix]
     b != layout.NONE && !(h.view.tree.boxes[b].kind is .Inline) && h.view.tree.boxes[b].lines_to > h.view.tree.boxes[b].lines_from
 }
@@ -601,7 +620,9 @@ priv fn ax_placed(h: web.Host, n: base.NodeId) -> bool {
 /// The label of a check box says nothing that the box itself doesn't.
 priv fn label_redundant(d: dom.Document, l: AxLabels, n: base.NodeId) -> bool {
     let .Some(ix) = l.control.lookup(n.ix) else { return false }
-    tag_of(d, base.NodeId { ix }) == "input" && lower_ascii(attr_text(d, base.NodeId { ix }, "type")) is "checkbox" | "radio"
+    let ctrl = base.NodeId { ix }
+    tag_view(d, ctrl) == "input" && std.text.eq_ignore_ascii_case(d.attr(ctrl, base.atom.TYPE) ?? "", "checkbox")
+        || tag_view(d, ctrl) == "input" && std.text.eq_ignore_ascii_case(d.attr(ctrl, base.atom.TYPE) ?? "", "radio")
 }
 /// Whether there's something to use in a label besides its control.
 priv fn ax_holds_more(h: web.Host, l: AxLabels, n: base.NodeId) -> bool {

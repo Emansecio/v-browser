@@ -31,7 +31,9 @@ pub fn Element_get_attribute(d: dom.Document, this: base.NodeId, name: str) -> O
     let i = if has_upper(name) { find_attr(d, this, attr_name(d, this, name))? } else { find_attr(d, this, name)? }
     .Some(d.nodes[this.ix].attrs[i].value.clone())
 }
-pub fn Element_has_attribute(d: dom.Document, this: base.NodeId, name: str) -> bool { find_attr(d, this, attr_name(d, this, name)).is_some() }
+pub fn Element_has_attribute(d: dom.Document, this: base.NodeId, name: str) -> bool {
+    if has_upper(name) { find_attr(d, this, attr_name(d, this, name)).is_some() } else { find_attr(d, this, name).is_some() }
+}
 
 priv fn attr_ns(d: dom.Document, n: base.NodeId, ns: Option<str>, name: str) -> Option<u64> {
     let a = d.atoms.find(name)?
@@ -50,10 +52,12 @@ pub fn Element_has_attribute_ns(d: dom.Document, this: base.NodeId, ns: Option<s
 
 pub fn Element_set_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, v: js.Value) fails { js.Throw } {
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
-    let q = attr_name(rt.host.doc, this, name)
+    let folded = if has_upper(name) && is_html_in_html(rt.host.doc, this) { lower(name) } else { "" }
+    let q: view str = if folded.is_empty() { name } else { folded }
     let value = attribute_text(mut rt, this, q, true, v)?
-    if !q.contains(":") {
-        let a = rt.host.doc.atoms.intern(q)
+    let q2: view str = if folded.is_empty() { name } else { folded }
+    if !q2.contains(":") {
+        let a = rt.host.doc.atoms.intern(q2)
         let attrs: [dom.Attr] = rt.host.doc.nodes[this.ix].attrs
         for i in 0..attrs.len() {
             if attrs[i].name == a && attrs[i].prefix == base.NO_ATOM { return write_attr_at(mut rt, this, i, value) }
@@ -61,15 +65,16 @@ pub fn Element_set_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, v
         put_attr(mut rt, this, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)
         return
     }
-    if find_attr(rt.host.doc, this, q) is .Some(i) { return write_attr_at(mut rt, this, i, value) }
-    let a = rt.host.doc.atoms.intern(q)
+    if find_attr(rt.host.doc, this, q2) is .Some(i) { return write_attr_at(mut rt, this, i, value) }
+    let a = rt.host.doc.atoms.intern(q2)
     put_attr(mut rt, this, a, dom.Namespace { ns: .None }, base.NO_ATOM, value)
 }
 
 /// For the browser itself: no policy of the page's applies.
 pub fn set_attribute(mut rt: js.Runtime, n: base.NodeId, name: str, value: str) fails { js.Throw } {
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
-    let q = attr_name(rt.host.doc, n, name)
+    let folded = if has_upper(name) && is_html_in_html(rt.host.doc, n) { lower(name) } else { "" }
+    let q: view str = if folded.is_empty() { name } else { folded }
     if !q.contains(":") {
         let a = rt.host.doc.atoms.intern(q)
         let attrs: [dom.Attr] = rt.host.doc.nodes[n.ix].attrs
@@ -108,7 +113,8 @@ priv fn drop_attr_at(mut rt: js.Runtime, n: base.NodeId, i: u64) {
 }
 
 pub fn Element_remove_attribute(mut rt: js.Runtime, this: base.NodeId, name: str) {
-    if find_attr(rt.host.doc, this, attr_name(rt.host.doc, this, name)) is .Some(i) { drop_attr_at(mut rt, this, i) }
+    let found = if has_upper(name) { find_attr(rt.host.doc, this, attr_name(rt.host.doc, this, name)) } else { find_attr(rt.host.doc, this, name) }
+    if found is .Some(i) { drop_attr_at(mut rt, this, i) }
 }
 pub fn Element_remove_attribute_ns(mut rt: js.Runtime, this: base.NodeId, ns: Option<str>, name: str) {
     if attr_ns(rt.host.doc, this, ns, name) is .Some(i) { drop_attr_at(mut rt, this, i) }
@@ -116,7 +122,8 @@ pub fn Element_remove_attribute_ns(mut rt: js.Runtime, this: base.NodeId, ns: Op
 
 pub fn Element_toggle_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, force: Option<bool>) -> bool fails { js.Throw } {
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
-    let q = attr_name(rt.host.doc, this, name)
+    let folded = if has_upper(name) && is_html_in_html(rt.host.doc, this) { lower(name) } else { "" }
+    let q: view str = if folded.is_empty() { name } else { folded }
     if find_attr(rt.host.doc, this, q) is .Some(i) {
         if force is .Some(true) { return true }
         drop_attr_at(mut rt, this, i)

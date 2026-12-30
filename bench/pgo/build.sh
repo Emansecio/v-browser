@@ -10,12 +10,25 @@ abs_path() {
 }
 out=$(abs_path "$1"); profile=${2:-}
 cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+os=$(uname -s)
+mem_gb=0
+if [[ "$os" == Linux ]] && [[ -r /proc/meminfo ]]; then
+  mem_gb=$(awk '/^MemTotal:/ { printf "%d", ($2 + 524288) / 1048576 }' /proc/meminfo 2>/dev/null || echo 0)
+elif [[ "$os" == Darwin ]]; then
+  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
+fi
+if (( mem_gb > 0 && mem_gb <= 18 )); then safe_jobs=2
+elif (( mem_gb > 0 && mem_gb <= 26 )); then safe_jobs=3
+else safe_jobs=$cpus; fi
+if (( safe_jobs > cpus )); then safe_jobs=$cpus; fi
+if (( safe_jobs < 1 )); then safe_jobs=1; fi
 # The wrapper puts the functions that ordinary use calls next to each other (tools/order)
 # while persisting the ThinLTO cache in .blood/thinlto-cache across rebuilds.
 export ORDER_CLANG=${BLOOD_CC:-clang} BLOOD_CC=$PWD/tools/order/clang BLOOD_DIRECT_LD=0 BLOOD_LTO=thin
 export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
 export BLOOD_CPU=${BLOOD_CPU:-native}
-export BLOOD_THREADS=${BLOOD_THREADS:-$cpus} BLOOD_JOBS=${BLOOD_JOBS:-$cpus}
+export BLOOD_THREADS=${BLOOD_THREADS:-$cpus} BLOOD_JOBS=${BLOOD_JOBS:-$safe_jobs} THINLTO_JOBS=${THINLTO_JOBS:-$safe_jobs}
 find_profdata() {
   if [[ -n "${LLVM_PROFDATA:-}" ]]; then echo "$LLVM_PROFDATA"; return; fi
   local maj
@@ -51,15 +64,19 @@ if [[ -z $profile ]] && [[ "${PGO_RETRAIN:-0}" != "1" ]] && [[ -s "$out.profdata
 fi
 if [[ -z $profile ]]; then
   mkdir -p "$tmp/raw"
-  BLOOD_PGO_GENERATE=$tmp/raw build "$tmp/instrumented"
-  if [[ "$(uname -s)" == Darwin ]]; then
+  ORDER_SKIP=1 BLOOD_PGO_GENERATE=$tmp/raw build "$tmp/instrumented"
+  if [[ "$os" == Darwin ]]; then
     codesign --force --sign - --identifier dev.agent-browser.pgo "$tmp/instrumented" >/dev/null 2>&1 || true
   fi
-  for _ in 1 2; do LLVM_PROFILE_FILE=$tmp/raw/%8m.profraw run_timed 600 node bench/pgo/train.mjs "$tmp/instrumented"; done
+  pgo_rounds=${PGO_ROUNDS:-1}
+  train_jobs=${PGO_TRAIN_JOBS:-$cpus}
+  for (( _r = 0; _r < pgo_rounds; _r++ )); do
+    LLVM_PROFILE_FILE=$tmp/raw/%8m.profraw run_timed 600 node bench/pgo/train.mjs "$tmp/instrumented" --jobs "$train_jobs"
+  done
   profile=$out.profdata
   "$merge" merge -o "$profile" "$tmp/raw"
 fi
-BLOOD_PGO_USE=$(abs_path "$profile") build "$out"
-if [[ "$(uname -s)" == Darwin ]]; then
+ORDER_REFRESH=1 BLOOD_PGO_USE=$(abs_path "$profile") build "$out"
+if [[ "$os" == Darwin ]]; then
   codesign --force --sign - --identifier dev.agent-browser "$out"
 fi

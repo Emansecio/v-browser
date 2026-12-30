@@ -30,11 +30,17 @@ pub fn Engine.set_samples(mut e: Engine, n: base.NodeId, pseudo: Pseudo, move li
     e.sample_marks.insert(n.ix, e.last_mark)
     if list.is_empty() {
         let _ = e.anims.remove((n.ix, pseudo))
+        let any = false
+        for p in [Pseudo.None, Pseudo.Before, Pseudo.After, Pseudo.Marker, Pseudo.FirstLine, Pseudo.FirstLetter, Pseudo.Placeholder, Pseudo.Selection, Pseudo.Backdrop, Pseudo.FileSelectorButton, Pseudo.DetailsContent, Pseudo.Scrollbar] {
+            if e.anims.contains((n.ix, p)) { any = true; break }
+        }
+        if !any { let _ = e.anim_nodes.remove(n.ix) }
         return
     }
+    let _ = e.anim_nodes.insert(n.ix)
     e.anims.insert((n.ix, pseudo), move list)
 }
-pub fn Engine.clear_samples(mut e: Engine) { e.anims.clear(); e.sample_marks.clear() }
+pub fn Engine.clear_samples(mut e: Engine) { e.anims.clear(); e.anim_nodes.clear(); e.sample_marks.clear() }
 
 /// Style these elements and what's below them again, though the document hasn't changed.
 pub fn Engine.restyle_nodes(mut e: Engine, mut doc: dom.Document, mut st: Styles, nodes: [base.NodeId]) {

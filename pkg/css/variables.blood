@@ -14,13 +14,35 @@ priv struct Expansion {
 // Only these function names trigger substitution. Escapes can
 // spell any of them, so leave those strings to the tokenizer.
 priv fn may_expand(b: [u8]) -> bool {
-    for i in 0..b.len() {
+    let n = b.len()
+    let i: u64 = 0
+    if n >= 32 {
+        let slash: simd<u8, 32> = std.simd.u8x32.splat(92)
+        let paren: simd<u8, 32> = std.simd.u8x32.splat('(')
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(b, i)
+            let m: u32 = ((v == slash) | (v == paren)).bitmask()
+            while m != 0 {
+                let at = i + m.trailing_zeros().to_u64()
+                if b[at] == 92 { return true }
+                if at >= 3 {
+                    if eq_lower(b[at-3..at], "var") || eq_lower(b[at-3..at], "env") { return true }
+                    if at >= 4 && eq_lower(b[at-4..at], "attr") { return true }
+                    if at >= 13 && (eq_lower(b[at-13..at], "sibling-count") || eq_lower(b[at-13..at], "sibling-index")) { return true }
+                }
+                m &= m - 1
+            }
+            i += 32
+        }
+    }
+    while i < n {
         if b[i] == 92 { return true }
         if b[i] == '(' && i >= 3 {
             if eq_lower(b[i-3..i], "var") || eq_lower(b[i-3..i], "env") { return true }
             if i >= 4 && eq_lower(b[i-4..i], "attr") { return true }
             if i >= 13 && (eq_lower(b[i-13..i],"sibling-count") || eq_lower(b[i-13..i],"sibling-index")) { return true }
         }
+        i += 1
     }
     false
 }
@@ -214,6 +236,28 @@ priv fn global_word(v: str) -> bool {
     let t = std.text.trim_view(v)
     eq_lower(t,"inherit") || eq_lower(t,"initial") || eq_lower(t,"unset") || eq_lower(t,"revert") || eq_lower(t,"revert-layer")
 }
+
+priv fn unset_fields(p: u16) -> Vec<Field> {
+    let out: Vec<Field> = []
+    if p == 0 || p >= N_PROPS { return out }
+    if p < N_LOGICAL_END {
+        out.reserve(1)
+        out.push(Field { id: p, v: .Global(kw.UNSET) })
+        return out
+    }
+    let sh = SHORTS[p - N_LOGICAL_END]
+    if sh.kind is .All {
+        out.reserve(N_LONG.to_u64())
+        for j in 1..N_LONG {
+            if j != prop.DIRECTION && j != prop.UNICODE_BIDI { out.push(Field { id: j, v: .Global(kw.UNSET) }) }
+        }
+        return out
+    }
+    out.reserve(sh.n.to_u64())
+    for j in 0..sh.n { out.push(Field { id: SHORT_LONGS[sh.from + j], v: .Global(kw.UNSET) }) }
+    out
+}
+
 priv fn dynamic_fields(d: dom.Document, n: base.NodeId, decl: Declaration, vars: Bindings, tainted:Set<str>, mut saw_attr: bool) -> Vec<Field> {
     let ex = Expansion { cycles:Set.new() }
     let expanded = replace_vars(d,n,decl.value,vars,tainted,mut ex,0)
@@ -228,8 +272,7 @@ priv fn dynamic_fields(d: dom.Document, n: base.NodeId, decl: Declaration, vars:
         }
     }
     // Invalid at computed-value time wins the cascade, but computes as unset.
-    let unset = tokenize("unset")
-    expand(unset, decl.id, 0, 1) ?? []
+    unset_fields(decl.id)
 }
 /// Whether the arguments before the comma of the `var()` or `env()` at `i` are a name, and for `env()` maybe whole numbers from 0.
 /// Browsers drop a declaration that says anything else, so `--gutter: var(10px, 80px)` leaves the earlier gutter alone.

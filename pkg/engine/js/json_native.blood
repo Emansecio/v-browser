@@ -145,6 +145,7 @@ priv fn json_revive(mut rt: Runtime, obj: Value, key: Key, reviver: Value, b: [u
 priv struct JsonWriter {
     out: std.bytes.Bytes, gap: Vec<u8>, path: Vec<Value>
     replacer: Value, filter: bool, names: Vec<Key>
+    fast: bool = false, to_json_key: Key = Key { bits: 0 }
 }
 
 priv fn json_stringify(mut rt: Runtime, v: Value, replacer: Value, space: Value) -> Value fails { Throw } {
@@ -176,12 +177,215 @@ priv fn json_stringify(mut rt: Runtime, v: Value, replacer: Value, space: Value)
         let prefix = rt.substring(pad, 0, std.num.min(rt.str_len(pad), 10))
         gap = rt.to_wtf8(prefix)
     }
-    let w = JsonWriter { out: std.bytes.Bytes.new(), gap, path: [], replacer: if callable { replacer } else { UNDEFINED }, filter, names }
+    let fast = !callable && !filter && gap.is_empty()
+    let to_json_key = if fast { rt.key("toJSON") } else { Key { bits: 0 } }
+    let w = JsonWriter {
+        out: std.bytes.Bytes.new(), gap, path: [], replacer: if callable { replacer } else { UNDEFINED }, filter, names
+        fast, to_json_key
+    }
+    if fast {
+        if !json_write_fast_value(mut rt, mut w, Key { bits: 0 }, false, v)? { return UNDEFINED }
+        return rt.str_wtf8(w.out)
+    }
     let root = rt.new_object()
     let empty = rt.key("")
     rt.define(root, empty, v)
     if !json_write(mut rt, mut w, root, empty)? { return UNDEFINED }
     rt.str_wtf8(w.out)
+}
+
+priv fn json_push_i32(mut out: std.bytes.Bytes, x: i32) {
+    if x >= 0 && x < 10 {
+        out.push_byte((48i32 + x).to_u8())
+        return
+    }
+    let buf: [u8; 12] = [0; 12]
+    let n: i64 = x.to_i64()
+    if n < 0 {
+        out.push_byte('-')
+        n = -n
+    }
+    let i: u64 = 12
+    while n > 0 {
+        i -= 1
+        buf[i] = (48i64 + (n % 10)).to_u8()
+        n /= 10
+    }
+    out.push_bytes(buf[i..12])
+}
+
+priv fn json_protos_lack_to_json(rt: Runtime, to_json_key: Key) -> bool {
+    let po = rt.proto(P_OBJECT)
+    let pa = rt.proto(P_ARRAY)
+    if !po.is_object() || !pa.is_object() { return false }
+    let po_ix = po.ix()
+    let pa_ix = pa.ix()
+    if rt.heap[po_ix] & HF_LAZY != 0 || rt.heap[pa_ix] & HF_LAZY != 0 { return false }
+    if is_exotic(rt.kind_of(po_ix)) || is_exotic(rt.kind_of(pa_ix)) { return false }
+    let pos = rt.shape_of(po_ix)
+    let pas = rt.shape_of(pa_ix)
+    if rt.shapes[pos].flags & SF_DICT != 0 || rt.shapes[pas].flags & SF_DICT != 0 { return false }
+    if rt.shapes[pos].proto != 0 || rt.shapes[pas].proto != po_ix { return false }
+    rt.find_prop(pos, to_json_key) == NIL && rt.find_prop(pas, to_json_key) == NIL
+}
+
+priv fn json_write_fast_value(mut rt: Runtime, mut w: JsonWriter, k: Key, has_key: bool, raw_v: Value) -> bool fails { Throw } {
+    let v = raw_v
+    if v.is_string() {
+        let c = rt.chars(v)
+        if c.len > 1_048_576 { rt.room(quoted_size(rt, c))? }
+        json_quote(mut rt, mut w, v)
+    } else if v.is_int() {
+        json_push_i32(mut w.out, v.as_int())
+    } else if v.is_number() {
+        if v.as_num().is_finite() { w.out.push_str(js.num.to_text(v.as_num())) } else { w.out.push_str("null") }
+    } else if v.is_null() {
+        w.out.push_str("null")
+    } else if v.is_bool() {
+        w.out.push_str(if v == TRUE { "true" } else { "false" })
+    } else if v.is_undefined() {
+        return false
+    } else {
+        if v.is_object() || v.is_bigint() {
+            let vix = if v.is_object() { v.ix() } else { 0 }
+            let skip_to_json = false
+            if vix != 0 && rt.heap[vix] & HF_LAZY == 0 {
+                let kind = rt.kind_of(vix)
+                if kind == CLASS_OBJECT || kind == CLASS_ARRAY {
+                    let vs = rt.shape_of(vix)
+                    if rt.shapes[vs].flags & SF_DICT == 0 && rt.find_prop(vs, w.to_json_key) == NIL {
+                        let pr = rt.shapes[vs].proto
+                        if pr == 0 || ((kind == CLASS_OBJECT && pr == rt.proto(P_OBJECT).ix() || kind == CLASS_ARRAY && pr == rt.proto(P_ARRAY).ix()) && json_protos_lack_to_json(rt, w.to_json_key)) {
+                            skip_to_json = true
+                        }
+                    }
+                }
+            }
+            if !skip_to_json {
+                let method = rt.get(v, w.to_json_key)?
+                if rt.is_callable(method) {
+                    let name = if has_key { rt.key_value(k) } else { EMPTY_STRING }
+                    v = rt.call(method, v, [name])?
+                }
+            }
+        }
+        match rt.class_of(v) {
+            CLASS_NUMBER => { v = Value.num(rt.to_number(v)?) }
+            CLASS_STRING => { v = rt.to_string(v)? }
+            CLASS_BOOLEAN | CLASS_BIGINT => { v = rt.hidden(v, 0) }
+            _ => {}
+        }
+        if v.is_string() {
+            let c = rt.chars(v)
+            if c.len > 1_048_576 { rt.room(quoted_size(rt, c))? }
+            json_quote(mut rt, mut w, v)
+        } else if v.is_int() {
+            json_push_i32(mut w.out, v.as_int())
+        } else if v.is_number() {
+            if v.as_num().is_finite() { w.out.push_str(js.num.to_text(v.as_num())) } else { w.out.push_str("null") }
+        } else if v.is_null() {
+            w.out.push_str("null")
+        } else if v.is_bool() {
+            w.out.push_str(if v == TRUE { "true" } else { "false" })
+        } else if v.is_bigint() {
+            fail rt.type_error("Cannot serialize BigInt")
+        } else if rt.is_state(v, RAW_JSON) {
+            let raw = rt.to_wtf8(rt.hidden(v, 1))
+            w.out.push_bytes(raw)
+        } else if !v.is_object() || rt.is_callable(v) {
+            return false
+        } else {
+            json_container_fast(mut rt, mut w, v)?
+        }
+    }
+    if w.out.len() > std.num.min(MAX_STRING.to_u64(), rt.heap_limit) { fail rt.range_error("JSON output too long") }
+    true
+}
+
+priv fn json_container_fast(mut rt: Runtime, mut w: JsonWriter, v: Value) fails { Throw } {
+    if w.path.contains(v) { fail rt.type_error("Converting circular structure to JSON") }
+    if rt.nesting >= MAX_DATA_NESTING { fail rt.range_error("Maximum call stack size exceeded") }
+    rt.nesting += 1
+    defer { rt.nesting -= 1 }
+    let vix = v.ix()
+    if rt.kind_of(vix) == CLASS_ARRAY && rt.heap[vix] & HF_LAZY == 0 && !rt.inherits_elements(vix) && rt.shapes[rt.shape_of(vix)].flags & SF_INDEXES == 0 {
+        let count = rt.array_len(vix).to_u64()
+        w.path.push(v)
+        w.out.push_byte('[')
+        for i in 0..count {
+            if i % 1024 == 0 { rt.poll()? }
+            if i > 0 { w.out.push_byte(',') }
+            let list = rt.elems(vix)
+            let elem = if i < rt.list_cap(list).to_u64() { rt.list_get(list, i.to_u32()) } else { EMPTY }
+            if elem.is_empty() {
+                w.out.push_str("null")
+            } else if !json_write_fast_value(mut rt, mut w, rt.key_at(i), true, elem)? {
+                w.out.push_str("null")
+            }
+            if w.out.len() > rt.heap_limit { fail rt.range_error("JSON output too long") }
+        }
+        w.path.truncate(w.path.len() - 1)
+        w.out.push_byte(']')
+        return
+    }
+    if rt.kind_of(vix) == CLASS_OBJECT && rt.heap[vix] & HF_LAZY == 0 && rt.elems(vix) == 0 {
+        let shape = rt.shape_of(vix)
+        let s = rt.shapes[shape]
+        if s.flags & (SF_DICT | SF_INDEXES) == 0 && s.count <= 65535 {
+            let count = s.count
+            let table = s.table
+            w.path.push(v)
+            w.out.push_byte('{')
+            let any = false
+            for i in 0u32..count {
+                if i % 1024 == 0 { rt.poll()? }
+                // A custom toJSON or getter on a child could mutate `v`; fall back cleanly if its shape changed.
+                if rt.shape_of(vix) != shape || rt.elems(vix) != 0 {
+                    // Finish remaining keys conservatively if mutated mid-flight.
+                    let k_dyn = Key { bits: rt.tables[table].props[i].key }
+                    if k_dyn.bits == 0 || k_dyn.is_symbol() { continue }
+                    if !(rt.get_own(vix, k_dyn)? is .Some(d) && (d.flags & ENUMERABLE) != 0) { continue }
+                    let cp = w.out.len()
+                    if any { w.out.push_byte(',') }
+                    json_quote(mut rt, mut w, rt.key_value(k_dyn))
+                    w.out.push_byte(':')
+                    let val_dyn = rt.get(v, k_dyn)?
+                    if !json_write_fast_value(mut rt, mut w, k_dyn, true, val_dyn)? {
+                        w.out.truncate(cp)
+                        continue
+                    }
+                    any = true
+                    if w.out.len() > rt.heap_limit { fail rt.range_error("JSON output too long") }
+                    continue
+                }
+                let p = rt.tables[table].props[i]
+                let k = Key { bits: p.key }
+                if k.bits == 0 || p.flags & ENUMERABLE == 0 || k.is_symbol() { continue }
+                let prop_val = if p.flags & ACCESSOR == 0 {
+                    let direct = rt.val(rt.slot_at(vix, shape, p.slot))
+                    if direct.is_undefined() { continue }
+                    direct
+                } else {
+                    rt.get(v, k)?
+                }
+                if prop_val.is_undefined() { continue }
+                let checkpoint = w.out.len()
+                if any { w.out.push_byte(',') }
+                json_quote(mut rt, mut w, rt.key_value(k))
+                w.out.push_byte(':')
+                if !json_write_fast_value(mut rt, mut w, k, true, prop_val)? {
+                    w.out.truncate(checkpoint)
+                    continue
+                }
+                any = true
+                if w.out.len() > rt.heap_limit { fail rt.range_error("JSON output too long") }
+            }
+            w.path.truncate(w.path.len() - 1)
+            w.out.push_byte('}')
+            return
+        }
+    }
+    json_container(mut rt, mut w, v)?
 }
 
 priv fn json_indent(mut w: JsonWriter) {
@@ -229,6 +433,9 @@ priv fn json_write(mut rt: Runtime, mut w: JsonWriter, obj: Value, k: Key) -> bo
         let c = rt.chars(v)
         if c.len > 1_048_576 { rt.room(quoted_size(rt, c))? }
         json_quote(mut rt, mut w, v)
+    }
+    else if v.is_int() {
+        json_push_i32(mut w.out, v.as_int())
     }
     else if v.is_number() {
         if v.as_num().is_finite() { w.out.push_str(js.num.to_text(v.as_num())) } else { w.out.push_str("null") }

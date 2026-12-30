@@ -3,13 +3,15 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { generate } from '../../tests/corpus/generate.mjs';
 import { serve } from '../../tests/lab/server.mjs';
 
 const REPO = path.resolve(import.meta.dirname, '../..'), JS = path.join(REPO, 'bench/js');
 const read = (f) => fs.readFileSync(path.join(JS, f), 'utf8');
-const [bin] = process.argv.slice(2), at = process.argv.indexOf('--jobs'), jobs = at > 0 ? +process.argv[at + 1] : 7;
+const defJobs = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+const [bin] = process.argv.slice(2), at = process.argv.indexOf('--jobs'), jobs = at > 0 ? +process.argv[at + 1] : Math.max(1, defJobs);
 if (!bin) throw Error('expected an instrumented executable');
 
 // A stylesheet with the mix large sites ship: utility classes, components, states, media queries, custom properties.

@@ -63,7 +63,74 @@ priv fn enter_tree(mut d: dom.Document, n: base.NodeId) -> base.NodeId {
     back
 }
 
+priv fn try_uninterned_simple(d: dom.Document, text: str) -> Option<(Simple, base.Atom)> {
+    let s = std.text.trim_view(text)
+    if s.len() > 1 && (s.byte(0) == '#' || s.byte(0) == '.') && plain_name(s[1..]) && !(d.quirks is .Yes) {
+        let k = if s.byte(0) == '#' { Simple.Id } else { Simple.Class }
+        return .Some((k, d.atoms.find(s[1..]) ?? base.NO_ATOM))
+    }
+    if plain_name(s) && !has_upper(s) {
+        return .Some((Simple.Tag, d.atoms.find(s) ?? base.NO_ATOM))
+    }
+    .None
+}
+
+pub fn select_one(mut rt: js.Runtime, root: base.NodeId, text: str) -> base.NodeId fails { js.Throw } {
+    if rt.host.dom.selectors.get_view(text).is_none() {
+        if try_uninterned_simple(rt.host.doc, text) is .Some((sk, sa)) {
+            if sa == base.NO_ATOM { return base.NO_NODE }
+            let d: view dom.Document = rt.host.doc
+            if sk is .Id {
+                let top = d.root_of(root)
+                let n = d.by_id(top, sa)
+                if n.is_none() { return base.NO_NODE }
+                if n != root && (top == root || d.is_inclusive_ancestor(root, n)) { return n }
+            }
+            if sk is .Tag && !d.has_tag(sa) { return base.NO_NODE }
+            let at = d.next_in(root, root)
+            while at.is_some() {
+                if simple_ok(d, at, sk, sa) { return at }
+                at = d.next_in(at, root)
+            }
+            return base.NO_NODE
+        }
+    }
+    let c = compile(mut rt, text)?
+    let k = rt.host.dom.compiled[c].simple
+    let a = rt.host.dom.compiled[c].atom
+    if k is .No {
+        let back = enter_tree(mut rt.host.doc, root)
+        let found = css.query(rt.host.doc, root, rt.host.dom.compiled[c].list, true)
+        rt.host.doc.root = back
+        return if found.is_empty() { base.NO_NODE } else { found[0] }
+    }
+    let d: view dom.Document = rt.host.doc
+    if k is .Id {
+        let top = d.root_of(root)
+        let n = d.by_id(top, a)
+        if n.is_none() { return base.NO_NODE }
+        if n != root && (top == root || d.is_inclusive_ancestor(root, n)) { return n }
+    }
+    if k is .Tag && !d.has_tag(a) { return base.NO_NODE }
+    let at = d.next_in(root, root)
+    while at.is_some() {
+        if simple_ok(d, at, k, a) { return at }
+        at = d.next_in(at, root)
+    }
+    base.NO_NODE
+}
+
 pub fn select(mut rt: js.Runtime, root: base.NodeId, text: str, first: bool) -> Vec<base.NodeId> fails { js.Throw } {
+    if first {
+        let one = select_one(mut rt, root, text)?
+        return if one.is_none() { [] } else { [one] }
+    }
+    if rt.host.dom.selectors.get_view(text).is_none() {
+        if try_uninterned_simple(rt.host.doc, text) is .Some((sk, sa)) {
+            if sa == base.NO_ATOM { return [] }
+            if sk is .Tag && !rt.host.doc.has_tag(sa) { return [] }
+        }
+    }
     let c = compile(mut rt, text)?
     let k = rt.host.dom.compiled[c].simple
     let a = rt.host.dom.compiled[c].atom
@@ -74,6 +141,7 @@ pub fn select(mut rt: js.Runtime, root: base.NodeId, text: str, first: bool) -> 
         return out
     }
     let d: view dom.Document = rt.host.doc
+    if k is .Tag && !d.has_tag(a) { return [] }
     // With duplicate ids the index gives only the first match. Walk for all of them in tree order.
     if k is .Id && (first || !d.has_duplicate_id(a)) {
         let top = d.root_of(root)
@@ -95,8 +163,7 @@ pub fn select(mut rt: js.Runtime, root: base.NodeId, text: str, first: bool) -> 
 }
 
 pub fn ParentNode_query_selector(mut rt: js.Runtime, this: base.NodeId, text: str) -> base.NodeId fails { js.Throw } {
-    let found = select(mut rt, this, text, true)?
-    if found.is_empty() { base.NO_NODE } else { found[0] }
+    select_one(mut rt, this, text)?
 }
 pub fn ParentNode_query_selector_all(mut rt: js.Runtime, this: base.NodeId, text: str) -> Handle fails { js.Throw } {
     let found = select(mut rt, this, text, false)?

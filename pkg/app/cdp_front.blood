@@ -598,7 +598,7 @@ priv fn assign_page(mut f: Front, t: u64, may_wait: bool) needs { std.sys.Host, 
         return
     }
     let prepared: Option<(i32, i32)> = if std.os.target() is .Linux { prepared_page(mut f, tag) } else { .None }
-    let mode = if f.cfg.process_per_page || f.starting || f.cfg.tool_policy.enabled { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
+    let mode = if f.cfg.process_per_page || f.cfg.tool_policy.enabled || f.starting { CDP_PAGE_ARG } else { POOL_PAGE_ARG }
     let (pid, fd) = prepared ?? spawn_page("", ["blood-browser", mode], f.env)?
     f.targets[t].pid = pid
     f.targets[t].fd = fd
@@ -705,6 +705,36 @@ priv fn page_event(mut f: Front, t: u64, ev: std.sys.PollEvent) needs { std.sys.
             f.targets[t].rx.consume(end)
             install_finish(mut f, t, body)
             return
+        }
+        if kind == FRAME_TOOL_REPLY {
+            if end - from >= 21 {
+                let seq = std.bytes.load_u64_le(f.targets[t].rx, from)
+                let failed = f.targets[t].rx.view_of()[from + 8] != 0
+                let tlen = std.bytes.load_u32_le(f.targets[t].rx, from + 9).to_u64()
+                let plen = std.bytes.load_u32_le(f.targets[t].rx, from + 13).to_u64()
+                let rlen = std.bytes.load_u32_le(f.targets[t].rx, from + 17).to_u64()
+                if 21 + tlen + plen + rlen <= end - from {
+                    let p0 = from + 21
+                    let p1 = p0 + tlen
+                    let p2 = p1 + plen
+                    let p3 = p2 + rlen
+                    let text = if tlen == 0 { "" } else { base.own(std.text.from_utf8_slice(f.targets[t].rx.view_range(p0, p1)) ?? "") }
+                    let png = if plen == 0 { "" } else { base.own(std.text.from_utf8_slice(f.targets[t].rx.view_range(p1, p2)) ?? "") }
+                    let replay = if rlen == 0 { "" } else { base.own(std.text.from_utf8_slice(f.targets[t].rx.view_range(p2, p3)) ?? "") }
+                    f.targets[t].rx.consume(end)
+                    at = 0
+                    let dest = if f.targets.find_index({ x => x.live && (x.host ?? std.u64.MAX) == t && x.win == session }) is .Some(w) { w } else { t }
+                    if f.targets[dest].live {
+                        let res = ToolResult { text, failed, png, replay }
+                        if f.local_call != 0 { agent_reply_raw(mut f, dest, seq, move res) }
+                        else { mcp_tool_reply_raw(mut f, dest, seq, move res) }
+                    }
+                    continue
+                }
+            }
+            f.targets[t].rx.consume(end)
+            at = 0
+            continue
         }
         if kind == FRAME_CTL {
             let body = std.slice.to_vec(f.targets[t].rx.view_range(from, end))

@@ -4,6 +4,7 @@ namespace app
 /// A frame, which outlives the documents shown in it.
 priv struct FrameRec {
     refs: Map<u32, js.Root> = empty_refs()
+    tool_nums: Map<u32, u64> = Map.new()
     id: str
     /// Index of its document in `web.Host`.
     doc: u32
@@ -189,6 +190,7 @@ pub fn Cdp.drop_worlds(mut c: Cdp, mut p: web.Page, frame: u32) {
     if frame == 0 && p.host.observe { p.host.end_observation(); p.host.changes = web.ChangeLog {} }
     if frame == 0 && c.saved_checkpoint.is_some() { clear_checkpoint(mut c, mut p) }
     c.frames[frame].refs = []
+    c.frames[frame].tool_nums = Map.new()
     let doc = c.frames[frame].doc
     for i in 0..c.worlds.len() {
         if !c.worlds[i].live || c.worlds[i].frame != frame { continue }

@@ -8,13 +8,17 @@ priv fn bad_selector() -> DriverError { wd_error("invalid selector", "Invalid lo
 priv fn no_frame() -> DriverError { wd_error("no such frame", "Frame not found") }
 priv fn inactive() -> DriverError { wd_error("element not interactable", "Element is not interactable") }
 
-priv fn hold_node(mut c: Cdp, mut rt: js.Runtime, f: u32, n: base.NodeId) -> str fails { DriverError } {
+priv fn hold_node_fast(mut c: Cdp, mut rt: js.Runtime, f: u32, n: base.NodeId) fails { DriverError } {
     if n.is_none() || n.ix >= rt.host.doc.nodes.len() { fail no_element() }
     if !c.frames[f].refs.contains(n.ix) {
         if c.frames[f].refs.len() >= 100000 { fail wd_error("unknown error", "Too many element references") }
         let wrapper = web.wrap_node(mut rt, n)
         c.frames[f].refs.insert(n.ix, rt.root(wrapper))
     }
+}
+
+priv fn hold_node(mut c: Cdp, mut rt: js.Runtime, f: u32, n: base.NodeId) -> str fails { DriverError } {
+    hold_node_fast(mut c, mut rt, f, n)?
     "${c.frames[f].id}.${c.frames[f].loader}-${n.ix}"
 }
 
@@ -34,6 +38,13 @@ priv fn control_node(c: Cdp, d: dom.Document, f: u32, id: str, shadow: bool) -> 
     if shadow != (d.at(n).kind is .Fragment) { fail if shadow { wd_error("no such shadow root","Not a shadow root") } else { no_element() } }
     if !d.is_connected(n) { fail if shadow { wd_error("detached shadow root","Shadow root was detached") } else { stale() } }
     n
+}
+
+priv fn known_tool_node(c: Cdp, d: dom.Document, r: ToolRef) -> base.NodeId fails { DriverError } {
+    if r.frame >= c.frames.len() || c.frames[r.frame].id != r.frame_id { fail no_element() }
+    if c.frames[r.frame].loader != r.loader { fail stale() }
+    if r.node_ix.to_u64() >= d.nodes.len() || !c.frames[r.frame].refs.contains(r.node_ix) { fail no_element() }
+    base.NodeId { ix: r.node_ix }
 }
 
 /// BiDi shared IDs can refer to detached, still rooted nodes in this realm.

@@ -333,8 +333,9 @@ priv fn run_threads(mut seed: web.WindowSeed, mut line: Line, baseline: Vec<str>
             if !parent_alive(orig_ppid) { break }
             let direct = false
             let ticket = serve_assignment(q, out, mut line, mut seed, mut direct)
+            if ticket == 0 || i + 1 == PAGE_TURNS || !parent_alive(orig_ppid) { break }
             let _ = std.mem.trim_heap()
-            if ticket == 0 || i + 1 == PAGE_TURNS || !parent_alive(orig_ppid) || !at_baseline(q, baseline) { break }
+            if !at_baseline(q, baseline) { break }
             // Same FIFO as all replies, so READY cannot overtake the last
             // write. No producer of an old-page frame is still running.
             let marker = turn_marker(ticket, FRAME_READY)

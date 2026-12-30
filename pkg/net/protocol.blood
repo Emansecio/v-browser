@@ -335,6 +335,8 @@ pub struct Config {
     pub clock_ms: f64 = 0.0
     /// PEM files with more certificate authorities to trust.
     pub ca_files: Vec<str> = []
+    /// Pre-load CA roots on the I/O thread in parallel with initial page setup when targeting HTTPS.
+    pub prewarm_tls: bool = false
     /// The Windows CLI implements the bounded system root lookup helper.
     pub windows_roots: bool = false
     /// Allow loopback, private, link-local and other non-public addresses.

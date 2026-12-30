@@ -209,7 +209,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
     let phases = phases_of(inline) | phases_of(hint)
     let convert = !e.registrations.is_empty() && pseudo is .None
     cache.pending = NO_STYLE
-    let can_share = phases & 1 == 0 && hits.len() <= 128 && !e.anims.contains((n.ix,pseudo))
+    let can_share = phases & 1 == 0 && hits.len() <= 128 && (e.anims.is_empty() || !(e.anim_nodes.contains(n.ix) && e.anims.contains((n.ix,pseudo))))
     let rules: Vec<Hit> = []
     let hash: u32 = 0
     let fields: u64 = 0
@@ -271,7 +271,21 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
             if imp && phases & 4 == 0 { continue }
             // All phases use the same ranking except for the importance
             // reversal. Keep the order across skipped important passes.
-            if hits.len() > 1 && (imp || !sorted) { hits.sort_by { a, b => rank(b, a, imp) } }
+            if hits.len() > 1 && (imp || !sorted) {
+                if hits.len() <= 8 {
+                    for hi in 1..hits.len() {
+                        let cur = hits[hi]
+                        let hj = hi
+                        while hj > 0 && (rank(hits[hj - 1], cur, imp) is .Less) {
+                            hits[hj] = hits[hj - 1]
+                            hj -= 1
+                        }
+                        hits[hj] = cur
+                    }
+                } else {
+                    hits.sort_by { a, b => rank(b, a, imp) }
+                }
+            }
             sorted = !imp
             let inlined = false
             let hinted = false

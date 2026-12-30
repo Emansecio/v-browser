@@ -39,8 +39,42 @@ priv fn literal_parent(doc: dom.Document, parent: base.NodeId, scripting: bool) 
 
 priv fn escaped(mut out: str, s: str, attr: bool, xml_mode: bool) {
     let b: [u8] = s
+    let n = b.len()
     let start: u64 = 0
-    for i in 0..b.len() {
+    let i: u64 = 0
+    if !xml_mode && n >= 32 {
+        let amp: simd<u8, 32> = std.simd.u8x32.splat('&')
+        let lt: simd<u8, 32> = std.simd.u8x32.splat('<')
+        let gt: simd<u8, 32> = std.simd.u8x32.splat('>')
+        let qt: simd<u8, 32> = std.simd.u8x32.splat(if attr { '"' } else { '&' })
+        let c2: simd<u8, 32> = std.simd.u8x32.splat(194)
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(b, i)
+            let m: u32 = ((v == amp) | (v == lt) | (v == gt) | (v == qt) | (v == c2)).bitmask()
+            if m == 0 {
+                i += 32
+                continue
+            }
+            i += m.trailing_zeros().to_u64()
+            let entity: str = match b[i] {
+                '&' => "&amp;"
+                '<' => "&lt;"
+                '>' => "&gt;"
+                '"' if attr => "&quot;"
+                194 if i + 1 < n && b[i + 1] == 160 => "&nbsp;"
+                _ => ""
+            }
+            if entity.len() == 0 {
+                i += 1
+                continue
+            }
+            if i > start { out.push(s[start..i]) }
+            out.push(entity)
+            i += if b[i] == 194 { 2 } else { 1 }
+            start = i
+        }
+    }
+    while i < n {
         let entity: str = match b[i] {
             '&' => "&amp;"
             '<' => "&lt;"
@@ -49,15 +83,19 @@ priv fn escaped(mut out: str, s: str, attr: bool, xml_mode: bool) {
             '\r' if xml_mode => "&#13;"
             '\n' if xml_mode && attr => "&#10;"
             '\t' if xml_mode && attr => "&#9;"
-            194 if !xml_mode && i + 1 < b.len() && b[i + 1] == 160 => "&nbsp;"
+            194 if !xml_mode && i + 1 < n && b[i + 1] == 160 => "&nbsp;"
             _ => ""
         }
-        if entity.len() == 0 { continue }
+        if entity.len() == 0 {
+            i += 1
+            continue
+        }
         if i > start { out.push(s[start..i]) }
         out.push(entity)
-        start = i + (if b[i] == 194 { 2 } else { 1 })
+        i += if b[i] == 194 { 2 } else { 1 }
+        start = i
     }
-    if start < b.len() { out.push(s[start..]) }
+    if start < n { out.push(s[start..]) }
 }
 
 priv fn tag_markup(mut out: str, doc: dom.Document, id: base.NodeId, closing: bool, xml_mode: bool) {

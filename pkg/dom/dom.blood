@@ -184,6 +184,10 @@ pub struct Document {
     pub shadows: u32 = 0
     /// Elements whose `style` attribute a policy keeps from counting.
     pub unstyled: Set<u32> = Set.new()
+    /// Bitset of element tag atoms (< 512, covering all KNOWN_ATOMS) ever created in this document.
+    pub seen_tags: [u64; 8] = [0; 8]
+    /// True once any element in this document receives a non-empty `aria-label` attribute.
+    pub has_aria_label: bool = false
 }
 
 /// An HTML document with only its document node.
@@ -195,6 +199,11 @@ pub fn Document.new() -> Document {
 
 @inline
 pub fn Document.at(d: Document, n: base.NodeId) -> view Node { d.nodes[n.ix] }
+
+@inline
+pub fn Document.has_tag(d: Document, a: base.Atom) -> bool {
+    if a.ix < 512 { (d.seen_tags[(a.ix >> 6).to_u64()] & (1u64 << (a.ix & 63).to_u64())) != 0 } else { true }
+}
 
 priv fn add(mut d: Document, move n: Node) -> base.NodeId {
     let id = base.NodeId { ix: d.nodes.len().to_u32() }
@@ -209,6 +218,7 @@ pub fn Document.create_element(mut d: Document, name: str) -> base.NodeId {
 }
 
 pub fn Document.create_element_ns(mut d: Document, name: base.Atom, ns: Ns) -> base.NodeId {
+    if name.ix < 512 { d.seen_tags[(name.ix >> 6).to_u64()] |= 1u64 << (name.ix & 63).to_u64() }
     let id = add(mut d, Node { kind: .Element, ns, name })
     if ns is .Html && name == base.atom.SELECTEDCONTENT { d.has_selected_content = true }
     if ns is .Html && name == base.atom.TEMPLATE {
@@ -340,8 +350,8 @@ pub fn Document.attr_in(d: Document, n: base.NodeId, name: base.Atom, ns: Ns) ->
 pub fn Document.has_attr(d: Document, n: base.NodeId, name: base.Atom) -> bool { d.attr(n, name).is_some() }
 
 /// The ASCII-whitespace-separated words of a class or token list, without repeats.
-priv fn tokens(mut atoms: base.Atoms, s: str) -> Vec<base.Atom> {
-    let out: Vec<base.Atom> = []
+priv fn fill_tokens(mut atoms: base.Atoms, s: str, mut out: Vec<base.Atom>) {
+    out.clear()
     let b: [u8] = s
     let i: u64 = 0
     while i < b.len() {
@@ -353,6 +363,11 @@ priv fn tokens(mut atoms: base.Atoms, s: str) -> Vec<base.Atom> {
             if !out.contains(a) { out.push(a) }
         }
     }
+}
+
+priv fn tokens(mut atoms: base.Atoms, s: str) -> Vec<base.Atom> {
+    let out: Vec<base.Atom> = []
+    fill_tokens(mut atoms, s, mut out)
     out
 }
 
@@ -373,7 +388,7 @@ pub fn Document.set_attr_in(mut d: Document, n: base.NodeId, name: base.Atom, sp
     let old: Option<str> = .None
     let at: Option<u64> = .None
     for i in 0..d.nodes[n.ix].attrs.len() {
-        if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri { at = .Some(i) }
+        if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri { at = .Some(i); break }
     }
     if at is .Some(i) {
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, base.own(value))
@@ -426,8 +441,9 @@ priv fn index_attr(mut d: Document, n: base.NodeId, name: base.Atom, value: str)
             let _ = d.names.insert(a.ix)
         }
     } else if name == base.atom.CLASS {
-        let list = tokens(mut d.atoms, value)
-        d.nodes[n.ix].classes = move list
+        fill_tokens(mut d.atoms, value, mut d.nodes[n.ix].classes)
+    } else if name == base.atom.ARIA_LABEL {
+        if !value.is_empty() { d.has_aria_label = true }
     }
 }
 

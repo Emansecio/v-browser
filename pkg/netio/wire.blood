@@ -297,7 +297,7 @@ priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
                 let n = std.num.min(io.conns[c].left, rx.len() - at)
                 io.conns[c].left -= n
                 let end = io.conns[c].left == 0
-                if j != NONE { io.job_body(j, rx.view_range(at, at + n)) }
+                if j != NONE { io.job_body(j, rx.view_range(at, at + n), !end) }
                 at += n
                 if !io.conns[c].live || io.conns[c].gen != gen { return }
                 if end { io.h1_done(ci) }
@@ -323,7 +323,7 @@ priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
                             let i = j.to_u64()
                             io.jobs[i].encoded = io.jobs[i].encoded.saturating_add(n.saturating_sub(out.len()))
                         }
-                        if j != NONE && !out.is_empty() { io.job_body(j, out) }
+                        if j != NONE && !out.is_empty() { io.job_body(j, out, !ch.done()) }
                         if !io.conns[c].live || io.conns[c].gen != gen { return }
                         if j == NONE {
                             io.conns[c].draining += out.len()
@@ -376,11 +376,13 @@ priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
     let rx = std.mem.replace(mut io.conns[c].rx, std.bytes.Bytes.new())
     let at: u64 = 0
     let out = std.bytes.Bytes.new()
+    let to_flush: Vec<u32> = []
     while io.conns[c].live && io.conns[c].gen == gen {
         match move (try io.conns[c].h2[0].receive(rx, mut at, mut out)) {
             .Ok(.None) => break
-            .Ok(.Some(ev)) => io.h2_event(ci, move ev, mut out)
+            .Ok(.Some(ev)) => io.h2_event(ci, move ev, mut out, at < rx.len(), mut to_flush)
             .Err(e) => {
+                for j in to_flush { io.job_flush_stream(j) }
                 io.conn_put(c, out)
                 let _ = io.conn_send(c)
                 io.conn_fail(ci, .Protocol, "HTTP/2: ${e.why}")
@@ -388,6 +390,7 @@ priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
             }
         }
     }
+    for j in to_flush { io.job_flush_stream(j) }
     if !io.conns[c].live || io.conns[c].gen != gen { return }
     // A settings frame can raise MAX_CONCURRENT_STREAMS without an
     // associated stream event.
@@ -399,7 +402,7 @@ priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
     let _ = io.conn_flush(ci)
 }
 
-priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.Bytes)
+priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.Bytes, more_rx: bool, mut to_flush: Vec<u32>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
     let c = ci.to_u64()
     io.conns[c].used = true
@@ -417,9 +420,14 @@ priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.By
         .Data { stream, bytes, end } => {
             let j = io.h2_job(c, stream)
             if j == NONE { return }
-            io.job_body(j, bytes)
+            let defer_flush = end || more_rx
+            io.job_body(j, bytes, !defer_flush)
+            if !end && more_rx && !to_flush.contains(j) { to_flush.push(j) }
             // The body may have been too large, and the job gone.
-            if io.conns[c].live && end && io.h2_job(c, stream) == j { io.h2_end(c, stream, j) }
+            if io.conns[c].live && end && io.h2_job(c, stream) == j {
+                to_flush.retain({ x => x != j })
+                io.h2_end(c, stream, j)
+            }
         }
         .End { stream } => {
             let j = io.h2_job(c, stream)

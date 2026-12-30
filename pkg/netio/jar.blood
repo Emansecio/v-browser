@@ -7,6 +7,7 @@ pub enum CookieFrom { Http, Script }
 /// export without maintaining a second index.
 pub struct Jar { priv list: Vec<Cookie> }
 pub fn Jar.new() -> Jar { Jar { list: [] } }
+pub fn Jar.is_empty(jar: Jar) -> bool { jar.list.is_empty() }
 pub fn Jar.clear(mut jar: Jar) { jar.list.clear() }
 
 /// Ports are not part of a schemeful site. Opaque contexts cannot access

@@ -110,9 +110,23 @@ if test "$downloaded" = 0; then
         echo "[1-2/5] Blood toolchain & packages already verified (use --recheck to re-verify)."
     fi
 
-    echo "[3/5] Building binary (agent-browser, mode=$build_mode, cpus=$cpus, persistent cache)..."
+    mem_gb=0
+    if test "$os" = "Linux" && test -r /proc/meminfo; then
+        mem_gb=$(awk '/^MemTotal:/ { printf "%d", ($2 + 524288) / 1048576 }' /proc/meminfo 2>/dev/null || echo 0)
+    elif test "$os" = "Darwin"; then
+        mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+        mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
+    fi
+    if test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then safe_jobs=2
+    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 26; then safe_jobs=3
+    else safe_jobs=$cpus; fi
+    if test "$safe_jobs" -gt "$cpus"; then safe_jobs=$cpus; fi
+    if test "$safe_jobs" -lt 1; then safe_jobs=1; fi
+
     export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
-    export BLOOD_JOBS="${BLOOD_JOBS:-$cpus}"
+    export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
+    export THINLTO_JOBS="${THINLTO_JOBS:-$safe_jobs}"
+    echo "[3/5] Building binary (agent-browser, mode=$build_mode, cpus=$cpus, jobs=$BLOOD_JOBS, persistent cache)..."
     export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
     mkdir -p "$THINLTO_CACHE_DIR"
 
