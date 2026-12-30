@@ -71,6 +71,7 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
         io.rng.take(mut key)
         let sip = std.crypto.SipKey.from_bytes(key)
         io.dns = blank_dns(sip)
+        io.dirty = []
         io.groups = []
         io.group_of = std.SecureMap.with_key(sip)
     } else if !hit && io.parked != 0 {
@@ -85,8 +86,10 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
     config.profile_dir = io.config.profile_dir.clone()
     config.font_dirs = io.config.font_dirs.clone()
     let rebuild_block = io.config.block_hosts != config.block_hosts
+    let rebuild_roots = io.config.insecure != config.insecure || io.config.ca_files != config.ca_files
     io.config = move config
     if rebuild_block { io.block_filter = net.HostFilter.build(io.config.block_hosts) }
+    if rebuild_roots { io.roots.clear() }
     let seed = io.random32()
     let bytes:Vec<u8> = [if hit {1u8} else {0u8}]
     bytes.push_bytes(seed)

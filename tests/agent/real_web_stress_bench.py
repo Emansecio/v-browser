@@ -254,6 +254,36 @@ document.getElementById('lazy').addEventListener('change', e => {
 <div id="challenge-running">Checking if the site connection is secure</div>
 <div class="cf-turnstile"></div>
 </body></html>""",
+
+    "/csr-spa-shell": b"""<!doctype html><html><head><title>CSR SPA App</title></head><body>
+<noscript>You must enable JavaScript to run this application.</noscript>
+<app-root></app-root>
+<script>
+// Simulate SvelteKit / Angular CSR hydration: load fires on empty shell, then async fetch populates DOM
+setTimeout(() => {
+  fetch('/api/items-gz').then(r => r.json()).then(d => {
+    const root = document.querySelector('app-root');
+    root.innerHTML = '<h1>Hydrated SPA Dashboard</h1><p>Loaded ' + d.items.length + ' items including ' + d.items[2].name + ' cleanly after load.</p><button id="spa-cta">Inspect Item</button>';
+  });
+}, 80);
+</script></body></html>""",
+
+    "/tracker-expanded": b"""<!doctype html><html><head><title>Expanded Tracker Check</title></head><body>
+<h1>Editorial Content Preserved</h1>
+<div id="status">running</div>
+<script>
+const trackers = [
+  'https://static.chartbeat.com/js/chartbeat.js',
+  'https://tm.jsuol.com.br/uoltm.js',
+  'https://cdn.tinypass.com/api/tinypass.min.js',
+  'https://fundingchoicesmessages.google.com/i/pub-1',
+  'https://abc.edge.permutive.app/v1/p.js',
+];
+Promise.all(trackers.map(u => fetch(u).then(() => 'ok').catch(() => 'blocked'))).then(res => {
+  const blocked = res.filter(x => x === 'blocked').length;
+  document.getElementById('status').textContent = 'blocked=' + blocked + '/' + trackers.length;
+});
+</script></body></html>""",
 }
 
 
@@ -461,6 +491,14 @@ LIVE_SITES = [
     ("BBC_News",         "https://www.bbc.com/news",                             "bbc",           500,  True),
     ("Httpbin_Gzip",     "https://httpbin.org/gzip",                             "gzipped",        50, False),
     ("Example_Minimal",  "https://example.com/",                                 "example domain", 80,  True),
+    ("Crates_IO_SPA",    "https://crates.io/crates/serde",                       "serde",         400,  True),
+    ("BCB_GovBR_SPA",    "https://www.bcb.gov.br/",                              "banco central", 400,  True),
+    ("TabNews_PTBR",     "https://www.tabnews.com.br/",                          "tabnews",       400,  True),
+    ("UOL_PTBR",         "https://www.uol.com.br/",                              "uol",           500,  True),
+    ("Svelte_Dev",       "https://svelte.dev/",                                  "svelte",        400,  True),
+    ("VueJS_Org",        "https://vuejs.org/",                                   "vue",           400,  True),
+    ("Cloudflare_Docs",  "https://developers.cloudflare.com/",                   "cloudflare",    400,  True),
+    ("OWASP_Security",   "https://owasp.org/",                                   "owasp",         400,  True),
 ]
 
 
@@ -470,7 +508,7 @@ def run_local_archetypes():
     base = f"http://127.0.0.1:{port}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    print("=== PART A: 10 MODERN WEB ARCHETYPES (LOCAL DETERMINISTIC STRESS) ===")
+    print("=== PART A: 15 MODERN WEB ARCHETYPES (LOCAL DETERMINISTIC STRESS) ===")
     passed, total = 0, 0
 
     def rec(name, ok, detail):
@@ -568,11 +606,16 @@ def run_local_archetypes():
         _, ch_snap, _ = m.call("snapshot", {})
         rec("A13_interstitial_alert", "Human-verification" in ch_goto and "Challenge:" in ch_snap, f"goto_alert={'Human-verification' in ch_goto} snap_alert={'Challenge:' in ch_snap}")
 
+        # 14. CSR SPA auto-hydration on default goto without explicit wait()
+        ok_spa, _, t_spa = m.call("goto", {"url": f"{base}/csr-spa-shell"})
+        _, spa_snap, _ = m.call("snapshot", {})
+        rec("A14_csr_spa_auto_hydration", ok_spa and "Hydrated SPA Dashboard" in spa_snap and "Inspect Item" in spa_snap, f"goto={t_spa}ms hydrated={'Hydrated SPA Dashboard' in spa_snap}")
+
         rss_a = tree_rss_mb(m.p.pid)
     finally:
         m.close()
 
-    # 10. --block-trackers blocks all 5 major trackers with zero breakage of page content
+    # 10 & 15. --block-trackers blocks both core and expanded global/BR trackers with zero content breakage
     mt = Mcp(("--allow-private-networks", "--block-trackers"))
     try:
         mt.call("goto", {"url": f"{base}/tracker-heavy"})
@@ -580,6 +623,11 @@ def run_local_archetypes():
         _, tst, _ = mt.call("evaluate", {"expression": "document.getElementById('status').textContent"})
         _, btxt, _ = mt.call("evaluate", {"expression": "document.getElementById('body').textContent"})
         rec("A10_block_trackers_5of5", "blocked=5/5" in tst and "stays intact" in btxt, f"status={tst.strip()} rss_sessionA={rss_a}MB")
+
+        mt.call("goto", {"url": f"{base}/tracker-expanded"})
+        mt.call("wait", {"selector": "#status", "text": "blocked=", "timeoutMs": 3000})
+        _, tst2, _ = mt.call("evaluate", {"expression": "document.getElementById('status').textContent"})
+        rec("A15_block_trackers_expanded", "blocked=5/5" in tst2, f"status={tst2.strip()}")
     finally:
         mt.close()
 

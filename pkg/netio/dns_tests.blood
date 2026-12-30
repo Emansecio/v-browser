@@ -300,3 +300,27 @@ test "timeout retries are bounded, while definitive NXDOMAIN finishes" {
     assert l.take(dns_error(aaaa, 3), 0) is .Done
     assert l.addrs().is_empty()
 }
+
+test "AAAA arriving before A keeps a longer IPv4 grace window than A arriving first" {
+    let d = test_dns("nameserver 10.0.0.2\n", "")
+    let l1 = Lookup.new(d, "dual.example", 0, [11, 12])
+    let .Some((_, a1, aaaa1)) = l1.ask(d, 1_000_000_000) else { fail std.NotFound {} }
+    let v6 = aaaa1.clone()
+    v6[2] = 0x81
+    v6[3] = 0x80
+    v6[7] = 1
+    v6[11] = 0
+    v6.truncate(v6.len() - 11)
+    v6.push_bytes(b"\xc0\x0c\x00\x1c\x00\x01\x00\x00\x00\x3c\x00\x10\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")
+    assert l1.take(v6, 1_010_000_000) is .Waiting
+    assert l1.deadline_ns == 1_010_000_000 + DNS_A_GRACE_NS
+    // Once A arrives, lookup finishes immediately with both addresses.
+    assert l1.take(dns_a_answer(a1), 1_120_000_000) is .Done
+    assert l1.addrs().len() == 2
+
+    // When A arrives first, the standard 50ms RFC 8305 grace applies for AAAA.
+    let l2 = Lookup.new(d, "dual2.example", 0, [21, 22])
+    let .Some((_, a2, _)) = l2.ask(d, 1_000_000_000) else { fail std.NotFound {} }
+    assert l2.take(dns_a_answer(a2), 1_010_000_000) is .Waiting
+    assert l2.deadline_ns == 1_010_000_000 + DNS_GRACE_NS
+}

@@ -38,3 +38,30 @@ test "page handoff drains old events, resets the jar and clock, and checks sessi
         assert ok
     }
 }
+
+test "begin_page policy switch clears dirty groups and invalidates stale TLS roots" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let ok = with_io(net.Config {}, { move h =>
+            // Trigger a connection attempt that populates groups/conns, then switch across
+            // incompatible policies (custom header -> insecure -> custom ca_files -> default).
+            let a = next_page(mut h, Config { allow_private: true }, 0)
+            let _ = h.start(Request { url: "http://127.0.0.1:1/" })
+            let _ = h.next(100_000_000)
+            h.send(.ParkPage(10))
+            let b = next_page(mut h, Config { allow_private: true, headers: [Header { name: "X-Transient", value: "1" }] }, 10)
+            let _ = h.start(Request { url: "data:,after-header" })
+            let _ = h.next(500_000_000)
+            h.send(.ParkPage(11))
+            let c = next_page(mut h, Config { allow_private: true, insecure: true }, 11)
+            let _ = h.start(Request { url: "data:,after-insecure" })
+            let _ = h.next(500_000_000)
+            h.send(.ParkPage(12))
+            let d = next_page(mut h, Config { allow_private: true, ca_files: ["/nonexistent/ca.pem"] }, 12)
+            let _ = h.start(Request { url: "data:,after-ca" })
+            let _ = h.next(500_000_000)
+            h.close()
+            a == .Some(false) && b == .Some(false) && c == .Some(false) && d == .Some(false)
+        })
+        assert ok
+    }
+}

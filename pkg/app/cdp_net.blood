@@ -165,7 +165,7 @@ priv fn response_json(h: net.Head, size: u64, started: f64) -> str {
 priv fn net_modes(mut c: Cdp, mut p: web.Page) {
     let hold = c.wanted(.Fetch) || !c.net.blocked.is_empty()
     sync_policy(c, mut p)
-    p.host.tools.watch.insert(c.win, (hold, c.wanted(.Network) || c.wanted(.Fetch) || !c.downloads.is_empty()))
+    p.host.tools.watch.insert(c.win, (hold, c.wanted(.Network) || c.wanted(.Fetch) || !c.downloads.is_empty() || c.nav.is_some()))
     let any_hold = false
     let bodies = false
     p.host.tools.watch.for_each { _, w => { if w.0 { any_hold = true }; if w.1 { bodies = true } } }
@@ -226,7 +226,11 @@ priv fn take_notes(c: Cdp, mut p: web.Page) -> Vec<net.TapNote> {
 priv fn net_notes(mut c: Cdp, mut p: web.Page) -> bool {
     let notes = take_notes(c, mut p)
     if notes.is_empty() { return false }
+    let replay_nav: u64 = 0
+    let idx: u64 = 0
+    let total = notes.len()
     for note in move notes {
+        idx += 1
         match move note {
             .Hop { id, head } => {
                 if head.cookies { p.host.tools.cookies_dirty = true }
@@ -243,16 +247,36 @@ priv fn net_notes(mut c: Cdp, mut p: web.Page) -> bool {
                 }
                 download_head(mut c, id.raw, head)
                 response_came(mut c, id.raw, head, at)
-                if c.nav is .Some(n) && n.req == id.raw { nav_head(mut c, mut p, head) }
+                if c.nav is .Some(n) && n.req == id.raw {
+                    nav_head(mut c, mut p, head)
+                    if c.nav.is_none() && p.host.loads.contains(id.raw) && idx < total {
+                        replay_nav = id.raw
+                        p.host.backlog.retain { e => match e {
+                            .Data { id: eid, .. } | .Done { id: eid, .. } | .Failed { id: eid, .. } => eid.raw != id.raw
+                            _ => true
+                        } }
+                    }
+                }
                 else if c.net.reqs.get_view(id.raw) is .Some(rec) && rec.req.dest is .Frame {
                     finish_frame_request(mut c, mut p, id, .Some(head.clone()))
                 }
             }
-            .Data { id, bytes, .. } => if download_data(mut c, mut p, id.raw, bytes, false, false) {} else { body_came(mut c, id.raw, move bytes) }
+            .Data { id, bytes, .. } => {
+                if replay_nav != 0 && id.raw == replay_nav && p.host.loads.contains(id.raw) {
+                    p.host.on_event(.Data { id, bytes: bytes.clone() })
+                }
+                if download_data(mut c, mut p, id.raw, bytes, false, false) {} else { body_came(mut c, id.raw, move bytes) }
+            }
             .Done { id, bytes, .. } => {
                 // A synthetic 3xx can enqueue Head and Done together.
                 // Its terminal event belongs to the final hop, not this one.
                 if c.nav is .Some(next) && next.req != id.raw && c.net.reqs.get_view(id.raw) is .Some(previous) && previous.id == next.loader { continue }
+                if replay_nav != 0 && id.raw == replay_nav {
+                    if p.host.loads.contains(id.raw) {
+                        p.host.on_event(.Done { id, bytes: bytes.clone() })
+                    }
+                    replay_nav = 0
+                }
                 if download_data(mut c, mut p, id.raw, bytes, true, false) { request_done(mut c, id.raw); continue }
                 if bytes.len() > 0 { body_came(mut c, id.raw, move bytes) }
                 request_done(mut c, id.raw)
@@ -286,6 +310,12 @@ priv fn net_notes(mut c: Cdp, mut p: web.Page) -> bool {
             }
             .Failed { id, kind, message, sent, cookies, .. } => {
                 if cookies { p.host.tools.cookies_dirty = true }
+                if replay_nav != 0 && id.raw == replay_nav {
+                    if p.host.loads.contains(id.raw) {
+                        p.host.on_event(.Failed { id, kind, message: message.clone(), sent: sent.clone(), cookies })
+                    }
+                    replay_nav = 0
+                }
                 if c.net.sockets.remove(id.raw).is_some() {
                     let name = "${c.id[..6]}.${id.raw}"
                     c.emit(.Network, "Network.webSocketFrameError", "{\"requestId\":\"$name\",\"timestamp\":${num(mono())},\"errorMessage\":${q(message)}}")

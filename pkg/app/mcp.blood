@@ -56,7 +56,7 @@ priv fn parse_block_origins(raw: str, mut out: Vec<str>) {
 priv fn tool_config(args:Vec<str>) -> CdpConfig needs { std.sys.Host } fails { ApiError } {
     let pipe = args[0] == "mcp" && !args.contains("--http")
     let opts = ToolPolicy { enabled:true }
-    let private_networks = true
+    let private_networks = pipe
     let private_flag = false
     let explicit_size = false
     let profile_encrypt = false
@@ -288,7 +288,7 @@ priv fn mcp_http(mut f: Front, i: u64, h: ReqHead, end: u64, raw: str) needs { s
             http_answer(mut f,i,406,"text/plain","Accept application/json, text/event-stream")
             return
         }
-    } else if !accepts_json && !accepts_sse && !accepts_any {
+    } else if !accepts_json && !accepts_any {
         http_answer(mut f,i,406,"text/plain","Accept application/json, text/event-stream")
         return
     }
@@ -356,5 +356,5 @@ priv fn mcp_ok(mut f: Front,i:u64,id:str,result:str,modern:bool,extra:str = "") 
         return
     }
     let meta = "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$MCP_INFO},"
-    mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$meta${result[1..]}}}",200,extra,false)
+    mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$meta${result[1..]}}",200,extra,false)
 }

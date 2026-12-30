@@ -55,6 +55,8 @@ pub shareable extern service Sys {
     fn sandbox_free_error(errorbuf: u64) = "sandbox_free_error";
     @target(os: "linux")
     fn prctl(op: i32, a: u64, b: u64, c: u64, d: u64) -> i32 = "prctl";
+    @target(os: "linux")
+    fn malloc_trim(pad: u64) -> i32 = "malloc_trim";
     fn getrlimit(what: i32, mut limit: Rlimit) -> i32 = "getrlimit";
     fn setrlimit(what: i32, limit: Rlimit) -> i32 = "setrlimit";
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
@@ -63,6 +65,14 @@ pub shareable extern service Sys {
     fn send(fd: i32, bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send";
     fn shutdown(fd: i32, how: i32) -> i32 = "shutdown";
     fn close(fd: i32) -> i32 = "close";
+}
+
+/// Return freed glibc heap pages to the OS on Linux after a full document teardown.
+/// No-op on macOS/Windows whose allocators release idle pages automatically.
+priv fn trim_heap() needs { Sys } {
+    if std.os.target() is .Linux {
+        let _ = Sys.malloc_trim(0)
+    }
 }
 
 @derive(Copy) @repr(C)

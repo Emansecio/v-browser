@@ -57,6 +57,8 @@ priv struct ToolPage {
     waiting: Option<(u32,js.Root)> = .None
     // Per-call resilience & telemetry state (reset on tool_enter).
     dom_ready_at: u64 = 0
+    spa_wait_start: u64 = 0
+    spa_idle_since: u64 = 0
     released_loader: str = ""
     dismissed_unload: bool = false
     stopped_loop: str = ""
@@ -133,12 +135,95 @@ priv fn tool_allow_redirect(mut c: Cdp, url: str) -> bool {
     true
 }
 
+/// Fast, allocation-free check for whether `<body>` has at least `min_chars`
+/// non-whitespace bytes outside `<script>`, `<style>`, `<noscript>`, `<template>`.
+priv fn tool_has_visible_text(p: web.Page, min_chars: u64) -> bool {
+    let d: view dom.Document = p.host.doc
+    let body = d.find(d.root, base.atom.BODY)
+    if body.is_none() { return false }
+    let count: u64 = 0
+    let steps: u64 = 0
+    let at = d.at(body).first
+    while at.is_some() && steps < 4096 {
+        steps += 1
+        let node: view dom.Node = d.at(at)
+        let descend = true
+        if node.kind is .Element {
+            if node.name == base.atom.SCRIPT || node.name == base.atom.STYLE
+                || node.name == base.atom.NOSCRIPT || node.name == base.atom.TEMPLATE {
+                descend = false
+            }
+        } else if node.kind is .Text | .CData {
+            let bytes: [u8] = node.text
+            for b in bytes {
+                if b > 32 {
+                    count += 1
+                    if count >= min_chars { return true }
+                }
+            }
+        }
+        if descend && node.first.is_some() {
+            at = node.first
+        } else {
+            while at.is_some() && at != body && d.at(at).next.is_none() {
+                at = d.at(at).parent
+            }
+            if at.is_none() || at == body { break }
+            at = d.at(at).next
+        }
+    }
+    false
+}
+
+/// After `load` fires on a default `goto`, detect an unhydrated client-rendered
+/// SPA shell (e.g., SvelteKit, Angular, React CSR) whose body is still nearly
+/// empty while async module imports / API fetches or short mount timers are in
+/// flight. Zero overhead on SSR, static, error, or interstitial pages.
+priv fn tool_spa_hydrating(mut c: Cdp, mut p: web.Page) -> bool {
+    let url = c.frames[0].url
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return false }
+    p.host.enter(p.top)
+    if !p.host.doc.has_tag(base.atom.SCRIPT) { return false }
+    if tool_has_visible_text(p, 40) { return false }
+    if tool_interstitial_alert(p) != "" { return false }
+    let now = std.perf.now_ns()
+    let has_work = p.host.active > 0 || !p.host.scheduler.micro.is_empty()
+    if !has_work {
+        let soon = now.saturating_add(500_000_000)
+        for a in p.host.scheduler.alarms {
+            if a.at <= soon { has_work = true; break }
+        }
+    }
+    if c.tools.spa_wait_start == 0 {
+        if !has_work { return false }
+        c.tools.spa_wait_start = now
+        c.tools.spa_idle_since = 0
+        return true
+    }
+    let max_wait: u64 = 2_500_000_000
+    let margin: u64 = 1_500_000_000
+    if now >= c.tools.spa_wait_start.saturating_add(max_wait) || now.saturating_add(margin) >= c.tools.deadline {
+        return false
+    }
+    if has_work {
+        c.tools.spa_idle_since = 0
+        return true
+    }
+    if c.tools.spa_idle_since == 0 {
+        c.tools.spa_idle_since = now
+        return true
+    }
+    now < c.tools.spa_idle_since.saturating_add(200_000_000)
+}
+
 /// Check whether a page load has settled. If `DOMContentLoaded` already fired
 /// and a single hanging tracker/image/iframe keeps `load` pending indefinitely,
 /// release gracefully instead of letting the hard timeout kill the tab.
 priv fn tool_load_settled(mut c: Cdp, dom_only: bool) -> (bool, bool) {
     if c.nav.is_some() {
         c.tools.dom_ready_at = 0
+        c.tools.spa_wait_start = 0
+        c.tools.spa_idle_since = 0
         return (false, false)
     }
     if c.tools.released_loader != "" && c.frames[0].loader == c.tools.released_loader {
@@ -199,6 +284,8 @@ priv fn tool_enter(mut c:Cdp,mut p:web.Page,move v:std.json.Value) {
     c.tools.ready = 0
     c.tools.replay = ""
     c.tools.dom_ready_at = 0
+    c.tools.spa_wait_start = 0
+    c.tools.spa_idle_since = 0
     c.tools.dismissed_unload = false
     c.tools.tab_count = j_num(v,"tabs",1.0).to_u64()
     c.tools.record = j_bool(v,"record",false)
@@ -735,6 +822,9 @@ priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { 
     if c.tools.batch_waiting {
         let (done, partial) = tool_load_settled(mut c, false)
         if !done { return .None }
+        if !partial && c.tools.cached_step_tool == "goto" && tool_spa_hydrating(mut c, mut p) { return .None }
+        c.tools.spa_wait_start = 0
+        c.tools.spa_idle_since = 0
         if partial && !c.tools.batch_log.is_empty() {
             let last = c.tools.batch_log.len() - 1
             c.tools.batch_log[last].push(" (DOM ready; background subresources still loading)")
@@ -772,6 +862,8 @@ priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { 
             c.tools.stopped_loop = ""
             c.tools.released_loader = ""
             c.tools.dom_ready_at = 0
+            c.tools.spa_wait_start = 0
+            c.tools.spa_idle_since = 0
             let _ = navigate(mut c,mut p,0,url,"",0,0) ?? fail invalid_arg("Step ${idx + 1}: navigation failed.")
             c.tools.batch_log.push("${idx + 1}. goto $url")
             c.tools.batch_index += 1
@@ -784,6 +876,8 @@ priv fn tool_batch_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { 
             c.tools.stopped_loop = ""
             c.tools.released_loader = ""
             c.tools.dom_ready_at = 0
+            c.tools.spa_wait_start = 0
+            c.tools.spa_idle_since = 0
             tool_history(mut c,mut p,dir)?
             c.tools.batch_log.push("${idx + 1}. navigate $dir")
             c.tools.batch_index += 1
@@ -916,6 +1010,9 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { std.ta
         let dom_only = c.tools.name == "goto" && std.text.eq_ignore_ascii_case(wait_until, "domcontentloaded")
         let (done, partial) = tool_load_settled(mut c, dom_only)
         if !done { return .None }
+        if !partial && c.tools.name == "goto" && wait_until == "" && tool_spa_hydrating(mut c, mut p) { return .None }
+        c.tools.spa_wait_start = 0
+        c.tools.spa_idle_since = 0
         if c.tools.file { return .Some(ToolResult { text:"Download requested. Check the configured download folder." }) }
         return .Some(ToolResult { text:tool_summary(mut c,mut p,partial) })
     }

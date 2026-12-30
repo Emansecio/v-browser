@@ -694,27 +694,29 @@ pub fn Host.reset(mut h: Host) {
         if h.active > 0 { h.active -= 1 }
     }
     clear_web_fonts(mut h)
-    h.tops.clear()
-    h.leaving.clear()
-    h.travels.clear()
+    h.tops = []
+    h.leaving = []
+    h.travels = []
     h.clusters = Map.new()
     h.html_api = HtmlState {}
     h.scheduler = Scheduler { epoch: now() }
     h.cssom = Cssom.new()
-    h.bound.clear()
+    h.bound = []
+    h.notes = []
+    h.rejection_counts = Map.new()
     h.network = NetworkState {}
     service_reset(mut h.services)
     h.slots = Slots {}
-    h.images.clear()
-    h.image_ix.clear()
+    h.images = []
+    h.image_ix = Map.new()
     h.pictures = paint.Images.new()
     h.canvases = CanvasBook {}
     h.paint_cache = paint.Cache.new()
     h.quiet_since = now()
     h.quiet_two_since = h.quiet_since
-    h.parked.clear()
+    h.parked = []
     h.sweep_at = 32
-    h.free_heaps.clear()
+    h.free_heaps = []
     platform_reset(mut h.platform)
     h.doc = dom.Document.new()
     h.view = View.new(h.o, base.Size { w: h.o.width, h: h.o.height })

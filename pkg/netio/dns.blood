@@ -6,6 +6,9 @@ namespace net
 priv const DNS_TRY_NS: u64 = 1_500_000_000
 /// After the A answer, how long the AAAA one may take (RFC 8305 §3).
 priv const DNS_GRACE_NS: u64 = 50_000_000
+/// After the AAAA answer arrives first, allow enough time for A so dual-stack
+/// origins remain reachable on IPv4-only networks when AAAA responds faster.
+priv const DNS_A_GRACE_NS: u64 = 400_000_000
 priv const DNS_MIN_TTL: u64 = 5
 priv const DNS_MAX_TTL: u64 = 600
 priv const DNS_CACHE_MAX: u64 = 4096
@@ -262,7 +265,11 @@ pub fn Lookup.take(mut l: Lookup, m: [u8], now_ns: u64) -> LookupState {
         if l.failed && l.addrs.is_empty() { return .NextTry }
         return .Done
     }
-    if !l.addrs.is_empty() || l.missing { l.deadline_ns = now_ns + DNS_GRACE_NS }
+    if !l.addrs.is_empty() || l.missing {
+        let grace = if l.got[0] || l.missing { DNS_GRACE_NS } else { DNS_A_GRACE_NS }
+        let until = now_ns + grace
+        if until < l.deadline_ns { l.deadline_ns = until }
+    }
     .Waiting
 }
 

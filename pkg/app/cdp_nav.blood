@@ -79,6 +79,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         let old_loader = old.loader.clone()
         abort_control(mut c, mut p, id)
         c.nav = .None
+        net_modes(mut c, mut p)
         request_failed(mut c, id, "net::ERR_ABORTED", true)
         if who != 0 { c.answer(who, old_cmd, .Ok("{\"frameId\":\"$fid\",\"loaderId\":\"$old_loader\",\"errorText\":\"net::ERR_ABORTED\"}")) }
     }
@@ -132,6 +133,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
     let start_ns = std.perf.now_ns()
     let id = p.host.start_control_navigation(move req)
     c.nav = .Some(Nav { req: id.raw, frame, url: target, referrer: base.own(referrer), loader, session, cmd, start_ns })
+    net_modes(mut c, mut p)
     .None
 }
 
@@ -160,8 +162,8 @@ priv fn replace_document(mut c: Cdp, mut p: web.Page, url: str, loader: str) {
     let keep = spare && p.can_park()
     if c.restoring {
         let saved = p.restore_history(old, keep)
-        if !saved { c.restoring = false; p.fresh_document(url) }
-    } else if !keep || !p.park_history(old, url) { p.fresh_document(url) }
+        if !saved { c.restoring = false; p.fresh_document(url); c.trim_pending = true }
+    } else if !keep || !p.park_history(old, url) { p.fresh_document(url); c.trim_pending = true }
     c.parkable = c.restoring
     p.top = p.host.at
     c.frames[0].doc = p.top
@@ -187,10 +189,12 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
             let to = u.text.clone()
             if nav.url.contains("#") && !to.contains("#") { to.push(nav.url[nav.url.find("#") ?? 0..]) }
             if !(u.scheme is "http" | "https") || !u.userinfo.is_empty() {
+                p.host.cancel_control_navigation(nav.req)
                 p.host.io.send(.Cancel(net.ReqId { raw: nav.req }))
                 nav_failed(mut c, mut p, "net::ERR_UNSAFE_REDIRECT")
                 return
             }
+            p.host.cancel_control_navigation(nav.req)
             p.host.io.send(.Cancel(net.ReqId { raw: nav.req }))
             let req = net.Request { url: to.clone(), dest: .Document, mode: .Navigate, stream: true, referrer: nav.referrer.clone(), redirect: .Manual }
             if c.net.reqs.get_view(nav.req) is .Some(previous) {
@@ -209,6 +213,7 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
         // The document loader stops even when a download keeps using
         // the connection. A renderer-requested navigation needs exactly
         // one terminal event or automation waits forever for its commit.
+        p.host.cancel_control_navigation(nav.req)
         request_failed(mut c, nav.req, "net::ERR_ABORTED", true)
         if head.status == 204 || head.status == 205 {
             p.host.io.send(.Cancel(net.ReqId { raw: nav.req }))
@@ -222,6 +227,7 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
         return
     }
     c.nav = .None
+    net_modes(mut c, mut p)
     if nav.session != 0 { c.answer(nav.session, nav.cmd, .Ok("{\"frameId\":\"$fid\",\"loaderId\":\"${nav.loader}\"}")) }
     // Events of this response that wait in the backlog must survive the change of documents.
     let backlog = std.mem.take(mut p.host.backlog)
@@ -236,6 +242,8 @@ priv fn nav_head(mut c: Cdp, mut p: web.Page, head: net.Head) {
     p.host.loads.insert(nav.req, web.Pending { doc: p.top, what: .Document })
     p.host.active += 1
     let waiting = backlog.any({ e => match e { .Head { id, .. } => id.raw == nav.req, _ => false } })
+    let during = std.mem.take(mut p.host.backlog)
+    for ev in move during { backlog.push(move ev) }
     p.host.backlog = move backlog
     let done = head.clone()
     // Control navigation follows redirects itself, so preserve that history for
@@ -261,7 +269,9 @@ priv fn nav_failed(mut c: Cdp, mut p: web.Page, error: str) {
     }
     if c.driver.session != 0 && error != "net::ERR_ABORTED" { c.driver.failed = base.own(error) }
     let .Some(nav) = c.nav.clone() else { return }
+    p.host.cancel_control_navigation(nav.req)
     c.nav = .None
+    net_modes(mut c, mut p)
     c.opening = false
     if error != "net::ERR_ABORTED" && !c.nav_file { c.unreached = nav.url.clone() }
     let fid = c.frames[0].id.clone()
@@ -423,6 +433,16 @@ priv fn next_look(c: Cdp, p: web.Page) -> u64 {
             let margin_at = std.num.max(base_t + 500_000_000, c.tools.deadline.saturating_sub(1_500_000_000))
             far = std.num.min(far, std.num.min(grace_at, margin_at))
         }
+        if c.tools.spa_wait_start != 0 {
+            let max_at = c.tools.spa_wait_start.saturating_add(2_500_000_000)
+            let margin_at = c.tools.deadline.saturating_sub(1_500_000_000)
+            far = std.num.min(far, std.num.min(max_at, margin_at))
+            if c.tools.spa_idle_since != 0 {
+                far = std.num.min(far, c.tools.spa_idle_since.saturating_add(200_000_000))
+            } else {
+                far = std.num.min(far, now + 50_000_000)
+            }
+        }
     }
     if !c.driver.runs.is_empty() || !c.driver.pending.is_empty() || !c.driver.scripts.is_empty() || !c.driver.finds.is_empty() { far = std.num.min(far, now + 10_000_000) }
     if c.nav.is_some() || p.host.active > 2 { return far }
@@ -578,6 +598,7 @@ priv fn finish_frame_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, respons
             return
         }
     }
+    p.host.cancel_control_navigation(id.raw)
     c.frames[frame].loading = false
     c.emit_in(frame, .Page, "Page.frameStoppedLoading", "{\"frameId\":\"${c.frames[frame].id}\"}")
 }
