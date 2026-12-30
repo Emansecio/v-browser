@@ -1,7 +1,8 @@
 # The fastest release build
 
-    bench/pgo/build.sh OUT              # two builds, one after the other; writes OUT and OUT.profdata
-    bench/pgo/build.sh OUT PROFILE      # only the second build, with an earlier profile
+    bench/pgo/build.sh OUT              # reuses OUT.profdata or .blood/pgo/*.profdata in 1 pass, or trains once
+    PGO_RETRAIN=1 bench/pgo/build.sh OUT # fresh 2-pass PGO via Single-Frontend IR-Replay (no second Blood pass)
+    bench/pgo/build.sh OUT PROFILE      # 1-pass build with an explicit profile path
 
 ThinLTO lets small functions of one package be inlined in another. Blood
 0.0.21 emits real calls for them otherwise, even with `@inline(always)`:

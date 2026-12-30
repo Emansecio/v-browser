@@ -1,6 +1,7 @@
 // Runs an instrumented build over public, generated pages. See README.md. No recordings, no live addresses.
-//   LLVM_PROFILE_FILE=DIR/%8m.profraw node bench/pgo/train.mjs INSTRUMENTED [--jobs 7]
-import { execFile } from 'node:child_process';
+//   LLVM_PROFILE_FILE=DIR/%4m.profraw node bench/pgo/train.mjs INSTRUMENTED [--jobs 7]
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -13,6 +14,31 @@ const read = (f) => fs.readFileSync(path.join(JS, f), 'utf8');
 const defJobs = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
 const [bin] = process.argv.slice(2), at = process.argv.indexOf('--jobs'), jobs = at > 0 ? +process.argv[at + 1] : Math.max(1, defJobs);
 if (!bin) throw Error('expected an instrumented executable');
+
+async function ensureFixtures() {
+  const lockPath = path.join(JS, 'fixtures.lock');
+  if (!fs.existsSync(lockPath)) return;
+  const dir = path.join(JS, 'fixtures');
+  fs.mkdirSync(dir, { recursive: true });
+  const lines = fs.readFileSync(lockPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+  await Promise.all(lines.map(async (line) => {
+    const [name, url, sha] = line.trim().split(/\s+/);
+    const dest = path.join(dir, `${name}.js`);
+    if (fs.existsSync(dest)) {
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(dest)).digest('hex');
+      if (digest === sha) return;
+    }
+    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw Error(`fixture download failed (${name}): HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    const digest = crypto.createHash('sha256').update(buf).digest('hex');
+    if (digest !== sha) throw Error(`fixture sha256 mismatch for ${name}: expected ${sha}, got ${digest}`);
+    const tmp = `${dest}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, dest);
+  }));
+}
+await ensureFixtures();
 
 // A stylesheet with the mix large sites ship: utility classes, components, states, media queries, custom properties.
 function sheet(n) {
@@ -65,36 +91,55 @@ files.set('/rows.html', ['text/html; charset=utf-8', fs.readFileSync(path.join(R
 const octane = 'function BenchmarkSuite(){}function Benchmark(){}function alert(m){throw Error(m)}\n';
 files.set('/kernels.html', page([], fs.readdirSync(path.join(JS, 'kernels')).map((f) => `<script>(0,eval)(${JSON.stringify(read('kernels/' + f)).replaceAll('</', '<\\/')})</script>`).join('')
   + `<script>${octane}${read('fixtures/richards.js')};runRichards()</script><script>${octane}${read('fixtures/deltablue.js')};deltaBlue()</script>`));
+const mcpItems = Array.from({ length: 500 }, (_, i) =>
+  `<div class="item" data-i="${i}"><a href="#i${i}">Item ${i}</a><button id="b${i}" type="button" onclick="this.dataset.c=(+this.dataset.c||0)+1;document.getElementById('out').textContent='clicked-'+${i}">Act ${i}</button></div>`
+).join('');
+files.set('/mcp-train.html', ['text/html; charset=utf-8',
+  `<!doctype html><meta charset=utf-8><title>MCP Train</title><link rel=stylesheet href=/app.css><body><form><input id="q" type="text" placeholder="Query"><button id="go" type="button" onclick="document.getElementById('out').textContent=document.getElementById('q').value">Go</button></form><div id="out">init</div><div id="grid">${mcpItems}</div></body>`]);
+
 const own = http.createServer((q, r) => { const f = files.get(q.url); r.writeHead(f ? 200 : 404, { 'content-type': f ? f[0] : 'text/plain' }); r.end(f ? f[1] : ''); });
 await new Promise((ok) => own.listen(0, '127.0.0.1', ok));
 
-const site = await serve(), base = `http://127.0.0.1:${own.address().port}`, work = [];
-for (const name of ['react', 'vue', 'jquery', 'lodash']) for (let i = 0; i < 4; i++) work.push([`${base}/${name}.html`, '--width', String([390, 768, 1280, 1920][i])]);
-work.push([`${base}/rows.html`], [`${base}/kernels.html`]);
-for (const p of generate().pages.filter((_, i) => i % 3 === 0)) work.push([site.url(p), '--width', String(p.width), '--height', String(p.height)]);
-let next = 0, failed = 0;
-await Promise.all(Array.from({ length: jobs }, async () => {
-  while (next < work.length) {
-    const [url, ...rest] = work[next++];
-    await new Promise((ok) => execFile(bin, ['render', url, '--json', '--outputs', 'screenshot,markdown,html,text', '--timeout', '20000', ...rest], { maxBuffer: 256 << 20 }, (e, out) => {
-      // A page of ours whose script threw didn't train anything. The corpus has pages that throw on purpose.
-      const notes = e ? [e.message] : url.startsWith(base) ? JSON.parse(out).notes || [] : [];
-      if (notes.length) { failed++; console.error(url, notes.join(' ').slice(0, 300)); }
-      ok();
-    }));
-  }
-}));
-console.log(`${work.length} pages, ${failed} failed`);
-// Also train the interactive MCP server path (goto, snapshot, delta snapshot, elements,
-// find, click on a 500-item DOM, fill, screenshot, tabs) so PGO profiles geom_hit,
+const site = await serve(), base = `http://127.0.0.1:${own.address().port}`;
+const work = [];
+for (const name of ['react', 'vue', 'jquery', 'lodash']) {
+  for (let i = 0; i < 4; i++) work.push({ own: true, args: [`${base}/${name}.html`, '--width', String([390, 768, 1280, 1920][i])] });
+}
+work.push({ own: true, args: [`${base}/rows.html`] }, { own: true, args: [`${base}/kernels.html`] });
+for (const p of generate().pages.filter((_, i) => i % 3 === 0)) {
+  work.push({ own: false, args: [site.url(p), '--width', String(p.width), '--height', String(p.height)] });
+}
+
+let failed = 0;
+async function trainRenders() {
+  let next = 0;
+  await Promise.all(Array.from({ length: jobs }, async () => {
+    while (next < work.length) {
+      const item = work[next++];
+      const cmdArgs = ['render', item.args[0], '--json', '--outputs', 'screenshot,markdown,html,text', '--timeout', '20000', ...item.args.slice(1)];
+      if (item.own) {
+        await new Promise((ok) => execFile(bin, cmdArgs, { maxBuffer: 64 << 20 }, (e, out) => {
+          const notes = e ? [e.message] : JSON.parse(out).notes || [];
+          if (notes.length) { failed++; console.error(item.args[0], notes.join(' ').slice(0, 300)); }
+          ok();
+        }));
+      } else {
+        // Single-URL render runs in-process and flushes LLVM PGO counters cleanly via atexit;
+        // stdio:'ignore' avoids piping/buffering ~250 MB of unused JSON+base64 PNG output in Node.
+        await new Promise((ok) => {
+          const child = spawn(bin, cmdArgs, { stdio: 'ignore' });
+          child.once('close', () => ok());
+          child.once('error', () => ok());
+        });
+      }
+    }
+  }));
+}
+
+// Also train the interactive MCP server path concurrently (goto, snapshot, delta snapshot,
+// elements, find, click on a 500-item DOM, fill, screenshot, tabs) so PGO profiles geom_hit,
 // control_input, cdp_capture, and tools_* hot instead of cold-size (-pgso).
 async function trainMcp() {
-  const { spawn } = await import('node:child_process');
-  const items = Array.from({ length: 500 }, (_, i) =>
-    `<div class="item" data-i="${i}"><a href="#i${i}">Item ${i}</a><button id="b${i}" type="button" onclick="this.dataset.c=(+this.dataset.c||0)+1;document.getElementById('out').textContent='clicked-'+${i}">Act ${i}</button></div>`
-  ).join('');
-  files.set('/mcp-train.html', ['text/html; charset=utf-8',
-    `<!doctype html><meta charset=utf-8><title>MCP Train</title><link rel=stylesheet href=/app.css><body><form><input id="q" type="text" placeholder="Query"><button id="go" type="button" onclick="document.getElementById('out').textContent=document.getElementById('q').value">Go</button></form><div id="out">init</div><div id="grid">${items}</div></body>`]);
   const proc = spawn(bin, ['mcp', '--allow-private-networks', '--window-size', '1280x800'], { stdio: ['pipe', 'pipe', 'ignore'] });
   let buf = '', seq = 1;
   const waiters = new Map();
@@ -150,5 +195,7 @@ async function trainMcp() {
   }
   console.log('MCP PGO training: ok');
 }
-await trainMcp();
+
+await Promise.all([trainRenders(), trainMcp()]);
+console.log(`${work.length} pages, ${failed} failed`);
 process.exit(failed ? 1 : 0);

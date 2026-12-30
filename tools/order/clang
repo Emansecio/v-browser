@@ -2,7 +2,56 @@
 # Clang for release builds: BLOOD_DIRECT_LD=0 BLOOD_CC=tools/order/clang. It links the functions of functions.txt
 # first, in that order, so that a process maps few pages of the program (README.md). Everything else is passed on.
 real=${ORDER_CLANG:-clang}
-for arg; do case $arg in -c|-S|-E|-fsyntax-only|-v|-###|--version|-print*|--print*|-dump*) exec "$real" "$@";; esac; done
+is_compile=0
+for arg; do
+  case $arg in
+    -c) is_compile=1 ;;
+    -S|-E|-fsyntax-only|-v|-###|--version|-print*|--print*|-dump*) exec "$real" "$@" ;;
+  esac
+done
+if [ "$is_compile" = 1 ]; then
+  if [ -n "${PGO_IR_STORE:-}" ]; then
+    out_arg=""
+    src_arg=""
+    prev_arg=""
+    for arg; do
+      if [ "$prev_arg" = "-o" ]; then out_arg="$arg"; prev_arg=""; continue; fi
+      case $arg in
+        -o) prev_arg="-o" ;;
+        *.ll|*.c|*.S|*.s) src_arg="$arg" ;;
+      esac
+    done
+    if [ -n "$out_arg" ] && [ -n "$src_arg" ] && [ -f "$src_arg" ]; then
+      base_out=$(basename "$out_arg")
+      obj_key="$base_out"
+      case $base_out in *.o.tmp*) obj_key="${base_out%%.o.tmp*}.o" ;; esac
+      src_ext=".${src_arg##*.}"
+      cp -f "$src_arg" "$PGO_IR_STORE/.tmp.$$$src_ext" && mv -f "$PGO_IR_STORE/.tmp.$$$src_ext" "$PGO_IR_STORE/$obj_key$src_ext"
+      printf '%s\0' "$@" >"$PGO_IR_STORE/.tmp.$$.args0" && mv -f "$PGO_IR_STORE/.tmp.$$.args0" "$PGO_IR_STORE/$obj_key.args0"
+    fi
+  fi
+  exec "$real" "$@"
+fi
+if [ -n "${PGO_LINK_CAPTURE:-}" ]; then
+  mkdir -p "$PGO_LINK_CAPTURE/extra"
+  printf '%s\0' "$@" >"$PGO_LINK_CAPTURE/link.args0"
+  for arg; do
+    case $arg in
+      @*.rsp)
+        rsp_path="${arg#@}"
+        cp -f "$rsp_path" "$PGO_LINK_CAPTURE/link.rsp"
+        rsp_idx=0
+        while IFS= read -r rsp_item || [ -n "$rsp_item" ]; do
+          rsp_idx=$((rsp_idx + 1))
+          rsp_base=$(basename "$rsp_item")
+          if [ -z "${PGO_IR_STORE:-}" ] || [ ! -f "$PGO_IR_STORE/$rsp_base.args0" ]; then
+            if [ -f "$rsp_item" ]; then cp -f "$rsp_item" "$PGO_LINK_CAPTURE/extra/$rsp_idx-$rsp_base"; fi
+          fi
+        done <"$rsp_path"
+        ;;
+    esac
+  done
+fi
 dir=$(cd "$(dirname "$0")" && pwd)
 list=${ORDER_LIST:-$dir/functions.txt}
 os=$(uname -s)
@@ -21,8 +70,8 @@ else
     mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
     mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
   fi
-  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 18 ]; then lto_jobs=2
-  elif [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 26 ]; then lto_jobs=3
+  if [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 18 ]; then lto_jobs=4
+  elif [ "$mem_gb" -gt 0 ] && [ "$mem_gb" -le 26 ]; then lto_jobs=6
   else lto_jobs=$cpus; fi
   if [ "$lto_jobs" -gt "$cpus" ]; then lto_jobs=$cpus; fi
   if [ "$lto_jobs" -lt 1 ]; then lto_jobs=1; fi
@@ -48,13 +97,19 @@ if [ "${ORDER_SKIP:-0}" = "1" ] || [ ! -s "$list" ]; then
   esac
   exec "$real" "$@"
 fi
+mkdir -p "$cache_dir"
+list_key=$(cksum "$list" 2>/dev/null | awk '{print $1 "-" $2}' || echo "default")
 if [ "$os" = Darwin ]; then
-  tmp=$(mktemp -d) || exit 1
-  trap 'rm -rf "$tmp"' EXIT
   case "$* ${BLOOD_LTO:+-flto}" in
-    *-flto*) mkdir -p "$cache_dir"; cache="-Wl,-cache_path_lto,$cache_dir -Wl,-mllvm,-threads=$lto_jobs";;
+    *-flto*) cache="-Wl,-cache_path_lto,$cache_dir -Wl,-mllvm,-threads=$lto_jobs";;
     *) cache=;;
   esac
+  cached_order="$cache_dir/symbol-order-darwin-$list_key.txt"
+  if [ "${ORDER_REFRESH:-0}" != "1" ] && [ "${ORDER_CACHED:-1}" = "1" ] && [ -s "$cached_order" ]; then
+    exec "$real" "$@" $cache "-Wl,-order_file,$cached_order"
+  fi
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
   "$real" "$@" $cache "-Wl,-map,$tmp/map" "-o" "$tmp/pass1" || exit
   rm -f "$tmp/pass1"
   LC_ALL=C awk '
@@ -79,6 +134,7 @@ if [ "$os" = Darwin ]; then
       else if (plain[i] in other && count[plain[i]] <= 8) { printf "%s", other[plain[i]]; delete other[plain[i]] }
     } }' "$list" "$tmp/map" >"$tmp/list"
   if [ -s "$tmp/list" ]; then
+    cp -f "$tmp/list" "$cached_order.tmp.$$" 2>/dev/null && mv -f "$cached_order.tmp.$$" "$cached_order" 2>/dev/null || true
     exec "$real" "$@" $cache "-Wl,-order_file,$tmp/list"
   fi
   exec "$real" "$@" $cache
@@ -91,13 +147,10 @@ case " $* " in
 esac
 case "$* ${BLOOD_LTO:+-flto}" in
   *-flto*)
-    mkdir -p "$cache_dir"
     cache="-Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=$lto_jobs -Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h"
     ;;
   *) cache=;;
 esac
-mkdir -p "$cache_dir"
-list_key=$(cksum "$list" 2>/dev/null | awk '{print $1 "-" $2}' || echo "default")
 cached_order="$cache_dir/symbol-order-$list_key.txt"
 # Fast 1-pass incremental link when a resolved symbol ordering for this functions.txt already exists.
 # Set ORDER_REFRESH=1 for release packaging or after updating functions.txt to regenerate an exact map.

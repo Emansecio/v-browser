@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build (or download), ad-hoc sign, verify, and install agent-browser natively on macOS / Linux.
 # Usage:
-#   ./scripts/install-macos.sh [--prefix ~/.local] [--download | --fast-build | --dev | --pgo | --plain] [--recheck] [--register-mcp]
+#   ./scripts/install-macos.sh [--prefix ~/.local] [--download | --fast-build | --dev | --pgo | --pgo-retrain | --plain] [--recheck] [--register-mcp]
 set -eu
 
 prefix="${PREFIX:-$HOME/.local}"
@@ -9,6 +9,7 @@ repo="${VBROWSER_REPO:-Emansecio/v-browser}"
 register_mcp=0
 recheck=0
 use_daemon=0
+pgo_retrain=0
 build_mode="thinlto"
 while test $# -gt 0; do
     case "$1" in
@@ -17,6 +18,7 @@ while test $# -gt 0; do
         --fast-build|--fast) build_mode="fast" ;;
         --dev) build_mode="dev" ;;
         --pgo) build_mode="pgo" ;;
+        --pgo-retrain) build_mode="pgo"; pgo_retrain=1 ;;
         --plain) build_mode="plain" ;;
         --daemon) use_daemon=1 ;;
         --recheck) recheck=1 ;;
@@ -27,13 +29,14 @@ Usage: ./scripts/install-macos.sh [OPTIONS]
   --download      Download latest prebuilt release binary (~3s, falls back to fast local build if none published)
   --fast-build    Fast release build (--release --opt 2, direct lld/ld64 + persistent cache)
   --dev           Fastest dev build (--dev --opt 0 via blood daemon; ~22s incremental)
-  --pgo           Maximum speed ThinLTO + PGO build (reuses workspace store, ThinLTO cache & .profdata)
+  --pgo           Maximum speed ThinLTO + PGO build (reuses shared .blood/pgo/*.profdata in 1 pass, or trains once)
+  --pgo-retrain   Force fresh PGO profile retraining using Single-Frontend IR-Replay (no second Blood pass)
   --plain         Standard --release --opt 3 build with direct lld/ld64 (no ThinLTO)
   --daemon        Keep blood daemon warm for release builds (recommended on 32+ GB RAM hosts)
   --recheck       Force re-running ./install.sh doctor and toolchain verification
   --prefix DIR    Install destination prefix (default: ~/.local)
   --register-mcp  Register v-browser in Claude Code / Codex MCP config
-Default mode: incremental ThinLTO with persistent .blood & ThinLTO caches.
+Default mode: ThinLTO with symbol ordering & persistent ThinLTO cache.
 EOF
             exit 0 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
@@ -117,16 +120,25 @@ if test "$downloaded" = 0; then
         mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
         mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
     fi
-    if test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then safe_jobs=2
-    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 26; then safe_jobs=3
-    else safe_jobs=$cpus; fi
+    if test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
+        safe_jobs=6
+        safe_lto_jobs=4
+    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 26; then
+        safe_jobs=8
+        safe_lto_jobs=6
+    else
+        safe_jobs=$cpus
+        safe_lto_jobs=$cpus
+    fi
     if test "$safe_jobs" -gt "$cpus"; then safe_jobs=$cpus; fi
     if test "$safe_jobs" -lt 1; then safe_jobs=1; fi
+    if test "$safe_lto_jobs" -gt "$cpus"; then safe_lto_jobs=$cpus; fi
+    if test "$safe_lto_jobs" -lt 1; then safe_lto_jobs=1; fi
 
     export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
     export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
-    export THINLTO_JOBS="${THINLTO_JOBS:-$safe_jobs}"
-    echo "[3/5] Building binary (agent-browser, mode=$build_mode, cpus=$cpus, jobs=$BLOOD_JOBS, persistent cache)..."
+    export THINLTO_JOBS="${THINLTO_JOBS:-$safe_lto_jobs}"
+    echo "[3/5] Building binary (agent-browser / v-browser, mode=$build_mode, cpus=$cpus, jobs=$BLOOD_JOBS, lto_jobs=$THINLTO_JOBS)..."
     export THINLTO_CACHE_DIR="${THINLTO_CACHE_DIR:-$PWD/.blood/thinlto-cache}"
     mkdir -p "$THINLTO_CACHE_DIR"
 
@@ -137,13 +149,33 @@ if test "$downloaded" = 0; then
         fi
     fi
 
+    # On <= 22 GB RAM hosts without --daemon, prevent multi-GB close/rebase swap storms on release builds.
+    use_cold=0
+    if test "$build_mode" != "dev" && test "$use_daemon" = 0 && test "${BLOOD_COLD:-auto}" = "auto"; then
+        if test "$mem_gb" -gt 0 && test "$mem_gb" -le 22; then
+            use_cold=1
+        fi
+    elif test "${BLOOD_COLD:-0}" = "1"; then
+        use_cold=1
+    fi
+
     if test "$build_mode" = "pgo"; then
         export BLOOD_CPU="${BLOOD_CPU:-native}"
+        if test "$pgo_retrain" = 1; then export PGO_RETRAIN=1; fi
         ./bench/pgo/build.sh out/agent-browser
     elif test "$build_mode" = "thinlto"; then
         export BLOOD_CPU="${BLOOD_CPU:-native}"
-        BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
-            blood build pkg/app --release --opt 3 -o out/agent-browser
+        if test "$use_cold" = 1; then
+            cold_db=$(mktemp -d "${TMPDIR:-/tmp}/vbrowser-db.XXXXXX")
+            trap 'rm -rf "$cold_db"' EXIT
+            BLOOD_QUERY_V2_COLD=1 BLOOD_DB="$cold_db" BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
+                blood build pkg/app --release --opt 3 -o out/agent-browser
+            rm -rf "$cold_db"
+            trap - EXIT
+        else
+            BLOOD_LTO=thin BLOOD_DIRECT_LD=0 BLOOD_CC="$PWD/tools/order/clang" \
+                blood build pkg/app --release --opt 3 -o out/agent-browser
+        fi
     elif test "$build_mode" = "fast"; then
         export BLOOD_CPU="${BLOOD_CPU:-native}"
         BLOOD_DIRECT_LD=1 blood build pkg/app --release --opt 2 -o out/agent-browser
@@ -164,23 +196,26 @@ fi
 
 cp -f out/agent-browser "$prefix/bin/agent-browser"
 chmod 755 "$prefix/bin/agent-browser"
+ln -sf agent-browser "$prefix/bin/v-browser"
 
 echo "[5/5] Verifying installed binary..."
-"$prefix/bin/agent-browser" version
-"$prefix/bin/agent-browser" doctor
+"$prefix/bin/v-browser" version
+"$prefix/bin/v-browser" doctor
 
 echo ""
-echo "Installed agent-browser to: $prefix/bin/agent-browser"
+echo "Installed binaries:"
+echo "  $prefix/bin/v-browser -> agent-browser"
+echo "  $prefix/bin/agent-browser"
 echo "Quick MCP commands:"
-echo "  Full mode (30 tools):    $prefix/bin/agent-browser mcp"
-echo "  Compact mode (11 tools): $prefix/bin/agent-browser mcp --compact --no-spare"
-echo "  HTTP MCP (127.0.0.1):    $prefix/bin/agent-browser serve --mcp --port 9222"
+echo "  Full mode (30 tools):    $prefix/bin/v-browser mcp"
+echo "  Compact mode (11 tools): $prefix/bin/v-browser mcp --compact --no-spare"
+echo "  HTTP MCP (127.0.0.1):    $prefix/bin/v-browser serve --mcp --port 9222"
 
 if test "$register_mcp" = 1; then
     if command -v claude >/dev/null 2>&1; then
-        claude mcp add v-browser -- "$prefix/bin/agent-browser" mcp || true
+        claude mcp add v-browser -- "$prefix/bin/v-browser" mcp || true
     fi
     if command -v codex >/dev/null 2>&1; then
-        codex mcp add v-browser -- "$prefix/bin/agent-browser" mcp || true
+        codex mcp add v-browser -- "$prefix/bin/v-browser" mcp || true
     fi
 fi
