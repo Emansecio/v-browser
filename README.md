@@ -1,124 +1,116 @@
 <p align="center">
-  <img src="docs/assets/hero.svg" alt="v-browser — A fast 26.9 MB native browser built for AI agents" width="100%" />
+  <img src="docs/images/logo.png" width="88" height="88" alt="v-browser Logo" />
+</p>
+
+<h1 align="center">v-browser</h1>
+
+<p align="center">
+  Minimalist, ultra-fast 27 MB native browser built for AI agents, with MCP, delta snapshots, and full Shadow DOM support.
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <a href="#quickstart"><img alt="Platforms: macOS Apple Silicon & Linux" src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon%20%7C%20Linux-black.svg"></a>
-  <a href="#benchmarks"><img alt="Agentic Suite 12/12" src="https://img.shields.io/badge/agent%20traps-12%2F12%20(100%25)-brightgreen.svg"></a>
-  <a href="#honest-by-design"><img alt="End-to-End Tests 125/125" src="https://img.shields.io/badge/e2e%20verified-125%2F125-success.svg"></a>
-</p>
-
-<p align="center">
-  <a href="#why-v-browser">Why v-browser</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="#capabilities">Capabilities</a> ·
-  <a href="#honest-by-design">Audit</a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.pt-BR.md">Ler em Português (BR)</a>
 </p>
 
 ---
 
-Most AI agents are forced into a bad trade-off: **Chrome / Playwright** eats **~458 MB on disk and ~850 MB of RAM per page**, while lightweight headless browsers break as soon as a real site uses SPAs, Shadow DOM, modals, popups, or redirect loops.
+## Why v-browser
 
-**`v-browser` solves both.** It is a single **26.9 MB** native executable (built in [Blood](https://blood-lang.org) on [`blood-browser`](https://github.com/context-dot-dev/blood-browser)) that renders real web pages at **3.3–5.1× the speed** of Chrome/Obscura/Crowser while scoring **12/12** on real-world agent traps — with zero media-blocking shortcuts.
+Most AI agents are forced into a bad trade-off: **Chrome / Playwright** consumes **458 MB on disk and ~897 MB of RAM per page**, while minimal headless browsers break as soon as a real site uses SPAs, Shadow DOM, modals, popups, or redirect loops.
 
----
-
-## Why `v-browser`?
+**v-browser** solves both. It is a single **27 MB** native executable written in **[Blood](https://github.com/anomalyco/blood)** on top of [`blood-browser`](https://github.com/context-dot-dev/blood-browser) that renders real websites **3.3–5.1× faster** than Chrome, Obscura, and Crowser while scoring **12/12** on real-world agent traps, with zero media-blocking shortcuts.
 
 <p align="center">
-  <img src="docs/assets/why-vbrowser.svg" alt="Why v-browser beats Chrome, Playwright, and minimal headless engines" width="100%" />
+  <img src="docs/images/command-pill.png" width="210" alt="v-browser MCP command pill" />
 </p>
 
-- **Zero agent loops:** Handles async SPAs, open & closed Shadow DOM, dynamic iframes, covered buttons, `beforeunload` prompts, and redirect loops automatically.
-- **Massively lighter:** **17× smaller** than Chrome on disk and **~23× lighter** in RAM (`31–36 MB` with `--no-spare`), so you can run dozens of parallel agents on one machine.
-- **Cuts LLM bills & latency:** `snapshot` replaces multiple calls in one shot, `delta=true` cuts payloads by **91.9%**, `act` batches up to 32 actions in 1 turn, and `--compact` trims the MCP schema to **2.7 KB**.
-- **Built for real pipelines:** Drop-in support for MITM proxies + custom CA certificates, `--init-script` preloads, Playwright `storage_state`, encrypted Keychain profiles, macOS Seatbelt sandboxing, and a **5 ms** one-shot JSON `inspect` command.
-
----
-
-## Benchmarks
-
-Every browser below ran on the **same machine**, on the **same 6 live public websites** (with CSS, JS, images, and fonts enabled), and against the **same 12 real-world agent traps**.
+## How It Works
 
 <p align="center">
-  <img src="docs/assets/comparison-matrix.svg" alt="Head-to-head comparison of v-browser against 5 other browsers" width="100%" />
+  <img src="docs/images/architecture-flow.png" width="760" alt="v-browser 5-stage native agent browsing architecture" />
 </p>
+
+- **AI Agent:** Connects natively over **MCP** (stdio or Streamable HTTP), **CLI**, **CDP** (Playwright / Puppeteer), or **WebDriver / BiDi**.
+- **Snapshot & Act:** `snapshot` returns URL, title, scroll bounds, modals, errors, iframes, `e1..eN` refs, and page Markdown in 1 call; `delta: true` cuts follow-up payloads by **91.9%**, and `act` batches up to 32 steps per turn.
+- **Native Engine:** Single 27 MB ThinLTO + PGO + symbol-ordered native binary with persistent warm workers and automatic RSS reclamation.
+- **Real Web DOM:** Handles CSR SPA hydration, open & closed Shadow DOM (`>>>`), dynamic iframes, `beforeunload` prompts, decoy buttons, and redirect loops automatically.
+- **Clean Output:** Emits clean Markdown, structured JSON telemetry (`inspect` in **5.3 ms**), PNG screenshots, or PDFs with zero orphan processes.
+
+## Performance & Footprint
 
 <p align="center">
-  <img src="docs/assets/bench-speed.svg" alt="Live web and JS/DOM engine speed across 6 browsers" width="100%" />
+  <img src="docs/images/performance-metrics.png" width="680" alt="v-browser measured live web speed, memory footprint, and agent reliability" />
 </p>
+
+- **3.3–5.1× faster live browsing:** **298 ms** average across 6 live public sites with CSS, JS, images, and fonts enabled (vs 996 ms Chrome, 1,070 ms Obscura, 1,515 ms Crowser).
+- **17× smaller disk & ~23× lighter RAM:** **26.9 MB** binary and **35 MB** median RAM with `--no-spare` (vs 458 MB disk / 897 MB RAM on Chrome), enabling dozens of parallel agents on one machine.
+- **12/12 real-world agent traps:** Automatic loop warnings, popup tab announcements, scroll boundary detection, and atomic batch actions without media-blocking tricks.
+- **Sub-millisecond MCP & 5.3 ms CLI inspect:** **0.17 ms** MCP `evaluate`, **0.71 ms** `click`, **2.7 KB** `--compact` tool schema, and **5.3 ms** single-shot JSON `inspect`.
+
+| Browser | Disk | Live Web (avg) | Median RAM | JS + DOM Wall | Agent Traps |
+|---|---:|---:|---:|---:|---:|
+| **v-browser** | **26.9 MB** | **298 ms** | **38.2 MB** *(35 MB `--no-spare`)* | **40.1 ms** | **12 / 12** |
+| blood-browser (upstream) | 26.3 MB | 316 ms | 39.6 MB | 81.7 ms | 1 / 12 |
+| Lightpanda | 74.5 MB | 298 ms | 31.9 MB | 108.4 ms | 5 / 12 |
+| Obscura | 151.2 MB | 1,070 ms | 83.5 MB | 75.0 ms | 7 / 12 |
+| Crowser | 65.2 MB | 1,515 ms | 81.7 MB | 117.5 ms | 4 / 12 |
+| Chrome / Playwright | 458.3 MB | 996 ms | 896.5 MB | 836.6 ms | — |
+
+> Raw benchmark results live in [`bench/results/competitor_6browsers.json`](bench/results/competitor_6browsers.json), with per-site breakdowns in [`AGENT_BROWSER.md`](AGENT_BROWSER.md).
+
+## Capabilities
+
+Designed for both everyday coding agents and hardened security / scraping pipelines, with zero external browser runtimes to install.
 
 <p align="center">
-  <img src="docs/assets/bench-agentic.svg" alt="Agentic trap score (12/12) and binary size (26.9 MB)" width="100%" />
+  <img src="docs/images/card-mcp.png" width="46%" alt="v-browser Agent Loop and MCP capabilities" />
+  &nbsp;
+  <img src="docs/images/card-security.png" width="46%" alt="v-browser Proxy, Auth and Isolation capabilities" />
 </p>
 
-> Full raw benchmark data is checked in at [`bench/results/competitor_6browsers.json`](bench/results/competitor_6browsers.json), and detailed per-site / per-stage breakdowns live in [`AGENT_BROWSER.md`](AGENT_BROWSER.md).
+```bash
+# 5.3 ms one-shot JSON telemetry (dialogs, console, network, eval, SSRF guard)
+v-browser inspect https://example.com --no-private --init-script hook.js --script 'document.title'
 
----
+# MCP behind a local MITM proxy with custom CA & preload instrumentation
+v-browser mcp --proxy-server http://127.0.0.1:8799 --ca-cert ./mitm-ca.pem --init-script ./hook.js
 
-## Quickstart
+# One-shot Markdown, PNG screenshot, or PDF
+v-browser markdown https://example.com
+v-browser screenshot https://example.com -o page.png
+v-browser pdf https://example.com -o page.pdf
 
-### macOS (Apple Silicon)
-
-```sh
-git clone https://github.com/Emansecio/v-browser.git
-cd v-browser
-
-# Fastest: download prebuilt binary (~3s; falls back to fast local build if no release yet)
-./scripts/install-macos.sh --download --register-mcp
-
-# Fast local release build (~45–90s on Apple Silicon, persistent incremental cache)
-./scripts/install-macos.sh --fast-build --register-mcp
-
-# Maximum speed ThinLTO (default) or ThinLTO + PGO (reuses persistent caches & .profdata)
-./scripts/install-macos.sh --register-mcp
-./scripts/install-macos.sh --pgo --register-mcp
-
-# Developing locally? (~10–22s incremental builds via blood daemon)
-./scripts/install-macos.sh --dev
+# Protocol servers: Streamable HTTP MCP, CDP (Playwright/Puppeteer), WebDriver/BiDi
+v-browser serve --mcp --port 9222
+v-browser serve --cdp --port 9222
+v-browser serve --webdriver --port 4444
 ```
 
-### Linux (`x86_64` / `arm64`)
+<details>
+<summary><strong>Connect to Claude Code, Codex, Cursor, or VS Code</strong></summary>
 
-```sh
-git clone https://github.com/Emansecio/v-browser.git
-cd v-browser
-
-# Prebuilt download or fast local build
-./scripts/install-macos.sh --download      # Linux x86_64 prebuilt (or auto-fallback)
-./scripts/install-macos.sh --fast-build    # Fast local --release --opt 2
-./bench/pgo/build.sh out/agent-browser     # Full ThinLTO + PGO (persistent cache)
-```
-
-### Connect to Your AI Agent (MCP)
-
-```sh
-# Claude Code — daily driver (encrypted Keychain profile + tracker filter)
-claude mcp add v-browser -- ~/.local/bin/agent-browser mcp \
+```bash
+# Claude Code — daily driver (encrypted Keychain profile + 72-host tracker filter)
+claude mcp add v-browser -- ~/.local/bin/v-browser mcp \
   --profile ~/.v-browser-profile --profile-encrypt --block-trackers
 
-# Claude Code — ultra-light mode for small/local LLMs (11 tools, 2.7 KB, ~31 MB RAM)
-claude mcp add v-browser -- ~/.local/bin/agent-browser mcp --compact --no-spare
+# Claude Code — ultra-light mode for small/local LLMs (11 tools, 2.7 KB, ~35 MB RAM)
+claude mcp add v-browser -- ~/.local/bin/v-browser mcp --compact --no-spare
 
 # Codex
-codex mcp add v-browser -- ~/.local/bin/agent-browser mcp
+codex mcp add v-browser -- ~/.local/bin/v-browser mcp
 
-# Optional: install the built-in agent skill so your LLM uses delta snapshots, act batches & Shadow DOM right away
+# Optional: install the built-in agent skill
 cp -r skills/v-browser ~/.claude/skills/v-browser   # or ~/.codex/skills/v-browser
 ```
 
-> Agent playbook & reference: [`AGENTS.md`](AGENTS.md) · [`skills/v-browser/SKILL.md`](skills/v-browser/SKILL.md) · [`docs/MCP.md`](docs/MCP.md)
-
-<details>
-<summary><strong>Cursor / VS Code (<code>mcp.json</code>)</strong></summary>
+Cursor / VS Code (`mcp.json`):
 
 ```json
 {
   "mcpServers": {
     "v-browser": {
-      "command": "/Users/YOU/.local/bin/agent-browser",
+      "command": "/Users/YOU/.local/bin/v-browser",
       "args": ["mcp", "--profile", "/Users/YOU/.v-browser-profile", "--profile-encrypt", "--block-trackers"]
     }
   }
@@ -126,34 +118,6 @@ cp -r skills/v-browser ~/.claude/skills/v-browser   # or ~/.codex/skills/v-brows
 ```
 
 </details>
-
----
-
-## Capabilities
-
-<p align="center">
-  <img src="docs/assets/mcp-capabilities.svg" alt="v-browser MCP flags, proxy/session tools, and privacy controls" width="100%" />
-</p>
-
-### Common Workflows
-
-```sh
-# Fast 5 ms single-shot JSON inspection (dialogs, console, network, eval, SSRF guard)
-agent-browser inspect https://example.com --no-private --init-script hook.js --script 'document.title'
-
-# MCP behind a local MITM proxy with custom CA & preload instrumentation
-agent-browser mcp --proxy-server http://127.0.0.1:8799 --ca-cert ./mitm-ca.pem --init-script ./hook.js
-
-# One-shot Markdown, HTML, PNG screenshot, or PDF
-agent-browser markdown https://example.com
-agent-browser screenshot https://example.com -o page.png
-agent-browser pdf https://example.com -o page.pdf
-
-# Also speaks HTTP MCP, CDP (Playwright/Puppeteer), and WebDriver/BiDi
-agent-browser serve --mcp --port 9222
-agent-browser serve --cdp --port 9222
-agent-browser serve --webdriver --port 4444
-```
 
 <details>
 <summary><strong>Example MCP Tool Calls (<code>snapshot</code>, <code>act</code>, Shadow DOM, <code>storage_state</code>, isolated <code>evaluate</code>)</strong></summary>
@@ -181,7 +145,6 @@ agent-browser serve --webdriver --port 4444
 { "name": "fill", "arguments": { "frame": 1, "selector": "#code", "value": "123456" } }
 
 // Hydrate HttpOnly cookies + localStorage BEFORE goto (Playwright storageState format)
-{ "name": "cookies", "arguments": { "action": "set", "cookies": [{ "name": "sid", "value": "tok", "url": "https://app.example", "httpOnly": true }] } }
 { "name": "storage_state", "arguments": { "action": "set", "path": "./auth-state.json" } }
 { "name": "storage_state", "arguments": { "action": "get" } }
 
@@ -191,30 +154,61 @@ agent-browser serve --webdriver --port 4444
 
 </details>
 
----
+> Agent operating manual: [`AGENTS.md`](AGENTS.md) · [`skills/v-browser/SKILL.md`](skills/v-browser/SKILL.md) · [`docs/MCP.md`](docs/MCP.md)
 
-## Honest by Design
+## Code Structure
 
-No media blocking by default, no hidden settle cuts, no benchmark tricks. Every number in this repository can be audited locally:
+- `pkg/app/`: CLI entrypoint, MCP stdio & Streamable HTTP server, CDP/WebDriver bridges, `snapshot`/`act`/`inspect` tools, and persistent worker pool.
+- `pkg/engine/`: Native HTML/CSS/layout/JS engine, Shadow DOM, iframes, and rendering pipeline written in Blood.
+- `pkg/net/` & `pkg/netio/`: Async HTTP/TLS networking, dual-stack DNS, custom CA & MITM proxy support, SSRF guard, and tracker blocking.
+- `bench/pgo/` & `tools/order/`: Single-frontend IR-replay PGO + ThinLTO + symbol-ordering build pipeline (12×–310× faster Pass 1, zero-Blood same-tree retrain, ~1s no-op stamp).
+- `skills/v-browser/`: Ready-to-install agent skill teaching LLMs delta snapshots, batch actions, and Shadow DOM targeting.
+- `tests/`: End-to-end smoke, MCP protocol, warm service, live web stress, and agentic resilience suites.
 
-```sh
-# 1. Confirm zero lines changed in page loading / settle logic (vs upstream base 5be02c6)
+## Build & Install (macOS & Linux)
+
+Requires Apple Silicon macOS 15+ or Linux (`x86_64` / `arm64`) with Clang 16+ (plus `lld` on Linux). The installer sets up the pinned Blood toolchain automatically on first run.
+
+```bash
+git clone https://github.com/Emansecio/v-browser.git
+cd v-browser
+
+# Prebuilt release binary (~3s; auto-falls back to fast local build)
+./scripts/install-macos.sh --download --register-mcp
+
+# Maximum speed ThinLTO + PGO (~1s no-op, 1-pass cached reuse, or fast 2-pass)
+./scripts/install-macos.sh --pgo --register-mcp
+
+# Force fresh PGO retraining (zero-Blood IR-replay when tree IR is captured)
+./scripts/install-macos.sh --pgo-retrain --register-mcp
+
+# Fast local release (--opt 2, no LTO) or incremental dev loop (--opt 0)
+./scripts/install-macos.sh --fast-build
+./scripts/install-macos.sh --dev
+```
+
+## Audit & Verification
+
+No hidden media blocking, no settle shortcuts, and zero lines altered in upstream page-loading logic (`pkg/engine/web/page*.blood`). Every claim can be verified locally:
+
+```bash
+# 1. Confirm zero lines changed in page loading / settle logic (vs upstream 5be02c6)
 git diff --stat 5be02c6..HEAD -- \
   pkg/engine/web/page.blood \
   pkg/engine/web/page_settle.blood \
   pkg/engine/web/page_tasks.blood
 
-# 2. Run the full 125 / 125 end-to-end verification gate
+# 2. Run the full 135 / 135 end-to-end verification gate
 node tests/smoke/smoke.mjs ./out/agent-browser --js                  # 50/50
 python3 tests/agent/hunt_capabilities_bench.py ./out/agent-browser   #  8/8
 python3 tests/agent/features_bench.py ./out/agent-browser            # 11/11
-python3 tests/agent/real_web_stress_bench.py ./out/agent-browser     # 29/29
+python3 tests/agent/real_web_stress_bench.py ./out/agent-browser     # 39/39
 python3 tests/agent/agentic_resilience_bench.py ./out/agent-browser  # 14/14
 python3 tests/agent/reliability_bench.py ~/.local/bin/blood-browser ./out/agent-browser  # 13/13
 ```
 
-Deep engineering notes and full benchmark tables are in [`AGENT_BROWSER.md`](AGENT_BROWSER.md). Upstream CLI, CDP, WebDriver, and HTTP API docs live in [`docs/`](docs/).
+Detailed engineering notes live in [`AGENT_BROWSER.md`](AGENT_BROWSER.md), design tokens in [`DESIGN.md`](DESIGN.md), and protocol references in [`docs/`](docs/).
 
 ## License
 
-Built on top of [`blood-browser`](https://github.com/context-dot-dev/blood-browser) by [Context.dev](https://context.dev). Licensed under the [MIT License](LICENSE).
+MIT, see [LICENSE](LICENSE). Built on top of [`blood-browser`](https://github.com/context-dot-dev/blood-browser) by [Context.dev](https://context.dev).
