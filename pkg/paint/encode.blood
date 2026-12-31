@@ -37,18 +37,28 @@ pub fn jpeg_encode(move b: raster.Bitmap, quality: u32) -> Vec<u8> fails { image
 @overflow(wrap)
 priv fn up_rows(b: raster.Bitmap) -> Vec<u8> {
     let stride = b.w.to_u64()*4
-    let out: Vec<u8> = Vec.filled((stride+1)*b.h.to_u64(),0)
+    let out: Vec<u8> = Vec.zeroed_u8((stride+1)*b.h.to_u64())
     let src = b.px.view_of()
     let dst = out.view_of_mut()
     for y in 0..b.h.to_u64() {
         let start = y*stride
         let at = start+y+1
         if y == 0 {
-            for i in 0..stride { dst[at+i] = src[i] }
+            let _ = std.slice.copy_from(mut dst[at..at+stride], src[0..stride])
             continue
         }
         dst[at-1] = 2
+        if std.bytes.eq(src[start..start+stride], src[start-stride..start]) { continue }
         let i: u64 = 0
+        while i+128 <= stride {
+            let p0 = start+i
+            let q0 = start-stride+i
+            std.simd.u8x32.store(std.simd.u8x32.wrapping_sub(std.simd.u8x32.load(src,p0),std.simd.u8x32.load(src,q0)),mut dst,at+i)
+            std.simd.u8x32.store(std.simd.u8x32.wrapping_sub(std.simd.u8x32.load(src,p0+32),std.simd.u8x32.load(src,q0+32)),mut dst,at+i+32)
+            std.simd.u8x32.store(std.simd.u8x32.wrapping_sub(std.simd.u8x32.load(src,p0+64),std.simd.u8x32.load(src,q0+64)),mut dst,at+i+64)
+            std.simd.u8x32.store(std.simd.u8x32.wrapping_sub(std.simd.u8x32.load(src,p0+96),std.simd.u8x32.load(src,q0+96)),mut dst,at+i+96)
+            i += 128
+        }
         while i+32 <= stride {
             let row = std.simd.u8x32.load(src,start+i)
             let prev = std.simd.u8x32.load(src,start-stride+i)
@@ -60,57 +70,62 @@ priv fn up_rows(b: raster.Bitmap) -> Vec<u8> {
     out
 }
 
-priv struct Bits { out: std.bytes.Bytes, bits: u32 = 0, used: u32 = 0 }
+priv struct Bits { out: std.bytes.Bytes, bits: u64 = 0, used: u64 = 0 }
 
 @inline
-priv fn put(mut b: Bits, code: u32, n: u32) {
+priv fn put(mut b: Bits, code: u64, n: u64) {
     b.bits |= code << b.used
     b.used += n
-    while b.used >= 8 {
-        b.out.push_byte(b.bits.to_u8())
-        b.bits >>= 8
-        b.used -= 8
+    if b.used >= 32 {
+        b.out.push_u32_le(b.bits.to_u32())
+        b.bits >>= 32
+        b.used -= 32
     }
 }
 
 @inline
-priv fn reversed(v: u32, n: u32) -> u32 {
-    let x = ((v & 0x5555) << 1) | ((v >> 1) & 0x5555)
-    x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333)
-    x = ((x & 0x0f0f) << 4) | ((x >> 4) & 0x0f0f)
-    (((x & 255) << 8) | (x >> 8)) >> (16-n)
+priv fn reversed(v: u32, n: u32) -> u64 {
+    (v.reverse_bits() >> (32 - n)).to_u64()
 }
 
 @inline
-priv fn fixed_code(mut b: Bits, sym: u32) {
-    if sym < 144 { put(mut b,reversed(48+sym,8),8) }
-    else if sym < 256 { put(mut b,reversed(256+sym,9),9) }
-    else if sym < 280 { put(mut b,reversed(sym-256,7),7) }
-    else { put(mut b,reversed(sym-88,8),8) }
+priv fn fixed_entry(sym: u32) -> u16 {
+    if sym < 144 { (reversed(48 + sym, 8).to_u16()) | (8u16 << 12) }
+    else if sym < 256 { (reversed(256 + sym, 9).to_u16()) | (9u16 << 12) }
+    else if sym < 280 { (reversed(sym - 256, 7).to_u16()) | (7u16 << 12) }
+    else { (reversed(sym - 88, 8).to_u16()) | (8u16 << 12) }
+}
+
+@inline
+priv fn fixed_code(mut b: Bits, lut: [u16; 286], sym: u32) {
+    let e = lut[sym.to_u64()].to_u64()
+    put(mut b, e & 0x0FFF, e >> 12)
 }
 
 /// RFC 1951 length and distance ranges double every four and two codes.
 @inline
-priv fn copy_code(mut b: Bits, len: u32, dist: u32) {
-    if len == 258 { fixed_code(mut b,285) }
-    else if len <= 10 { fixed_code(mut b,254+len) }
+priv fn copy_code(mut b: Bits, lut: [u16; 286], len: u32, dist: u32) {
+    if len == 258 { fixed_code(mut b, lut, 285) }
+    else if len <= 10 { fixed_code(mut b, lut, 254 + len) }
     else {
-        let v = len-3
-        let bits = 29-v.leading_zeros()
-        fixed_code(mut b,257+bits*4+(v>>bits))
-        put(mut b,v & ((1<<bits)-1),bits)
+        let v = len - 3
+        let bits = 29 - v.leading_zeros()
+        fixed_code(mut b, lut, 257 + bits * 4 + (v >> bits))
+        put(mut b, (v & ((1 << bits) - 1)).to_u64(), bits.to_u64())
     }
-    let v = dist-1
-    if v < 4 { put(mut b,reversed(v,5),5) }
+    let v = dist - 1
+    if v < 4 { put(mut b, reversed(v, 5), 5) }
     else {
-        let bits = 30-v.leading_zeros()
-        put(mut b,reversed(bits*2+(v>>bits),5),5)
-        put(mut b,v & ((1<<bits)-1),bits)
+        let bits = 30 - v.leading_zeros()
+        put(mut b, reversed(bits * 2 + (v >> bits), 5), 5)
+        put(mut b, (v & ((1 << bits) - 1)).to_u64(), bits.to_u64())
     }
 }
 
 @overflow(wrap)
 priv fn quick_zlib(src: [u8]) -> Vec<u8> {
+    let lut: [u16; 286] = [0u16; 286]
+    for s in 0u32..286 { lut[s.to_u64()] = fixed_entry(s) }
     let b = Bits { out: std.bytes.Bytes.with_capacity(src.len()/16+64) }
     b.out.push_byte(0x78)
     b.out.push_byte(1)
@@ -131,16 +146,21 @@ priv fn quick_zlib(src: [u8]) -> Vec<u8> {
                 n += 8
             }
             while n < cap && src[prev+n] == src[i+n] { n += 1 }
-            copy_code(mut b,n.to_u32(),(i-prev).to_u32())
+            copy_code(mut b,lut,n.to_u32(),(i-prev).to_u32())
             i += n
         } else {
-            fixed_code(mut b,src[i].to_u32())
+            fixed_code(mut b,lut,src[i].to_u32())
             i += 1
         }
     }
-    while i < src.len() { fixed_code(mut b,src[i].to_u32()); i += 1 }
-    fixed_code(mut b,256)
-    if b.used > 0 { b.out.push_byte(b.bits.to_u8()) }
+    while i < src.len() { fixed_code(mut b,lut,src[i].to_u32()); i += 1 }
+    fixed_code(mut b,lut,256)
+    while b.used > 0 {
+        b.out.push_byte(b.bits.to_u8())
+        b.bits >>= 8
+        if b.used <= 8 { break }
+        b.used -= 8
+    }
     b.out.push_u32_be(std.compress.deflate.adler32(src))
     b.out.into_vec()
 }

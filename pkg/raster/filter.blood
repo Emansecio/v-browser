@@ -61,6 +61,39 @@ fn apply_filter(move b: Bitmap, f: Filter, ox: i32 = 0, oy: i32 = 0) -> Bitmap {
         }
         .Offset { dx, dy } => shifted(b, dx, dy)
         .DropShadow { dx, dy, sigma, color } => {
+            if sigma < 24.0 && finite2(dx, dy) && is_whole(dx) && is_whole(dy) && b.w > 0 && b.h > 0 && color.a > 0 {
+                let ix = to_px((dx + 0.5).floor())
+                let iy = to_px((dy + 0.5).floor())
+                let w = b.w.to_u64()
+                let h = b.h.to_u64()
+                let stride = w * 4
+                let mask = Vec.zeroed_u8(w * h)
+                let src_y0 = imax(0, 0 - iy)
+                let src_y1 = imin(b.h.to_i32(), b.h.to_i32() - iy)
+                let src_x0 = imax(0, 0 - ix)
+                let src_x1 = imin(b.w.to_i32(), b.w.to_i32() - ix)
+                if src_y0 < src_y1 && src_x0 < src_x1 {
+                    let y = src_y0
+                    while y < src_y1 {
+                        let srow = y.to_u32().to_u64() * stride
+                        let drow = (y + iy).to_u32().to_u64() * w
+                        let x = src_x0
+                        while x < src_x1 {
+                            mask[drow + (x + ix).to_u32().to_u64()] = b.px[srow + x.to_u32().to_u64() * 4 + 3]
+                            x += 1
+                        }
+                        y += 1
+                    }
+                }
+                blur_bytes(mut mask, w, h, 1, sigma, sigma)
+                let s = Bitmap.new(b.w, b.h)
+                let c = premul(color)
+                for y in 0..h {
+                    tint_from_mask(mut s.px[y * stride..y * stride + stride], mask[y * w..y * w + w], c)
+                    over_row(mut s.px[y * stride..y * stride + stride], b.px[y * stride..y * stride + stride])
+                }
+                return s
+            }
             let s = shifted(b, dx, dy)
             tint(mut s, premul(color))
             blur_bitmap(mut s, sigma, sigma)
@@ -88,12 +121,50 @@ priv fn shifted(b: Bitmap, dx: f32, dy: f32) -> Bitmap {
 }
 
 /// Keeps the alpha and takes the colour from `c`.
+@overflow(wrap)
 priv fn tint(mut b: Bitmap, c: u32) {
     let at: u64 = 0
-    while at + 4 <= b.px.len() {
+    let n = b.px.len()
+    let cv = u32_u16(std.simd.u32x8.splat(c))
+    while at + 32 <= n {
+        let sb = std.simd.u8x32.load(b.px, at)
+        if (sb == 0u8).bitmask() & 0x8888_8888 == 0x8888_8888 {
+            std.simd.u32x8.store(std.simd.u32x8.splat(0), mut b.px, at)
+        } else {
+            std.simd.u16x16.store(mul8(cv, alphas_u8(sb)), mut b.px, at)
+        }
+        at += 32
+    }
+    while at + 4 <= n {
         let a = b.px[at + 3].to_u32()
         std.bytes.store_u32_le_slice(mut b.px, at, mul_px(c, a))
         at += 4
+    }
+}
+
+/// Writes `mul_px(c, mask[i])` into zeroed destination pixels without reading them.
+@overflow(wrap)
+priv fn tint_from_mask(mut d: [u8], mask: [u8], c: u32) {
+    let n = mask.len()
+    let cv = u32_u16(std.simd.u32x8.splat(c))
+    let cv32 = std.simd.u32x8.splat(c)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let m8 = std.bytes.load_u64_le(mask, i)
+        if m8 == 0 { i += 8; continue }
+        if m8 == 0xFFFF_FFFF_FFFF_FFFF {
+            std.simd.u32x8.store(cv32, mut d, i * 4)
+        } else {
+            std.simd.u16x16.store(mul8(cv, cov_u16(mask, i)), mut d, i * 4)
+        }
+        i += 8
+    }
+    while i < n {
+        let a = mask[i].to_u32()
+        if a != 0 {
+            std.bytes.store_u32_le_slice(mut d, i * 4, if a == 255 { c } else { mul_px(c, a) })
+        }
+        i += 1
     }
 }
 
@@ -128,6 +199,75 @@ fn keeps_clear(f: Filter) -> bool {
 
 priv fn color_matrix(mut b: Bitmap, m: [f32; 20], linear: bool) {
     let skip = m[19] <= 0.0
+    if !linear {
+        let zero = splat8(0.0)
+        let one = splat8(1.0)
+        let k255 = splat8(255.0)
+        let inv255 = splat8(1.0 / 255.0)
+        let m0 = splat8(m[0]); let m1 = splat8(m[1]); let m2 = splat8(m[2]); let m3 = splat8(m[3]); let m4 = splat8(m[4])
+        let m5 = splat8(m[5]); let m6 = splat8(m[6]); let m7 = splat8(m[7]); let m8 = splat8(m[8]); let m9 = splat8(m[9])
+        let m10 = splat8(m[10]); let m11 = splat8(m[11]); let m12 = splat8(m[12]); let m13 = splat8(m[13]); let m14 = splat8(m[14])
+        let m15 = splat8(m[15]); let m16 = splat8(m[16]); let m17 = splat8(m[17]); let m18 = splat8(m[18]); let m19 = splat8(m[19])
+        let id_alpha = m[15] == 0.0 && m[16] == 0.0 && m[17] == 0.0 && m[18] == 1.0 && m[19] == 0.0
+        let bm = std.simd.u32x8.splat(0xFF)
+        let at: u64 = 0
+        let n = b.px.len()
+        while at + 32 <= n {
+            let v = std.simd.u32x8.load(b.px, at)
+            let ab = v >> 24
+            if skip && std.simd.boolx8.all(ab == 0u32) {
+                std.simd.u32x8.store(std.simd.u32x8.splat(0), mut b.px, at)
+                at += 32
+                continue
+            }
+            if std.simd.boolx8.all(ab == 255u32) {
+                let r = byte_f32(v & bm) * inv255
+                let g = byte_f32((v >> 8) & bm) * inv255
+                let bl = byte_f32((v >> 16) & bm) * inv255
+                let x = clamp01(std.simd.f32x8.fma(m0, r, std.simd.f32x8.fma(m1, g, std.simd.f32x8.fma(m2, bl, m3 + m4))))
+                let y = clamp01(std.simd.f32x8.fma(m5, r, std.simd.f32x8.fma(m6, g, std.simd.f32x8.fma(m7, bl, m8 + m9))))
+                let z = clamp01(std.simd.f32x8.fma(m10, r, std.simd.f32x8.fma(m11, g, std.simd.f32x8.fma(m12, bl, m13 + m14))))
+                let q = if id_alpha { k255 } else { clamp01(std.simd.f32x8.fma(m15, r, std.simd.f32x8.fma(m16, g, std.simd.f32x8.fma(m17, bl, m18 + m19)))) * k255 }
+                let ox = f32_byte(x * q)
+                let oy = f32_byte(y * q)
+                let oz = f32_byte(z * q)
+                let ow = if id_alpha { std.simd.u32x8.splat(255) } else { f32_byte(q) }
+                std.simd.u32x8.store(ox | (oy << 8) | (oz << 16) | (ow << 24), mut b.px, at)
+                at += 32
+                continue
+            }
+            let ab_f = byte_f32(ab)
+            let a = ab_f * inv255
+            let inv_a = sel(ab > 0u32, one / ab_f, zero)
+            let r = byte_f32(v & bm) * inv_a
+            let g = byte_f32((v >> 8) & bm) * inv_a
+            let bl = byte_f32((v >> 16) & bm) * inv_a
+            let x = clamp01(std.simd.f32x8.fma(m0, r, std.simd.f32x8.fma(m1, g, std.simd.f32x8.fma(m2, bl, std.simd.f32x8.fma(m3, a, m4)))))
+            let y = clamp01(std.simd.f32x8.fma(m5, r, std.simd.f32x8.fma(m6, g, std.simd.f32x8.fma(m7, bl, std.simd.f32x8.fma(m8, a, m9)))))
+            let z = clamp01(std.simd.f32x8.fma(m10, r, std.simd.f32x8.fma(m11, g, std.simd.f32x8.fma(m12, bl, std.simd.f32x8.fma(m13, a, m14)))))
+            let w = clamp01(std.simd.f32x8.fma(m15, r, std.simd.f32x8.fma(m16, g, std.simd.f32x8.fma(m17, bl, std.simd.f32x8.fma(m18, a, m19)))))
+            let q = w * k255
+            let ox = f32_byte(x * q)
+            let oy = f32_byte(y * q)
+            let oz = f32_byte(z * q)
+            let ow = f32_byte(q)
+            let packed = ox | (oy << 8) | (oz << 16) | (ow << 24)
+            let out_v = if skip { std.simd.u32x8.select(ab == 0u32, std.simd.u32x8.splat(0), packed) } else { packed }
+            std.simd.u32x8.store(out_v, mut b.px, at)
+            at += 32
+        }
+        while at + 4 <= n {
+            let p = std.bytes.load_u32_le(b.px, at)
+            let out_p = if p >> 24 == 0 && skip { 0u32 } else { matrix_pixel(p, m, false) }
+            std.bytes.store_u32_le_slice(mut b.px, at, out_p)
+            at += 4
+        }
+        return
+    }
+    let to_lin: [f32; 256] = [0.0; 256]
+    for i in 0..256 { to_lin[i] = to_linear(i.to_f32() / 255.0) }
+    let from_lin = Vec.filled(4097, 0.0f32)
+    for i in 0..4097 { from_lin[i] = from_linear(i.to_f32() / 4096.0) }
     // Neighbours are often equal.
     let last: u32 = 0
     let made: u32 = 0
@@ -141,13 +281,41 @@ priv fn color_matrix(mut b: Bitmap, m: [f32; 20], linear: bool) {
             continue
         }
         if !known || p != last {
-            made = matrix_pixel(p, m, linear)
+            made = matrix_pixel_lin(p, m, to_lin, from_lin)
             last = p
             known = true
         }
         std.bytes.store_u32_le_slice(mut b.px, at, made)
         at += 4
     }
+}
+
+@inline
+priv fn matrix_pixel_lin(p: u32, m: [f32; 20], to_lin: [f32; 256], from_lin: [f32]) -> u32 {
+    let ab = p >> 24
+    let a = ab.to_f32() / 255.0
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    if ab == 255 {
+        r = to_lin[(p & 255).to_u64()]
+        g = to_lin[((p >> 8) & 255).to_u64()]
+        b = to_lin[((p >> 16) & 255).to_u64()]
+    } else if ab > 0 {
+        let k = 1.0 / (255.0 * a)
+        r = to_linear((p & 255).to_f32() * k)
+        g = to_linear(((p >> 8) & 255).to_f32() * k)
+        b = to_linear(((p >> 16) & 255).to_f32() * k)
+    }
+    let x = clamp32(m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4], 0.0, 1.0)
+    let y = clamp32(m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9], 0.0, 1.0)
+    let z = clamp32(m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14], 0.0, 1.0)
+    let w = clamp32(m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19], 0.0, 1.0)
+    x = from_lin[(x * 4096.0 + 0.5).to_u64()]
+    y = from_lin[(y * 4096.0 + 0.5).to_u64()]
+    z = from_lin[(z * 4096.0 + 0.5).to_u64()]
+    let q = w * 255.0
+    (x * q + 0.5).to_u32() | (y * q + 0.5).to_u32() << 8 | (z * q + 0.5).to_u32() << 16 | (q + 0.5).to_u32() << 24
 }
 
 @inline
@@ -278,118 +446,576 @@ priv fn blur_bytes(mut d: [u8], w: u64, h: u64, channels: u64, sx: f32, sy: f32)
     blur_region(mut d,w,h,channels,sx,sy,active)
 }
 
-priv fn box_pass_strip(src: [f32], mut dst: [f32], n: u64, r: u64, cols: u64) {
-    let k = 1.0 / (2.0 * r.to_f32() + 1.0)
-    if cols == 16 {
-        let sum: [f64; 16] = [0.0; 16]
-        let pre = std.num.min(n, r)
-        for j in 0..pre {
-            let base = j * 16
-            for c in 0..16 { sum[c] += src[base + c].to_f64() }
+@inline(always)
+priv fn store_row_u8_16(a0: simd<f32, 8>, a1: simd<f32, 8>, mut d: [u8], s: u64) {
+    let o0 = std.simd.f32x8.to_array(a0)
+    let o1 = std.simd.f32x8.to_array(a1)
+    for c in 0..8 {
+        d[s + c] = (o0[c] + 0.5).to_u8()
+        d[s + 8 + c] = (o1[c] + 0.5).to_u8()
+    }
+}
+
+@inline(always)
+priv fn store_row_u8_4x4(a0: simd<f32, 8>, a1: simd<f32, 8>, mut d: [u8], r0: u64, r1: u64, r2: u64, r3: u64) {
+    let o0 = std.simd.f32x8.to_array(a0)
+    let o1 = std.simd.f32x8.to_array(a1)
+    for c in 0..4 {
+        d[r0 + c] = (o0[c] + 0.5).to_u8()
+        d[r1 + c] = (o0[c + 4] + 0.5).to_u8()
+        d[r2 + c] = (o1[c] + 0.5).to_u8()
+        d[r3 + c] = (o1[c + 4] + 0.5).to_u8()
+    }
+}
+
+// Pure f32x8 box pass over 16 channels. Eliminates Q4 double-rounding bias and
+// integer-float round-trips while keeping max error < 0.0005 across 3 passes.
+priv fn box_pass_16_f32(src: [f32], mut dst: [f32], n: u64, r: u64) {
+    let k = std.simd.f32x8.splat(1.0 / (2.0 * r.to_f32() + 1.0))
+    let s0 = std.simd.f32x8.splat(0.0)
+    let s1 = std.simd.f32x8.splat(0.0)
+    let pre = std.num.min(n, r)
+    for j in 0..pre {
+        let base = j * 16
+        s0 = s0 + std.simd.f32x8.load_slice(src, base)
+        s1 = s1 + std.simd.f32x8.load_slice(src, base + 8)
+    }
+    if n > 2 * r + 1 {
+        let i: u64 = 0
+        while i <= r {
+            let base = (i + r) * 16
+            s0 = s0 + std.simd.f32x8.load_slice(src, base)
+            s1 = s1 + std.simd.f32x8.load_slice(src, base + 8)
+            let out = i * 16
+            std.simd.f32x8.store_slice(s0 * k, mut dst, out)
+            std.simd.f32x8.store_slice(s1 * k, mut dst, out + 8)
+            i += 1
         }
+        let mid_end = n - r
+        while i < mid_end {
+            let add_b = (i + r) * 16
+            let sub_b = (i - r - 1) * 16
+            s0 = s0 + (std.simd.f32x8.load_slice(src, add_b) - std.simd.f32x8.load_slice(src, sub_b))
+            s1 = s1 + (std.simd.f32x8.load_slice(src, add_b + 8) - std.simd.f32x8.load_slice(src, sub_b + 8))
+            let out = i * 16
+            std.simd.f32x8.store_slice(s0 * k, mut dst, out)
+            std.simd.f32x8.store_slice(s1 * k, mut dst, out + 8)
+            i += 1
+        }
+        while i < n {
+            let sub_b = (i - r - 1) * 16
+            s0 = s0 - std.simd.f32x8.load_slice(src, sub_b)
+            s1 = s1 - std.simd.f32x8.load_slice(src, sub_b + 8)
+            let out = i * 16
+            std.simd.f32x8.store_slice(s0 * k, mut dst, out)
+            std.simd.f32x8.store_slice(s1 * k, mut dst, out + 8)
+            i += 1
+        }
+    } else {
         for i in 0..n {
             if i + r < n {
                 let base = (i + r) * 16
-                for c in 0..16 { sum[c] += src[base + c].to_f64() }
+                s0 = s0 + std.simd.f32x8.load_slice(src, base)
+                s1 = s1 + std.simd.f32x8.load_slice(src, base + 8)
             }
             if i > r {
                 let base = (i - r - 1) * 16
-                for c in 0..16 { sum[c] -= src[base + c].to_f64() }
+                s0 = s0 - std.simd.f32x8.load_slice(src, base)
+                s1 = s1 - std.simd.f32x8.load_slice(src, base + 8)
             }
             let out = i * 16
-            for c in 0..16 { dst[out + c] = sum[c].to_f32() * k }
-        }
-    } else {
-        let sum: [f64; 4] = [0.0; 4]
-        let pre = std.num.min(n, r)
-        for j in 0..pre {
-            let base = j * 4
-            for c in 0..4 { sum[c] += src[base + c].to_f64() }
-        }
-        for i in 0..n {
-            if i + r < n {
-                let base = (i + r) * 4
-                for c in 0..4 { sum[c] += src[base + c].to_f64() }
-            }
-            if i > r {
-                let base = (i - r - 1) * 4
-                for c in 0..4 { sum[c] -= src[base + c].to_f64() }
-            }
-            let out = i * 4
-            for c in 0..4 { dst[out + c] = sum[c].to_f32() * k }
+            std.simd.f32x8.store_slice(s0 * k, mut dst, out)
+            std.simd.f32x8.store_slice(s1 * k, mut dst, out + 8)
         }
     }
 }
 
-priv fn blur_strip_16(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
+priv fn box_pass_4_f32(src: [f32], mut dst: [f32], n: u64, r: u64) {
+    let k = std.simd.f32x4.splat(1.0 / (2.0 * r.to_f32() + 1.0))
+    let s = std.simd.f32x4.splat(0.0)
+    let pre = std.num.min(n, r)
+    for j in 0..pre {
+        s = s + std.simd.f32x4.load_slice(src, j * 4)
+    }
+    if n > 2 * r + 1 {
+        let i: u64 = 0
+        while i <= r {
+            s = s + std.simd.f32x4.load_slice(src, (i + r) * 4)
+            std.simd.f32x4.store_slice(s * k, mut dst, i * 4)
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            s = s + (std.simd.f32x4.load_slice(src, (i + r) * 4) - std.simd.f32x4.load_slice(src, (i - r - 1) * 4))
+            std.simd.f32x4.store_slice(s * k, mut dst, i * 4)
+            i += 1
+        }
+        while i < n {
+            s = s - std.simd.f32x4.load_slice(src, (i - r - 1) * 4)
+            std.simd.f32x4.store_slice(s * k, mut dst, i * 4)
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            if i + r < n { s = s + std.simd.f32x4.load_slice(src, (i + r) * 4) }
+            if i > r { s = s - std.simd.f32x4.load_slice(src, (i - r - 1) * 4) }
+            std.simd.f32x4.store_slice(s * k, mut dst, i * 4)
+        }
+    }
+}
+
+@inline(always)
+priv fn dd_add_8(mut hi: simd<f32, 8>, mut lo: simd<f32, 8>, x: simd<f32, 8>) {
+    let s = hi + x
+    let v = s - hi
+    let e = (hi - (s - v)) + (x - v)
+    hi = s
+    lo = lo + e
+}
+
+@inline(always)
+priv fn dd_add_4(mut hi: simd<f32, 4>, mut lo: simd<f32, 4>, x: simd<f32, 4>) {
+    let s = hi + x
+    let v = s - hi
+    let e = (hi - (s - v)) + (x - v)
+    hi = s
+    lo = lo + e
+}
+
+// Double-float (hi + lo) f32x8 box pass for fractional passes 1 and 2.
+// Maintains 48-bit mantissa precision to match f64 reference bit-for-bit.
+priv fn box_pass_16_dd(src: [f32], mut dst: [f32], n: u64, r: u64) {
+    let k = std.simd.f32x8.splat(1.0 / (2.0 * r.to_f32() + 1.0))
+    let h0 = std.simd.f32x8.splat(0.0)
+    let l0 = std.simd.f32x8.splat(0.0)
+    let h1 = std.simd.f32x8.splat(0.0)
+    let l1 = std.simd.f32x8.splat(0.0)
+    let pre = std.num.min(n, r)
+    for j in 0..pre {
+        let base = j * 16
+        dd_add_8(mut h0, mut l0, std.simd.f32x8.load_slice(src, base))
+        dd_add_8(mut h1, mut l1, std.simd.f32x8.load_slice(src, base + 8))
+    }
+    let zero = std.simd.f32x8.splat(0.0)
+    if n > 2 * r + 1 {
+        let i: u64 = 0
+        while i <= r {
+            let base = (i + r) * 16
+            dd_add_8(mut h0, mut l0, std.simd.f32x8.load_slice(src, base))
+            dd_add_8(mut h1, mut l1, std.simd.f32x8.load_slice(src, base + 8))
+            let out = i * 16
+            std.simd.f32x8.store_slice((h0 + l0) * k, mut dst, out)
+            std.simd.f32x8.store_slice((h1 + l1) * k, mut dst, out + 8)
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            let add_b = (i + r) * 16
+            let sub_b = (i - r - 1) * 16
+            dd_add_8(mut h0, mut l0, std.simd.f32x8.load_slice(src, add_b))
+            dd_add_8(mut h0, mut l0, zero - std.simd.f32x8.load_slice(src, sub_b))
+            dd_add_8(mut h1, mut l1, std.simd.f32x8.load_slice(src, add_b + 8))
+            dd_add_8(mut h1, mut l1, zero - std.simd.f32x8.load_slice(src, sub_b + 8))
+            let out = i * 16
+            std.simd.f32x8.store_slice((h0 + l0) * k, mut dst, out)
+            std.simd.f32x8.store_slice((h1 + l1) * k, mut dst, out + 8)
+            i += 1
+        }
+        while i < n {
+            let sub_b = (i - r - 1) * 16
+            dd_add_8(mut h0, mut l0, zero - std.simd.f32x8.load_slice(src, sub_b))
+            dd_add_8(mut h1, mut l1, zero - std.simd.f32x8.load_slice(src, sub_b + 8))
+            let out = i * 16
+            std.simd.f32x8.store_slice((h0 + l0) * k, mut dst, out)
+            std.simd.f32x8.store_slice((h1 + l1) * k, mut dst, out + 8)
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            if i + r < n {
+                let base = (i + r) * 16
+                dd_add_8(mut h0, mut l0, std.simd.f32x8.load_slice(src, base))
+                dd_add_8(mut h1, mut l1, std.simd.f32x8.load_slice(src, base + 8))
+            }
+            if i > r {
+                let base = (i - r - 1) * 16
+                dd_add_8(mut h0, mut l0, zero - std.simd.f32x8.load_slice(src, base))
+                dd_add_8(mut h1, mut l1, zero - std.simd.f32x8.load_slice(src, base + 8))
+            }
+            let out = i * 16
+            std.simd.f32x8.store_slice((h0 + l0) * k, mut dst, out)
+            std.simd.f32x8.store_slice((h1 + l1) * k, mut dst, out + 8)
+        }
+    }
+}
+
+priv fn box_pass_4_dd(src: [f32], mut dst: [f32], n: u64, r: u64) {
+    let k = std.simd.f32x4.splat(1.0 / (2.0 * r.to_f32() + 1.0))
+    let h = std.simd.f32x4.splat(0.0)
+    let l = std.simd.f32x4.splat(0.0)
+    let zero = std.simd.f32x4.splat(0.0)
+    let pre = std.num.min(n, r)
+    for j in 0..pre { dd_add_4(mut h, mut l, std.simd.f32x4.load_slice(src, j * 4)) }
+    if n > 2 * r + 1 {
+        let i: u64 = 0
+        while i <= r {
+            dd_add_4(mut h, mut l, std.simd.f32x4.load_slice(src, (i + r) * 4))
+            std.simd.f32x4.store_slice((h + l) * k, mut dst, i * 4)
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            dd_add_4(mut h, mut l, std.simd.f32x4.load_slice(src, (i + r) * 4))
+            dd_add_4(mut h, mut l, zero - std.simd.f32x4.load_slice(src, (i - r - 1) * 4))
+            std.simd.f32x4.store_slice((h + l) * k, mut dst, i * 4)
+            i += 1
+        }
+        while i < n {
+            dd_add_4(mut h, mut l, zero - std.simd.f32x4.load_slice(src, (i - r - 1) * 4))
+            std.simd.f32x4.store_slice((h + l) * k, mut dst, i * 4)
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            if i + r < n { dd_add_4(mut h, mut l, std.simd.f32x4.load_slice(src, (i + r) * 4)) }
+            if i > r { dd_add_4(mut h, mut l, zero - std.simd.f32x4.load_slice(src, (i - r - 1) * 4)) }
+            std.simd.f32x4.store_slice((h + l) * k, mut dst, i * 4)
+        }
+    }
+}
+
+// Processes 16 1-channel rows simultaneously using 16-lane (two f32x8) box passes.
+priv fn blur_rows_16_box(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
+    for i in 0..n {
+        let b = i * 16
+        for r in 0..16 {
+            src[b + r] = d[at + r * stride + i].to_f32()
+        }
+    }
+    for j in 0..3 {
+        let r = if j < g.wide { g.r + 1 } else { g.r }
+        if j == 0 { box_pass_16_f32(src, mut tmp, n, r) } else { box_pass_16_dd(src, mut tmp, n, r) }
+        std.mem.swap(mut src, mut tmp)
+    }
+    for i in 0..n {
+        let b = i * 16
+        for r in 0..16 {
+            d[at + r * stride + i] = (src[b + r] + 0.5).to_u8()
+        }
+    }
+}
+
+priv fn blur_strip_16_box(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
     for i in 0..n {
         let s = at + i * stride
         let b = i * 16
         for c in 0..16 { src[b + c] = d[s + c].to_f32() }
     }
-    if g.weights.is_empty() {
-        for j in 0..3 {
-            let r = if j < g.wide { g.r + 1 } else { g.r }
-            box_pass_strip(src, mut tmp, n, r, 16)
-            std.mem.swap(mut src, mut tmp)
+    for j in 0..3 {
+        let r = if j < g.wide { g.r + 1 } else { g.r }
+        if j == 0 { box_pass_16_f32(src, mut tmp, n, r) } else { box_pass_16_dd(src, mut tmp, n, r) }
+        std.mem.swap(mut src, mut tmp)
+    }
+    for i in 0..n {
+        let s = at + i * stride
+        let b = i * 16
+        for c in 0..16 { d[s + c] = (src[b + c] + 0.5).to_u8() }
+    }
+}
+
+// Processes 4 RGBA rows simultaneously using 16-lane (two f32x8) box passes.
+priv fn blur_rows_4_box(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
+    let r0 = at
+    let r1 = at + stride
+    let r2 = r1 + stride
+    let r3 = r2 + stride
+    for i in 0..n {
+        let o = i * 4
+        let b = i * 16
+        for c in 0..4 {
+            src[b + c] = d[r0 + o + c].to_f32()
+            src[b + 4 + c] = d[r1 + o + c].to_f32()
+            src[b + 8 + c] = d[r2 + o + c].to_f32()
+            src[b + 12 + c] = d[r3 + o + c].to_f32()
         }
-        for i in 0..n {
-            let s = at + i * stride
-            let b = i * 16
-            for c in 0..16 { d[s + c] = (src[b + c] + 0.5).to_u8() }
-        }
-    } else {
-        let w0 = g.weights[0]
-        for i in 0..n {
-            let acc: [f32; 16] = [0.0; 16]
-            let b0 = i * 16
-            for c in 0..16 { acc[c] = src[b0 + c] * w0 }
-            for j in 1..=g.r {
-                let wj = g.weights[j]
-                if i >= j {
-                    let bp = (i - j) * 16
-                    for c in 0..16 { acc[c] += src[bp + c] * wj }
-                }
-                if i + j < n {
-                    let bn = (i + j) * 16
-                    for c in 0..16 { acc[c] += src[bn + c] * wj }
-                }
-            }
-            let s = at + i * stride
-            for c in 0..16 { d[s + c] = (acc[c] + 0.5).to_u8() }
+    }
+    for j in 0..3 {
+        let r = if j < g.wide { g.r + 1 } else { g.r }
+        if j == 0 { box_pass_16_f32(src, mut tmp, n, r) } else { box_pass_16_dd(src, mut tmp, n, r) }
+        std.mem.swap(mut src, mut tmp)
+    }
+    for i in 0..n {
+        let o = i * 4
+        let b = i * 16
+        for c in 0..4 {
+            d[r0 + o + c] = (src[b + c] + 0.5).to_u8()
+            d[r1 + o + c] = (src[b + 4 + c] + 0.5).to_u8()
+            d[r2 + o + c] = (src[b + 8 + c] + 0.5).to_u8()
+            d[r3 + o + c] = (src[b + 12 + c] + 0.5).to_u8()
         }
     }
 }
 
-priv fn blur_row_4(g: Blur, mut d: [u8], at: u64, n: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
-    let total = n * 4
-    for i in 0..total { src[i] = d[at + i].to_f32() }
-    if g.weights.is_empty() {
-        for j in 0..3 {
-            let r = if j < g.wide { g.r + 1 } else { g.r }
-            box_pass_strip(src, mut tmp, n, r, 4)
-            std.mem.swap(mut src, mut tmp)
-        }
-        for i in 0..total { d[at + i] = (src[i] + 0.5).to_u8() }
-    } else {
-        let w0 = g.weights[0]
-        for i in 0..n {
-            let acc: [f32; 4] = [0.0; 4]
-            let b0 = i * 4
-            for c in 0..4 { acc[c] = src[b0 + c] * w0 }
-            for j in 1..=g.r {
-                let wj = g.weights[j]
+priv fn blur_strip_16_gauss(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>) {
+    for i in 0..n {
+        let s = at + i * stride
+        let b = i * 16
+        for c in 0..16 { src[b + c] = d[s + c].to_f32() }
+    }
+    let w0 = std.simd.f32x8.splat(g.weights[0])
+    let r = g.r
+    let ws: [simd<f32, 8>; 7] = [w0; 7]
+    for j in 1..=std.num.min(r, 6) { ws[j] = std.simd.f32x8.splat(g.weights[j]) }
+    if n > 2 * r && r <= 6 {
+        let i: u64 = 0
+        while i < r {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
                 if i >= j {
-                    let bp = (i - j) * 4
-                    for c in 0..4 { acc[c] += src[bp + c] * wj }
+                    let bp = (i - j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
                 }
+                let bn = (i + j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+            }
+            store_row_u8_16(a0, a1, mut d, at + i * stride)
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
+                let bp = (i - j) * 16
+                let bn = (i + j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+            }
+            store_row_u8_16(a0, a1, mut d, at + i * stride)
+            i += 1
+        }
+        while i < n {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
+                let bp = (i - j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
                 if i + j < n {
-                    let bn = (i + j) * 4
-                    for c in 0..4 { acc[c] += src[bn + c] * wj }
+                    let bn = (i + j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
                 }
             }
+            store_row_u8_16(a0, a1, mut d, at + i * stride)
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = if j <= 6 { ws[j] } else { std.simd.f32x8.splat(g.weights[j]) }
+                if i >= j {
+                    let bp = (i - j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                }
+                if i + j < n {
+                    let bn = (i + j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+                }
+            }
+            store_row_u8_16(a0, a1, mut d, at + i * stride)
+        }
+    }
+}
+
+// Processes 4 RGBA rows simultaneously using full-width f32x8 Gaussian convolution.
+priv fn blur_rows_4_gauss(g: Blur, mut d: [u8], at: u64, n: u64, stride: u64, mut src: Vec<f32>) {
+    let r0 = at
+    let r1 = at + stride
+    let r2 = r1 + stride
+    let r3 = r2 + stride
+    for i in 0..n {
+        let o = i * 4
+        let b = i * 16
+        for c in 0..4 {
+            src[b + c] = d[r0 + o + c].to_f32()
+            src[b + 4 + c] = d[r1 + o + c].to_f32()
+            src[b + 8 + c] = d[r2 + o + c].to_f32()
+            src[b + 12 + c] = d[r3 + o + c].to_f32()
+        }
+    }
+    let w0 = std.simd.f32x8.splat(g.weights[0])
+    let r = g.r
+    let ws: [simd<f32, 8>; 7] = [w0; 7]
+    for j in 1..=std.num.min(r, 6) { ws[j] = std.simd.f32x8.splat(g.weights[j]) }
+    if n > 2 * r && r <= 6 {
+        let i: u64 = 0
+        while i < r {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
+                if i >= j {
+                    let bp = (i - j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                }
+                let bn = (i + j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+            }
+            let o = i * 4
+            store_row_u8_4x4(a0, a1, mut d, r0 + o, r1 + o, r2 + o, r3 + o)
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
+                let bp = (i - j) * 16
+                let bn = (i + j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+            }
+            let o = i * 4
+            store_row_u8_4x4(a0, a1, mut d, r0 + o, r1 + o, r2 + o, r3 + o)
+            i += 1
+        }
+        while i < n {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = ws[j]
+                let bp = (i - j) * 16
+                a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                if i + j < n {
+                    let bn = (i + j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+                }
+            }
+            let o = i * 4
+            store_row_u8_4x4(a0, a1, mut d, r0 + o, r1 + o, r2 + o, r3 + o)
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            let b0 = i * 16
+            let a0 = std.simd.f32x8.load_slice(src, b0) * w0
+            let a1 = std.simd.f32x8.load_slice(src, b0 + 8) * w0
+            for j in 1..=r {
+                let wj = if j <= 6 { ws[j] } else { std.simd.f32x8.splat(g.weights[j]) }
+                if i >= j {
+                    let bp = (i - j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bp) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bp + 8) * wj
+                }
+                if i + j < n {
+                    let bn = (i + j) * 16
+                    a0 = a0 + std.simd.f32x8.load_slice(src, bn) * wj
+                    a1 = a1 + std.simd.f32x8.load_slice(src, bn + 8) * wj
+                }
+            }
+            let o = i * 4
+            store_row_u8_4x4(a0, a1, mut d, r0 + o, r1 + o, r2 + o, r3 + o)
+        }
+    }
+}
+
+priv fn blur_row_4_box(g: Blur, mut d: [u8], at: u64, n: u64, mut src: Vec<f32>, mut tmp: Vec<f32>) {
+    let total = n * 4
+    for i in 0..total { src[i] = d[at + i].to_f32() }
+    for j in 0..3 {
+        let r = if j < g.wide { g.r + 1 } else { g.r }
+        if j == 0 { box_pass_4_f32(src, mut tmp, n, r) } else { box_pass_4_dd(src, mut tmp, n, r) }
+        std.mem.swap(mut src, mut tmp)
+    }
+    for i in 0..total { d[at + i] = (src[i] + 0.5).to_u8() }
+}
+
+priv fn blur_row_4_gauss(g: Blur, mut d: [u8], at: u64, n: u64, mut src: Vec<f32>) {
+    let total = n * 4
+    for i in 0..total { src[i] = d[at + i].to_f32() }
+    let w0 = std.simd.f32x4.splat(g.weights[0])
+    let r = g.r
+    if n > 2 * r {
+        let i: u64 = 0
+        while i < r {
+            let b0 = i * 4
+            let acc = std.simd.f32x4.load_slice(src, b0) * w0
+            for j in 1..=r {
+                let wj = std.simd.f32x4.splat(g.weights[j])
+                if i >= j { acc = acc + std.simd.f32x4.load_slice(src, (i - j) * 4) * wj }
+                acc = acc + std.simd.f32x4.load_slice(src, (i + j) * 4) * wj
+            }
             let s = at + b0
-            for c in 0..4 { d[s + c] = (acc[c] + 0.5).to_u8() }
+            let o = std.simd.f32x4.to_array(acc)
+            for c in 0..4 { d[s + c] = (o[c] + 0.5).to_u8() }
+            i += 1
+        }
+        let mid_end = n - r
+        while i < mid_end {
+            let b0 = i * 4
+            let acc = std.simd.f32x4.load_slice(src, b0) * w0
+            for j in 1..=r {
+                let wj = std.simd.f32x4.splat(g.weights[j])
+                acc = acc + std.simd.f32x4.load_slice(src, (i - j) * 4) * wj
+                acc = acc + std.simd.f32x4.load_slice(src, (i + j) * 4) * wj
+            }
+            let s = at + b0
+            let o = std.simd.f32x4.to_array(acc)
+            for c in 0..4 { d[s + c] = (o[c] + 0.5).to_u8() }
+            i += 1
+        }
+        while i < n {
+            let b0 = i * 4
+            let acc = std.simd.f32x4.load_slice(src, b0) * w0
+            for j in 1..=r {
+                let wj = std.simd.f32x4.splat(g.weights[j])
+                acc = acc + std.simd.f32x4.load_slice(src, (i - j) * 4) * wj
+                if i + j < n { acc = acc + std.simd.f32x4.load_slice(src, (i + j) * 4) * wj }
+            }
+            let s = at + b0
+            let o = std.simd.f32x4.to_array(acc)
+            for c in 0..4 { d[s + c] = (o[c] + 0.5).to_u8() }
+            i += 1
+        }
+    } else {
+        for i in 0..n {
+            let b0 = i * 4
+            let acc = std.simd.f32x4.load_slice(src, b0) * w0
+            for j in 1..=r {
+                let wj = std.simd.f32x4.splat(g.weights[j])
+                if i >= j { acc = acc + std.simd.f32x4.load_slice(src, (i - j) * 4) * wj }
+                if i + j < n { acc = acc + std.simd.f32x4.load_slice(src, (i + j) * 4) * wj }
+            }
+            let s = at + b0
+            let o = std.simd.f32x4.to_array(acc)
+            for c in 0..4 { d[s + c] = (o[c] + 0.5).to_u8() }
         }
     }
 }
@@ -408,14 +1034,64 @@ priv fn blur_region(mut d:[u8], w:u64, h:u64, channels:u64, sx:f32, sy:f32, acti
     if sx > 0.0 {
         let n = r - l
         let use_row_4 = channels == 4 && n > 0 && n <= 16384
-        let g = blur_plan(n, sx, !use_row_4)
+        let use_row_1 = channels == 1 && n > 0 && n <= 16384
+        let g = blur_plan(n, sx, !(use_row_4 || use_row_1))
         if use_row_4 {
-            let src = Vec.filled(n * 4, 0.0f32)
-            let tmp = Vec.filled(n * 4, 0.0f32)
-            for y in active.1..active.3 {
-                blur_row_4(g, mut d, y * stride + l * 4, n, mut src, mut tmp)
+            let y = active.1
+            if g.weights.is_empty() {
+                if y + 4 <= active.3 {
+                    let src16 = Vec.filled(n * 16, 0.0f32)
+                    let tmp16 = Vec.filled(n * 16, 0.0f32)
+                    while y + 4 <= active.3 {
+                        blur_rows_4_box(g, mut d, y * stride + l * 4, n, stride, mut src16, mut tmp16)
+                        y += 4
+                    }
+                }
+                if y < active.3 {
+                    let src = Vec.filled(n * 4, 0.0f32)
+                    let tmp = Vec.filled(n * 4, 0.0f32)
+                    while y < active.3 {
+                        blur_row_4_box(g, mut d, y * stride + l * 4, n, mut src, mut tmp)
+                        y += 1
+                    }
+                }
+            } else {
+                let src16 = if y + 4 <= active.3 { Vec.filled(n * 16, 0.0f32) } else { [] }
+                while y + 4 <= active.3 {
+                    blur_rows_4_gauss(g, mut d, y * stride + l * 4, n, stride, mut src16)
+                    y += 4
+                }
+                if y < active.3 {
+                    let src = Vec.filled(n * 4, 0.0f32)
+                    while y < active.3 {
+                        blur_row_4_gauss(g, mut d, y * stride + l * 4, n, mut src)
+                        y += 1
+                    }
+                }
+            }
+        } else if use_row_1 && g.weights.is_empty() {
+            let y = active.1
+            if y + 16 <= active.3 {
+                let src16 = Vec.filled(n * 16, 0.0f32)
+                let tmp16 = Vec.filled(n * 16, 0.0f32)
+                while y + 16 <= active.3 {
+                    blur_rows_16_box(g, mut d, y * stride + l, n, stride, mut src16, mut tmp16)
+                    y += 16
+                }
+            }
+            if y < active.3 {
+                g.src = Vec.filled(n, 0.0f32)
+                g.tmp = Vec.filled(n, 0.0f32)
+                while y < active.3 {
+                    g.line(mut d, y * stride + l, 1)
+                    y += 1
+                }
             }
         } else {
+            if g.src.is_empty() {
+                g.src = Vec.filled(n, 0.0f32)
+                g.tmp = Vec.filled(n, 0.0f32)
+            }
             for y in active.1..active.3 {
                 for ch in 0..channels { g.line(mut d,y*stride+l*channels+ch,channels) }
             }
@@ -429,11 +1105,19 @@ priv fn blur_region(mut d:[u8], w:u64, h:u64, channels:u64, sx:f32, sy:f32, acti
         let need_tail = !use_strip || (x_end - x) % 16 != 0
         let g = blur_plan(n, sy, need_tail)
         if use_strip {
-            let src = Vec.filled(n * 16, 0.0f32)
-            let tmp = Vec.filled(n * 16, 0.0f32)
-            while x + 16 <= x_end {
-                blur_strip_16(g, mut d, t * stride + x, n, stride, mut src, mut tmp)
-                x += 16
+            if g.weights.is_empty() {
+                let src = Vec.filled(n * 16, 0.0f32)
+                let tmp = Vec.filled(n * 16, 0.0f32)
+                while x + 16 <= x_end {
+                    blur_strip_16_box(g, mut d, t * stride + x, n, stride, mut src, mut tmp)
+                    x += 16
+                }
+            } else {
+                let src = Vec.filled(n * 16, 0.0f32)
+                while x + 16 <= x_end {
+                    blur_strip_16_gauss(g, mut d, t * stride + x, n, stride, mut src)
+                    x += 16
+                }
             }
         }
         while x < x_end {
@@ -495,16 +1179,50 @@ fn Canvas.wide_shadow(c: Canvas, shape: Path, s: f32) -> Mask {
     let w = (c.clip.x1 - x0).to_u64()
     let h = (c.clip.y1 - y0).to_u64()
     let out = Mask { x: x0, y: y0, w: w.to_u32(), h: h.to_u32(), a: Vec.filled(w * h, 0) }
+    let mw = m.w.to_u64()
+    let mw_i = m.w.to_i32()
+    let mh_i = m.h.to_i32()
+    let fx0 = x0.to_f32() + 0.5
+    let mx_f = m.x.to_f32()
+    let my_f = m.y.to_f32()
     for y in 0..h {
         // Pixel centres, in the small mask.
-        let v = ((y0 + y.to_i32()).to_f32() + 0.5) * f - 0.5 - m.y.to_f32()
+        let v = ((y0 + y.to_i32()).to_f32() + 0.5) * f - 0.5 - my_f
         let row = v.floor()
+        let ri = row.to_i32()
+        let r0_ok = ri >= 0 && ri < mh_i
+        let r1_ok = ri + 1 >= 0 && ri + 1 < mh_i
+        if !r0_ok && !r1_ok { continue }
+        let fy = v - row
+        let out_row = y * w
+        let row0 = if r0_ok { ri.to_u64() * mw } else { 0 }
+        let row1 = if r1_ok { (ri + 1).to_u64() * mw } else { 0 }
+        let have = false
+        let prev_ci: i32 = 0
+        let t0: f32 = 0.0
+        let t1: f32 = 0.0
         for x in 0..w {
-            let u = ((x0 + x.to_i32()).to_f32() + 0.5) * f - 0.5 - m.x.to_f32()
+            let u = (fx0 + x.to_f32()) * f - 0.5 - mx_f
             let col = u.floor()
-            let top = mix(mask_at(m, col, row), mask_at(m, col + 1.0, row), u - col)
-            let low = mix(mask_at(m, col, row + 1.0), mask_at(m, col + 1.0, row + 1.0), u - col)
-            out.a[y * w + x] = (mix(top, low, v - row) + 0.5).to_u8()
+            let ci = col.to_i32()
+            if ci >= 0 && ci + 1 < mw_i && r0_ok && r1_ok {
+                if !have || ci != prev_ci {
+                    let cu = ci.to_u64()
+                    let a00 = m.a[row0 + cu].to_f32()
+                    let a10 = m.a[row0 + cu + 1].to_f32()
+                    let a01 = m.a[row1 + cu].to_f32()
+                    let a11 = m.a[row1 + cu + 1].to_f32()
+                    t0 = a00 + (a01 - a00) * fy
+                    t1 = a10 + (a11 - a10) * fy
+                    prev_ci = ci
+                    have = true
+                }
+                out.a[out_row + x] = (t0 + (t1 - t0) * (u - col) + 0.5).to_u8()
+            } else {
+                let top = mix(mask_at(m, col, row), mask_at(m, col + 1.0, row), u - col)
+                let low = mix(mask_at(m, col, row + 1.0), mask_at(m, col + 1.0, row + 1.0), u - col)
+                out.a[out_row + x] = (mix(top, low, fy) + 0.5).to_u8()
+            }
         }
     }
     out

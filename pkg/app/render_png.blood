@@ -142,26 +142,53 @@ priv fn TallPng.block(mut t: TallPng) {
 }
 
 /// Whole rows of RGBA, top to bottom.
+@overflow(wrap)
 pub fn TallPng.rows(mut t: TallPng, px: [u8]) {
     let stride = t.w.to_u64() * 4
-    t.raw.clear()
-    let y: u64 = 0
-    while y + stride <= px.len() {
-        let row = px[y..y + stride]
-        t.raw.push(0)
-        if t.rgba { t.raw.push_bytes(row) } else {
+    let rows = px.len() / stride
+    let row_bytes = t.w.to_u64() * 3 + 1
+    if t.rgba {
+        t.raw.clear()
+        let y: u64 = 0
+        while y + stride <= px.len() {
+            t.raw.push(0)
+            t.raw.push_bytes(px[y..y + stride])
+            y += stride
+        }
+    } else {
+        let need = rows * row_bytes
+        if t.raw.len() != need { t.raw = Vec.zeroed_u8(need) }
+        let dst = t.raw.view_of_mut()
+        let rgb = std.simd.u8x16.from_array([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0])
+        for r in 0..rows {
+            let src_base = r * stride
+            let at = r * row_bytes
+            dst[at] = 0
+            at += 1
             let i: u64 = 0
+            while i + 24 <= stride {
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(px, src_base + i), rgb), mut dst, at)
+                i += 16
+                at += 12
+            }
             while i < stride {
-                t.raw.push(row[i])
-                t.raw.push(row[i + 1])
-                t.raw.push(row[i + 2])
+                dst[at] = px[src_base + i]
+                dst[at + 1] = px[src_base + i + 1]
+                dst[at + 2] = px[src_base + i + 2]
+                at += 3
                 i += 4
             }
         }
-        y += stride
     }
     t.adler = std.compress.deflate.adler32_from(t.adler, t.raw)
-    for i in 0..TALL_HASH { t.heads[i] = 0 }
+    let hv = t.heads.view_of_mut()
+    let zero8 = std.simd.u32x8.splat(0)
+    let hi: u64 = 0
+    while hi + 8 <= TALL_HASH {
+        std.simd.u32x8.store_slice(zero8, mut hv, hi)
+        hi += 8
+    }
+    while hi < TALL_HASH { hv[hi] = 0; hi += 1 }
     t.tokens.clear()
     let b: [u8] = t.raw
     let n = b.len()
@@ -175,7 +202,11 @@ pub fn TallPng.rows(mut t: TallPng, px: [u8]) {
         if seen > 0 && i + 1 - seen <= TALL_REACH {
             let at = seen - 1
             let most = std.num.min(258, n - i)
-            while len + 8 <= most && std.bytes.load_u64_le(b, at + len) == std.bytes.load_u64_le(b, i + len) { len += 8 }
+            while len + 8 <= most {
+                let diff = std.bytes.load_u64_le(b, at + len) ^ std.bytes.load_u64_le(b, i + len)
+                if diff != 0 { len += diff.trailing_zeros() / 8; break }
+                len += 8
+            }
             while len < most && b[at + len] == b[i + len] { len += 1 }
             if len >= 4 {
                 t.tokens.push(MATCH | ((len - 3) << 16 | (i - at - 1)).to_u32())

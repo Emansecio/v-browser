@@ -199,6 +199,9 @@ fn shade_row(s: Shader, x: i32, y: i32, n: u64, mut out: [u8]) {
     let bg = splat8(s.b[0].g)
     let bb = splat8(s.b[0].b)
     let ba = splat8(s.b[0].a)
+    let p0_v = splat8(s.p0)
+    let p1_v = splat8(s.p1)
+    let one = splat8(1.0)
     while at < n {
         let o = at.to_f32()
         let vx = splat8(gx + o * s.inv.a) + sx
@@ -206,9 +209,12 @@ fn shade_row(s: Shader, x: i32, y: i32, n: u64, mut out: [u8]) {
         // Pixels outside a cone get NaN, which comes out transparent.
         let t = match s.kind {
             .Linear => vx
-            .Circles => vsqrt(vx * vx + vy * vy) * splat8(s.p0) + splat8(s.p1)
+            .Circles => vsqrt(vx * vx + vy * vy) * p0_v + p1_v
             .Cone => cone8(vx, vy, s.p0, s.p1, s.p2)
-            _ => fract8(unit_angle(vx, vy))
+            _ => {
+                let a = unit_angle(vx, vy)
+                sel(a >= one, a - one, a)
+            }
         }
         let t = match s.spread {
             .Pad => t
@@ -308,18 +314,25 @@ priv fn interval(at: Vec<f32>, t: f32) -> u64 {
     lo
 }
 
+priv const DITHER_M: [f32; 128] = [
+    0.0, 48.0, 12.0, 60.0, 3.0, 51.0, 15.0, 63.0, 0.0, 48.0, 12.0, 60.0, 3.0, 51.0, 15.0, 63.0
+    32.0, 16.0, 44.0, 28.0, 35.0, 19.0, 47.0, 31.0, 32.0, 16.0, 44.0, 28.0, 35.0, 19.0, 47.0, 31.0
+    8.0, 56.0, 4.0, 52.0, 11.0, 59.0, 7.0, 55.0, 8.0, 56.0, 4.0, 52.0, 11.0, 59.0, 7.0, 55.0
+    40.0, 24.0, 36.0, 20.0, 43.0, 27.0, 39.0, 23.0, 40.0, 24.0, 36.0, 20.0, 43.0, 27.0, 39.0, 23.0
+    2.0, 50.0, 14.0, 62.0, 1.0, 49.0, 13.0, 61.0, 2.0, 50.0, 14.0, 62.0, 1.0, 49.0, 13.0, 61.0
+    34.0, 18.0, 46.0, 30.0, 33.0, 17.0, 45.0, 29.0, 34.0, 18.0, 46.0, 30.0, 33.0, 17.0, 45.0, 29.0
+    10.0, 58.0, 6.0, 54.0, 9.0, 57.0, 5.0, 53.0, 10.0, 58.0, 6.0, 54.0, 9.0, 57.0, 5.0, 53.0
+    42.0, 26.0, 38.0, 22.0, 41.0, 25.0, 37.0, 21.0, 42.0, 26.0, 38.0, 22.0, 41.0, 25.0, 37.0, 21.0
+]
+
 /// Skia's 8x8 ordered dither, less than half a level either way, for the eight pixels from `x`.
+@inline(always)
 @overflow(wrap)
 priv fn dither8(x: u32, y: u32) -> simd<f32, 8> {
-    let v: [f32; 8] = [0.0; 8]
-    for i in 0..8 {
-        let ix: u64 = i
-        let a = x + ix.to_u32()
-        let b = y ^ a
-        let m = ((b & 1) << 5) | ((a & 1) << 4) | ((b & 2) << 2) | ((a & 2) << 1) | ((b & 4) >> 1) | ((a & 4) >> 2)
-        v[ix] = (m.to_f32() * (2.0 / 128.0) - 63.0 / 128.0) * (1.0 / 255.0)
-    }
-    std.simd.f32x8.from_array(v)
+    let d0 = std.simd.f32x8.splat((2.0 / 128.0) * (1.0 / 255.0))
+    let d1 = std.simd.f32x8.splat((0.0 - 63.0 / 128.0) * (1.0 / 255.0))
+    let off = ((y & 7) * 16 + (x & 7)).to_u64()
+    std.simd.f32x8.fma(std.simd.f32x8.load_slice(DITHER_M, off), d0, d1)
 }
 
 @inline(always)

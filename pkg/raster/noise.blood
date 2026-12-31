@@ -138,7 +138,7 @@ priv fn whole_cycles(f: f32, len: f32) -> f32 {
 
 /// `x`, `y`: where the bitmap's corner is on the canvas.
 fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
-    for i in 0..b.px.len() { b.px[i] = 0 }
+    fill_span(mut b.px, 0)
     if n.octaves == 0 && !n.fractal || n.within.is_empty() || !finite2(n.fx, n.fy) { return }
     let g = grain(n.seed)
     let fx = n.fx
@@ -155,7 +155,7 @@ fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
         first = .Some(Wrap { w, h, x: to_px(n.within.x * fx) + 4096 + w, y: to_px(n.within.y * fy) + 4096 + h })
     }
     // Light to bytes, fine enough for the darkest steps.
-    let tone: Vec<f32> = []
+    let tone: Vec<f32> = Vec.with_capacity(4097)
     for i in 0..4097 {
         let v = i.to_f32() / 4096.0
         tone.push(if n.linear { from_linear(v) } else { v })
@@ -163,32 +163,56 @@ fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
     let x1 = n.within.x + n.within.w
     let y1 = n.within.y + n.within.h
     let octaves = imin(n.octaves.to_i32(), 10)
+    let dx_p = n.inv.a
+    let dy_p = n.inv.b
+    let q_off_x = 0.5 * (n.inv.a + n.inv.c)
+    let q_off_y = 0.5 * (n.inv.b + n.inv.d)
     let at: u64 = 0
     for row in 0..b.h.to_i32() {
+        let p0 = n.inv.apply(x.to_f32() + 0.5, (y + row).to_f32() + 0.5)
+        let px = p0.x
+        let py = p0.y
         for col in 0..b.w.to_i32() {
-            let px = (x + col).to_f32()
-            let py = (y + row).to_f32()
-            let p = n.inv.apply(px + 0.5, py + 0.5)
-            if p.x < n.within.x || p.y < n.within.y || p.x >= x1 || p.y >= y1 { at += 4; continue }
+            if px < n.within.x || py < n.within.y || px >= x1 || py >= y1 {
+                px += dx_p
+                py += dy_p
+                at += 4
+                continue
+            }
             // Where browsers take the first sample.
-            let q = n.inv.apply(px + 1.0, py + 1.0)
-            let u = q.x * fx
-            let v = q.y * fy
-            let sum: [f32; 4] = [0.0; 4]
+            let u = (px + q_off_x) * fx
+            let v = (py + q_off_y) * fy
+            let s0: f32 = 0.0
+            let s1: f32 = 0.0
+            let s2: f32 = 0.0
+            let s3: f32 = 0.0
             let k: f32 = 1.0
             let wrap = first
             for _ in 0..octaves {
                 let o = noise_at(g, u, v, wrap)
-                for c in 0..4 { sum[c] += if n.fractal { o[c] * k } else { std.f32.abs(o[c]) * k } }
+                if n.fractal {
+                    s0 += o[0] * k; s1 += o[1] * k; s2 += o[2] * k; s3 += o[3] * k
+                } else {
+                    s0 += std.f32.abs(o[0]) * k; s1 += std.f32.abs(o[1]) * k
+                    s2 += std.f32.abs(o[2]) * k; s3 += std.f32.abs(o[3]) * k
+                }
                 u *= 2.0
                 v *= 2.0
                 k *= 0.5
                 if wrap is .Some(s) { wrap = .Some(Wrap { w: s.w * 2, h: s.h * 2, x: s.x * 2 - 4096, y: s.y * 2 - 4096 }) }
             }
-            if n.fractal { for c in 0..4 { sum[c] = (sum[c] + 1.0) * 0.5 } }
-            let a = clamp32(sum[3], 0.0, 1.0)
-            for c in 0..3 { b.px[at + c] = (tone[(clamp32(sum[c], 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * a * 255.0 + 0.5).to_u8() }
-            b.px[at + 3] = (a * 255.0 + 0.5).to_u8()
+            if n.fractal {
+                s0 = (s0 + 1.0) * 0.5; s1 = (s1 + 1.0) * 0.5
+                s2 = (s2 + 1.0) * 0.5; s3 = (s3 + 1.0) * 0.5
+            }
+            let a = clamp32(s3, 0.0, 1.0)
+            let aq = a * 255.0
+            b.px[at] = (tone[(clamp32(s0, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+            b.px[at + 1] = (tone[(clamp32(s1, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+            b.px[at + 2] = (tone[(clamp32(s2, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+            b.px[at + 3] = (aq + 0.5).to_u8()
+            px += dx_p
+            py += dy_p
             at += 4
         }
     }

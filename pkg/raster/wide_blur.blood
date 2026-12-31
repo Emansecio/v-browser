@@ -4,21 +4,73 @@
 /// by treating the last partial cell as padded with transparent black.
 namespace raster
 
+@overflow(wrap)
 priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
     let dst = Bitmap.new((b.w+k-1)/k,(b.h+k-1)/k)
     let mask:u32 = 0x00ff00ff
+    let mask64:u64 = 0x00ff00ff00ff00ff
     let shift = (k*k).trailing_zeros()
     let bias = (k*k/2)*0x00010001
+    let full_w = b.w / k
+    let full_h = b.h / k
+    let bw = b.w.to_u64()
+    let stride = bw * 4
+    let dw = dst.w.to_u64()
+    let dstride = dw * 4
+    if k == 2 {
+        for y in 0..full_h.to_u64() {
+            let r0 = y * 2 * stride
+            let r1 = r0 + stride
+            let out_r = y * dstride
+            for x in 0..full_w.to_u64() {
+                let o = x * 8
+                let a = std.bytes.load_u64_le(b.px, r0 + o)
+                let z = std.bytes.load_u64_le(b.px, r1 + o)
+                let rb = (a & mask64) + (z & mask64) + 0x0002_0002
+                let ga = ((a >> 8) & mask64) + ((z >> 8) & mask64) + 0x0002_0002
+                let r = ((rb + (rb >> 32)) >> 2) & mask64
+                let g = ((ga + (ga >> 32)) >> 2) & mask64
+                std.bytes.store_u32_le_slice(mut dst.px, out_r + x * 4, (r | (g << 8)).to_u32())
+            }
+        }
+    } else if k == 4 || k == 8 || k == 16 {
+        let ku = k.to_u64()
+        let bias64 = bias.to_u64()
+        for y in 0..full_h.to_u64() {
+            let y0 = y * ku
+            let out_r = y * dstride
+            for x in 0..full_w.to_u64() {
+                let ox = x * ku * 4
+                let rb = bias64
+                let ga = bias64
+                for j in 0..ku {
+                    let base = (y0 + j) * stride + ox
+                    let i: u64 = 0
+                    while i < ku * 4 {
+                        let pair = std.bytes.load_u64_le(b.px, base + i)
+                        let prb = pair & mask64
+                        let pga = (pair >> 8) & mask64
+                        rb += prb + (prb >> 32)
+                        ga += pga + (pga >> 32)
+                        i += 8
+                    }
+                }
+                let pix = (((rb >> shift).to_u32()) & mask) | ((((ga >> shift).to_u32()) & mask) << 8)
+                std.bytes.store_u32_le_slice(mut dst.px, out_r + x * 4, pix)
+            }
+        }
+    }
+    // Partial right/bottom edges (or non-power-of-two k).
+    let edge_y_start = if k == 2 || k == 4 || k == 8 || k == 16 { full_h } else { 0 }
     for y in 0..dst.h {
         let y1 = std.num.min(b.h,y*k+k)
-        for x in 0..dst.w {
+        let x_start = if y < edge_y_start { full_w } else { 0 }
+        for x in x_start..dst.w {
             let x1 = std.num.min(b.w,x*k+k)
-            // k <= 16: even a full white tile plus bias fits in
-            // each 16-bit lane without carrying into its neighbor.
             let rb = bias
             let ga = bias
             for j in y*k..y1 {
-                let row = j.to_u64()*b.w.to_u64()
+                let row = j.to_u64()*bw
                 for i in x*k..x1 {
                     let p = std.bytes.load_u32_le(b.px,(row+i.to_u64())*4)
                     rb += p & mask
@@ -26,10 +78,136 @@ priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
                 }
             }
             let pix = ((rb >> shift) & mask) | (((ga >> shift) & mask) << 8)
-            std.bytes.store_u32_le_slice(mut dst.px,(y.to_u64()*dst.w.to_u64()+x.to_u64())*4,pix)
+            std.bytes.store_u32_le_slice(mut dst.px,(y.to_u64()*dw+x.to_u64())*4,pix)
         }
     }
     move dst
+}
+
+@overflow(wrap)
+priv fn mix_px_wb(a: u32, b: u32, t: u32) -> u32 {
+    let s = 256 - t
+    let rb = (((a & 0x00FF_00FF) * s + (b & 0x00FF_00FF) * t + 0x0080_0080) >> 8) & 0x00FF_00FF
+    let ga = (((a >> 8) & 0x00FF_00FF) * s + ((b >> 8) & 0x00FF_00FF) * t + 0x0080_0080) & 0xFF00_FF00
+    rb | ga
+}
+
+@overflow(wrap)
+priv fn upscale_smooth_pow2(sm: Bitmap, k: u32, dw: u32, dh: u32) -> Bitmap {
+    let out = Bitmap.new(dw, dh)
+    let sw = sm.w.to_u64()
+    let sh = sm.h.to_u64()
+    let sstride = sw * 4
+    let dstride = dw.to_u64() * 4
+    let half = (k / 2).to_i32()
+    let kw = k.to_u64()
+    let step_w = 256 / k
+    let vcol = Vec.filled(sw, 0u32)
+    let prev_iy: i32 = -999
+    let prev_wy: u32 = 999
+    let dw_u = dw.to_u64()
+    let max_ix = sm.w.to_i32() - 1
+    let max_iy = sm.h.to_i32() - 1
+    let x_mid_start = std.num.min(dw_u, (k / 2).to_u64())
+    let x_mid_end = if dw_u > (k / 2).to_u64() && sw >= 2 {
+        std.num.min(dw_u, ((sw - 1) * kw + (k / 2).to_u64()))
+    } else { x_mid_start }
+    for dy in 0..dh {
+        let num_y = (dy.to_i32() - half)
+        let iy = if num_y >= 0 { num_y / k.to_i32() } else { (num_y - k.to_i32() + 1) / k.to_i32() }
+        let rem_y = num_y - iy * k.to_i32()
+        let wy = ((rem_y * 2 + 1).to_u32() * 128) / k
+        let y0 = imax(0, imin(max_iy, iy)).to_u32().to_u64()
+        let y1 = imax(0, imin(max_iy, iy + 1)).to_u32().to_u64()
+        if iy != prev_iy || wy != prev_wy {
+            let r0 = y0 * sstride
+            let r1 = y1 * sstride
+            if y0 == y1 {
+                for sx in 0..sw { vcol[sx] = std.bytes.load_u32_le(sm.px, r0 + sx * 4) }
+            } else if k == 2 && (wy == 64 || wy == 192) {
+                let m: u32 = 0x00FF_00FF
+                let is_hi = wy == 192
+                for sx in 0..sw {
+                    let a = std.bytes.load_u32_le(sm.px, r0 + sx * 4)
+                    let c = std.bytes.load_u32_le(sm.px, r1 + sx * 4)
+                    let lo = if is_hi { a } else { c }
+                    let hi = if is_hi { c } else { a }
+                    let rb = ((hi & m) * 3 + (lo & m) + 0x0002_0002) >> 2
+                    let ga = (((hi >> 8) & m) * 3 + ((lo >> 8) & m) + 0x0002_0002) >> 2
+                    vcol[sx] = (rb & m) | ((ga & m) << 8)
+                }
+            } else {
+                for sx in 0..sw {
+                    let a = std.bytes.load_u32_le(sm.px, r0 + sx * 4)
+                    let c = std.bytes.load_u32_le(sm.px, r1 + sx * 4)
+                    vcol[sx] = mix_px_wb(a, c, wy)
+                }
+            }
+            prev_iy = iy
+            prev_wy = wy
+        }
+        let drow = dy.to_u64() * dstride
+        // Left clamped border (samples column 0).
+        let c0 = vcol[0]
+        for dx in 0..x_mid_start {
+            std.bytes.store_u32_le_slice(mut out.px, drow + dx * 4, c0)
+        }
+        // Branchless interior: each source pair (cl, cr) generates k output pixels.
+        let dx = x_mid_start
+        if k == 2 {
+            let m: u32 = 0x00FF_00FF
+            let sx: u64 = 0
+            let cl = vcol[0]
+            let cl_rb = cl & m
+            let cl_ga = (cl >> 8) & m
+            while dx + 2 <= x_mid_end {
+                let cr = vcol[sx + 1]
+                let cr_rb = cr & m
+                let cr_ga = (cr >> 8) & m
+                let sum_rb = cl_rb + cr_rb + 0x0002_0002
+                let sum_ga = cl_ga + cr_ga + 0x0002_0002
+                let p0_rb = ((sum_rb + (cl_rb << 1)) >> 2) & m
+                let p0_ga = ((sum_ga + (cl_ga << 1)) >> 2) & m
+                let p1_rb = ((sum_rb + (cr_rb << 1)) >> 2) & m
+                let p1_ga = ((sum_ga + (cr_ga << 1)) >> 2) & m
+                let p0 = p0_rb | (p0_ga << 8)
+                let p1 = p1_rb | (p1_ga << 8)
+                std.bytes.store_u64_le_slice(mut out.px, drow + dx * 4, p0.to_u64() | (p1.to_u64() << 32))
+                cl_rb = cr_rb
+                cl_ga = cr_ga
+                sx += 1
+                dx += 2
+            }
+        } else {
+            let sx: u64 = 0
+            let cl = vcol[0]
+            while dx + kw <= x_mid_end {
+                let cr = vcol[sx + 1]
+                let wx = step_w / 2
+                let j: u64 = 0
+                while j < kw {
+                    std.bytes.store_u32_le_slice(mut out.px, drow + (dx + j) * 4, mix_px_wb(cl, cr, wx))
+                    wx += step_w
+                    j += 1
+                }
+                cl = cr
+                sx += 1
+                dx += kw
+            }
+        }
+        // Remaining interior/right tail with exact clamping.
+        while dx < dw_u {
+            let num_x = dx.to_i32() - half
+            let ix = if num_x >= 0 { num_x / k.to_i32() } else { (num_x - k.to_i32() + 1) / k.to_i32() }
+            let rem_x = num_x - ix * k.to_i32()
+            let wx = ((rem_x * 2 + 1).to_u32() * 128) / k
+            let cl = vcol[imax(0, imin(max_ix, ix)).to_u32().to_u64()]
+            let cr = vcol[imax(0, imin(max_ix, ix + 1)).to_u32().to_u64()]
+            std.bytes.store_u32_le_slice(mut out.px, drow + dx * 4, mix_px_wb(cl, cr, wx))
+            dx += 1
+        }
+    }
+    move out
 }
 
 fn wide_blur(mut b:Bitmap,sx:f32,sy:f32) -> bool {
@@ -40,10 +218,6 @@ fn wide_blur(mut b:Bitmap,sx:f32,sy:f32) -> bool {
     if sm.w == 0 { return false }
     let factor = k.to_f32()
     blur_bytes(mut sm.px,sm.w.to_u64(),sm.h.to_u64(),4,min32(682.0,sx)/factor,min32(682.0,sy)/factor)
-    let src = base.Rect { x:0.0,y:0.0,w:sm.w.to_f32(),h:sm.h.to_f32() }
-    let dst = base.Rect { x:0.0,y:0.0,w:src.w*factor,h:src.h*factor }
-    let c = Canvas.over(std.mem.replace(mut b,no_image()))
-    c.image(sm,src,dst,.Smooth,1.0,.Copy)
-    b = c.finish()
+    b = upscale_smooth_pow2(sm, k, b.w, b.h)
     true
 }

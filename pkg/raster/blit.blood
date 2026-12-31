@@ -195,12 +195,23 @@ fn over_cov(mut d: [u8], cov: [u8], c: u32) {
     let crb = cc & std.simd.u16x16.splat(0x00FF)
     let cga = cc >> 8
     let ca = std.simd.u16x16.splat((c >> 24).to_u16())
+    let inv_s = 255 - (c >> 24)
+    inv_s += inv_s >> 7
+    let s_inv = std.simd.u16x16.splat(inv_s.to_u16())
+    let half = std.simd.u16x16.splat(128)
+    let s_rb = (crb << 8) + half
+    let s_ga = (cc & std.simd.u16x16.splat(0xFF00)) + half
     let i: u64 = 0
     while i + 8 <= n {
         let c8 = std.bytes.load_u64_le(cov, i)
         if c8 == 0 { i += 8; continue }
-        if opaque && c8 == 0xFFFF_FFFF_FFFF_FFFF {
-            std.simd.u32x8.store(cv, mut d, i * 4)
+        if c8 == 0xFFFF_FFFF_FFFF_FFFF {
+            if opaque {
+                std.simd.u32x8.store(cv, mut d, i * 4)
+            } else {
+                let v = std.simd.u16x16.load(d, i * 4)
+                std.simd.u16x16.store(over_solid8(v, s_rb, s_ga, s_inv), mut d, i * 4)
+            }
             i += 8
             continue
         }
@@ -374,17 +385,173 @@ priv fn vmax(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.
 @inline(always)
 priv fn splat8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
 
+@inline(always)
+@overflow(wrap)
+priv fn mul_blend_u16(sv: simd<u16, 16>, dv: simd<u16, 16>, sa: simd<u16, 16>, da: simd<u16, 16>) -> simd<u16, 16> {
+    let m = std.simd.u16x16.splat(0x00FF)
+    let hi = std.simd.u16x16.splat(0xFF00)
+    let top = std.simd.u16x16.splat(255)
+    let half = std.simd.u16x16.splat(128)
+    let id = top - da
+    let is = top - sa
+    let srb = sv & m
+    let drb = dv & m
+    let sga = sv >> 8
+    let dga = dv >> 8
+    let nrb = srb * id + drb * is + srb * drb + half
+    let nga = sga * id + dga * is + sga * dga + half
+    ((nrb + (nrb >> 8)) >> 8) | ((nga + (nga >> 8)) & hi)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn screen_blend_u16(sv: simd<u16, 16>, dv: simd<u16, 16>) -> simd<u16, 16> {
+    let m = std.simd.u16x16.splat(0x00FF)
+    let half = std.simd.u16x16.splat(128)
+    let srb = sv & m
+    let drb = dv & m
+    let sga = sv >> 8
+    let dga = dv >> 8
+    let prb = srb * drb + half
+    let pga = sga * dga + half
+    let rb = srb + drb - ((prb + (prb >> 8)) >> 8)
+    let ga = sga + dga - ((pga + (pga >> 8)) >> 8)
+    rb | (ga << 8)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn lerp_u16(dv: simd<u16, 16>, bv: simd<u16, 16>, kk: simd<u16, 16>, inv_k: simd<u16, 16>) -> simd<u16, 16> {
+    let m = std.simd.u16x16.splat(0x00FF)
+    let hi = std.simd.u16x16.splat(0xFF00)
+    let half = std.simd.u16x16.splat(128)
+    let a = (dv & m) * inv_k + (bv & m) * kk + half
+    let b = (dv >> 8) * inv_k + (bv >> 8) * kk + half
+    ((a + (a >> 8)) >> 8) | ((b + (b >> 8)) & hi)
+}
+
+@inline(always)
+priv fn soft_chan(s: simd<f32, 8>, d: simd<f32, 8>, sa: simd<f32, 8>, da: simd<f32, 8>, inv_da: simd<f32, 8>, s2: simd<f32, 8>, is: simd<f32, 8>, id: simd<f32, 8>, all_dark: bool) -> simd<f32, 8> {
+    let one = splat8(1.0)
+    let four = splat8(4.0)
+    let rest = s * id + d * is
+    let m = d * inv_da
+    let dark_src = d * (sa + (s2 - sa) * (one - m))
+    if all_dark { return rest + dark_src }
+    let m4 = four * m
+    let dark_dst = (m4 * m4 + m4) * (m - one) + splat8(7.0) * m
+    let lite_dst = vsqrt(m) - m
+    let lite_src = d * sa + da * (s2 - sa) * sel(four * d <= da, dark_dst, lite_dst)
+    rest + sel(s2 <= sa, dark_src, lite_src)
+}
+
+@inline(always)
+priv fn soft_light8(s: Px8, d: Px8) -> Px8 {
+    let one = splat8(1.0)
+    let zero = splat8(0.0)
+    let is = one - s.a
+    let id = one - d.a
+    let inv_da = sel(d.a > zero, one / d.a, zero)
+    let s2r = s.r + s.r
+    let s2g = s.g + s.g
+    let s2b = s.b + s.b
+    let all_dark = std.simd.boolx8.all((s2r <= s.a) & (s2g <= s.a) & (s2b <= s.a))
+    Px8 {
+        r: soft_chan(s.r, d.r, s.a, d.a, inv_da, s2r, is, id, all_dark)
+        g: soft_chan(s.g, d.g, s.a, d.a, inv_da, s2g, is, id, all_dark)
+        b: soft_chan(s.b, d.b, s.a, d.a, inv_da, s2b, is, id, all_dark)
+        a: s.a + d.a * is
+    }
+}
+
 /// Blends pixels `s` onto `d` with any mode. `cov` holds one byte per pixel, or is empty for
 /// `k` everywhere. Uncovered pixels keep their colour.
+@overflow(wrap)
 fn blend_row(mut d: [u8], s: [u8], cov: [u8], k: u32, mode: Blend) {
     let n = d.len() / 4
+    if n == 0 || (cov.len() == 0 && k == 0) { return }
     let i: u64 = 0
-    while i + 8 <= n {
-        let sp = load_px8(s, i * 4)
-        let dp = load_px8(d, i * 4)
-        let c = if cov.len() == 0 { splat8(k.to_f32() / 255.0) } else { cov_f32(cov, i) }
-        store_px8(lerp_px8(dp, blend8(mode, sp, dp), c), mut d, i * 4)
-        i += 8
+    if cov.len() == 0 && k >= 255 {
+        if mode is .Multiply {
+            while i + 8 <= n {
+                let off = i * 4
+                let sb = std.simd.u8x32.load(s, off)
+                let db = std.simd.u8x32.load(d, off)
+                let res = mul_blend_u16(u8_u16(sb), u8_u16(db), alphas_u8(sb), alphas_u8(db))
+                std.simd.u16x16.store(res, mut d, off)
+                i += 8
+            }
+        } else if mode is .Screen {
+            while i + 8 <= n {
+                let off = i * 4
+                let res = screen_blend_u16(std.simd.u16x16.load(s, off), std.simd.u16x16.load(d, off))
+                std.simd.u16x16.store(res, mut d, off)
+                i += 8
+            }
+        } else if mode is .SoftLight {
+            while i + 8 <= n {
+                let off = i * 4
+                store_px8(soft_light8(load_px8(s, off), load_px8(d, off)), mut d, off)
+                i += 8
+            }
+        } else {
+            while i + 8 <= n {
+                let sp = load_px8(s, i * 4)
+                let dp = load_px8(d, i * 4)
+                store_px8(blend8(mode, sp, dp), mut d, i * 4)
+                i += 8
+            }
+        }
+    } else if cov.len() == 0 {
+        let c = splat8(k.to_f32() / 255.0)
+        if mode is .SoftLight {
+            while i + 8 <= n {
+                let off = i * 4
+                let dp = load_px8(d, off)
+                store_px8(lerp_px8(dp, soft_light8(load_px8(s, off), dp), c), mut d, off)
+                i += 8
+            }
+        } else if mode is .Multiply {
+            let kk = std.simd.u16x16.splat(k.to_u16())
+            let inv_k = std.simd.u16x16.splat((255 - k).to_u16())
+            while i + 8 <= n {
+                let off = i * 4
+                let sb = std.simd.u8x32.load(s, off)
+                let db = std.simd.u8x32.load(d, off)
+                let d16 = u8_u16(db)
+                let b = mul_blend_u16(u8_u16(sb), d16, alphas_u8(sb), alphas_u8(db))
+                std.simd.u16x16.store(lerp_u16(d16, b, kk, inv_k), mut d, off)
+                i += 8
+            }
+        } else if mode is .Screen {
+            let kk = std.simd.u16x16.splat(k.to_u16())
+            let inv_k = std.simd.u16x16.splat((255 - k).to_u16())
+            while i + 8 <= n {
+                let off = i * 4
+                let d16 = std.simd.u16x16.load(d, off)
+                let b = screen_blend_u16(std.simd.u16x16.load(s, off), d16)
+                std.simd.u16x16.store(lerp_u16(d16, b, kk, inv_k), mut d, off)
+                i += 8
+            }
+        } else {
+            while i + 8 <= n {
+                let sp = load_px8(s, i * 4)
+                let dp = load_px8(d, i * 4)
+                store_px8(lerp_px8(dp, blend8(mode, sp, dp), c), mut d, i * 4)
+                i += 8
+            }
+        }
+    } else {
+        while i + 8 <= n {
+            let c8 = std.bytes.load_u64_le(cov, i)
+            if c8 == 0 { i += 8; continue }
+            let sp = load_px8(s, i * 4)
+            let dp = load_px8(d, i * 4)
+            let b = if mode is .SoftLight { soft_light8(sp, dp) } else { blend8(mode, sp, dp) }
+            let out_p = if c8 == 0xFFFF_FFFF_FFFF_FFFF { b } else { lerp_px8(dp, b, cov_f32(cov, i)) }
+            store_px8(out_p, mut d, i * 4)
+            i += 8
+        }
     }
     if i < n {
         let td: [u8; 32] = [0; 32]
@@ -403,8 +570,12 @@ fn blend_row(mut d: [u8], s: [u8], cov: [u8], k: u32, mode: Blend) {
 
 @inline(always)
 priv fn cov_f32(cov: [u8], at: u64) -> simd<f32, 8> {
-    // One lane per pixel: the low half of what `cov_u16` spreads.
-    let v = u16_u32(cov_u16(cov, at)) & std.simd.u32x8.splat(0xFF)
+    let lo = std.bytes.load_u32_le(cov, at)
+    let hi = std.bytes.load_u32_le(cov, at + 4)
+    let v = std.simd.u32x8.from_array([
+        lo & 0xFF, (lo >> 8) & 0xFF, (lo >> 16) & 0xFF, lo >> 24
+        hi & 0xFF, (hi >> 8) & 0xFF, (hi >> 16) & 0xFF, hi >> 24
+    ])
     byte_f32(v) * splat8(1.0 / 255.0)
 }
 

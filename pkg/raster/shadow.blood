@@ -108,8 +108,19 @@ priv fn apply_corner(k: Kernel, cs: CornerSlices, mut row: [f32], origin: i32, y
         if t <= fy - reach || f >= fy + reach + 1.0 { continue }
         let weight = k.cdf(t - fy) - k.cdf(f - fy)
         if weight <= 0.0 { continue }
+        let nw = std.simd.f32x8.splat(0.0 - weight)
         let base = s * cw
-        for i in 0..cw { row[off + i] -= weight * cs.h[base + i] }
+        let i: u64 = 0
+        while i + 8 <= cw {
+            let rv = std.simd.f32x8.load_slice(row, off + i)
+            let hv = std.simd.f32x8.load_slice(cs.h, base + i)
+            std.simd.f32x8.store_slice(std.simd.f32x8.fma(nw, hv, rv), mut row, off + i)
+            i += 8
+        }
+        while i < cw {
+            row[off + i] -= weight * cs.h[base + i]
+            i += 1
+        }
     }
 }
 
@@ -151,8 +162,19 @@ priv fn sym_wedge_table(k: Kernel, rw: f32, rh: f32) -> (i32, i32, u64, u64, Vec
             if t <= fy - reach || f >= fy + reach + 1.0 { continue }
             let weight = k.cdf(t - fy) - k.cdf(f - fy)
             if weight <= 0.0 { continue }
+            let wv = std.simd.f32x8.splat(weight)
             let src = s * cw
-            for i in 0..cw { table[dst + i] += weight * s_h[src + i] }
+            let i: u64 = 0
+            while i + 8 <= cw {
+                let tv = std.simd.f32x8.load_slice(table, dst + i)
+                let sv = std.simd.f32x8.load_slice(s_h, src + i)
+                std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, sv, tv), mut table, dst + i)
+                i += 8
+            }
+            while i < cw {
+                table[dst + i] += weight * s_h[src + i]
+                i += 1
+            }
         }
     }
     (dx_lo, dy_lo, cw, ch, move table)
@@ -164,8 +186,17 @@ priv fn sub_sym_row(mut row: [f32], x0: i32, x1: i32, ax: i32, zx: i32, dx_lo: i
     let l_end = imin(cw.to_i32(), x1 - (ax + dx_lo)).to_u64()
     if l_start < l_end {
         let base_x = (ax + dx_lo - x0).to_i64()
-        for i in l_start..l_end {
+        let i = l_start
+        while i + 8 <= l_end {
+            let dx = (base_x + i.to_i64()).to_u64()
+            let rv = std.simd.f32x8.load_slice(row, dx)
+            let tv = std.simd.f32x8.load_slice(table, r_off + i)
+            std.simd.f32x8.store_slice(rv - tv, mut row, dx)
+            i += 8
+        }
+        while i < l_end {
             row[(base_x + i.to_i64()).to_u64()] -= table[r_off + i]
+            i += 1
         }
     }
     // Right corner (mirror): px = zx - 1 - (dx_lo + i)
@@ -173,8 +204,18 @@ priv fn sub_sym_row(mut row: [f32], x0: i32, x1: i32, ax: i32, zx: i32, dx_lo: i
     let r_end = imin(cw.to_i32(), (zx - 1 - dx_lo) - x0 + 1).to_u64()
     if r_start < r_end {
         let base_x = (zx - 1 - dx_lo - x0).to_i64()
-        for i in r_start..r_end {
+        let i = r_start
+        while i + 8 <= r_end {
+            let dx = (base_x - (i + 7).to_i64()).to_u64()
+            let ta = std.simd.f32x8.to_array(std.simd.f32x8.load_slice(table, r_off + i))
+            let rev = std.simd.f32x8.from_array([ta[7], ta[6], ta[5], ta[4], ta[3], ta[2], ta[1], ta[0]])
+            let rv = std.simd.f32x8.load_slice(row, dx)
+            std.simd.f32x8.store_slice(rv - rev, mut row, dx)
+            i += 8
+        }
+        while i < r_end {
             row[(base_x - i.to_i64()).to_u64()] -= table[r_off + i]
+            i += 1
         }
     }
 }
@@ -246,7 +287,13 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
         let y = y0 + j.to_i32()
         let v = k.cdf(b.y1 - y.to_f32()) - k.cdf(b.y0 - y.to_f32())
         if v < 0.001 { continue }
-        for i in 0..n { row[i] = cols[i] * v }
+        let vv = std.simd.f32x8.splat(v)
+        let i: u64 = 0
+        while i + 8 <= n {
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(cols, i) * vv, mut row, i)
+            i += 8
+        }
+        while i < n { row[i] = cols[i] * v; i += 1 }
         if sym {
             let dy_top = y - ay - dy_lo
             if dy_top >= 0 && dy_top.to_u64() < ch {
@@ -262,9 +309,21 @@ priv fn box_shadow(mut c: Canvas, shape: Path, sigma: f32, color: base.Color) ->
             apply_corner(k, c_bl, mut row, x0, y)
             apply_corner(k, c_br, mut row, x0, y)
         }
-        for i in 0..n {
-            let val = row[i] + 0.5
-            c.scan.cov[i] = if val <= 0.0 { 0u8 } else if val >= 255.0 { 255u8 } else { val.to_u8() }
+        let z0 = std.simd.f32x8.splat(0.0)
+        let max255 = std.simd.f32x8.splat(255.0)
+        let half = std.simd.f32x8.splat(0.5)
+        let ci: u64 = 0
+        while ci + 8 <= n {
+            let rv = std.simd.f32x8.load_slice(row, ci) + half
+            let cv = std.simd.f32x8.select(rv > z0, std.simd.f32x8.select(rv < max255, rv, max255), z0)
+            let ca = std.simd.f32x8.to_array(cv)
+            for q in 0..8 { c.scan.cov[ci + q] = ca[q].to_u8() }
+            ci += 8
+        }
+        while ci < n {
+            let val = row[ci] + 0.5
+            c.scan.cov[ci] = if val <= 0.0 { 0u8 } else if val >= 255.0 { 255u8 } else { val.to_u8() }
+            ci += 1
         }
         c.scan.runs.clear()
         c.scan.runs.push(Run { x0: 0, x1: n.to_u32(), v: FROM_COV })
