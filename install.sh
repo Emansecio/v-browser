@@ -238,6 +238,10 @@ if test -z "${THINLTO_CACHE_DIR+x}"; then
     mkdir -p .blood/thinlto-cache/release
     export THINLTO_CACHE_DIR="$PWD/.blood/thinlto-cache/release"
 fi
+if test -f scripts/build-env.sh; then
+    . ./scripts/build-env.sh
+    vb_guard_memo_bloat .blood/store-main
+fi
 bounded 1800 blood build app.main -o "$work/blood-browser"
 place "$work/blood-browser"
 on_path

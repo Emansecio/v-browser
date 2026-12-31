@@ -345,11 +345,11 @@ def main() -> int:
         args0_path = args.ir_store / f"{base}.args0"
         src_path = find_captured_source(args.ir_store, base)
         if args0_path.is_file() and src_path is not None:
-            orig_c_args = read_args0(args0_path)
+            orig_c_args = rp_c_args = read_args0(args0_path)
             src_size = src_path.stat().st_size
-            _, sig_flags = build_compile_argv(
+            cmd_tmpl, sig_flags = build_compile_argv(
                 args.real_cc,
-                orig_c_args,
+                rp_c_args,
                 src_path,
                 Path("__OUT__"),
                 args.mode,
@@ -379,16 +379,8 @@ def main() -> int:
                 cache_hits += 1
             else:
                 tmp_o = args.obj_cache / f".tmp.{os.getpid()}.{idx}.o"
-                cmd, _ = build_compile_argv(
-                    args.real_cc,
-                    orig_c_args,
-                    src_path,
-                    tmp_o,
-                    args.mode,
-                    args.profdata,
-                    args.gen_profdir,
-                    want_lto,
-                )
+                out_str = str(tmp_o)
+                cmd = [out_str if tok == "__OUT__" else tok for tok in cmd_tmpl]
                 compile_tasks.append((src_size, idx, cmd, tmp_o, cached_o))
         else:
             extra_obj = args.link_capture / "extra" / f"{idx}-{base}"

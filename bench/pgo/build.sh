@@ -17,51 +17,10 @@ abs_path() {
 }
 out=$(abs_path "$1"); profile=${2:-}
 mkdir -p "$(dirname "$out")"
-cpus=$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-os=$(uname -s)
-arch=$(uname -m)
-mem_gb=0
-if [[ "$os" == Linux ]] && [[ -r /proc/meminfo ]]; then
-  mem_gb=$(awk '/^MemTotal:/ { printf "%d", ($2 + 524288) / 1048576 }' /proc/meminfo 2>/dev/null || echo 0)
-elif [[ "$os" == Darwin ]]; then
-  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
-  mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
-fi
+. "$PWD/scripts/build-env.sh"
+vb_detect_host
 
-# During Blood emit, Blood holds its heap before release_for_emit; during IR-replay Blood has already
-# exited (0 MB RAM), so ThinLTO replay safely uses up to 8 threads even on 16 GB Apple Silicon Macs.
-if (( mem_gb > 0 && mem_gb <= 18 )); then
-  safe_jobs=6
-  safe_lto_jobs=4
-  replay_lto_jobs=8
-elif (( mem_gb > 0 && mem_gb <= 26 )); then
-  safe_jobs=8
-  safe_lto_jobs=6
-  replay_lto_jobs=10
-else
-  safe_jobs=$cpus
-  safe_lto_jobs=$cpus
-  replay_lto_jobs=$cpus
-fi
-if (( safe_jobs > cpus )); then safe_jobs=$cpus; fi
-if (( safe_jobs < 1 )); then safe_jobs=1; fi
-if (( safe_lto_jobs > cpus )); then safe_lto_jobs=$cpus; fi
-if (( safe_lto_jobs < 1 )); then safe_lto_jobs=1; fi
-if (( replay_lto_jobs > cpus )); then replay_lto_jobs=$cpus; fi
-if (( replay_lto_jobs < 1 )); then replay_lto_jobs=1; fi
-
-# Resolve real Clang when BLOOD_CC wasn't already pointing to a real compiler.
-real_clang=${ORDER_CLANG:-${BLOOD_CC:-clang}}
-if [[ "$real_clang" == "$PWD/tools/order/clang" ]] || [[ "$real_clang" == "tools/order/clang" ]]; then
-  real_clang=clang
-fi
-if ! command -v "$real_clang" >/dev/null 2>&1; then
-  for cand in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16; do
-    if command -v "$cand" >/dev/null 2>&1; then real_clang=$cand; break; fi
-  done
-fi
-
-export ORDER_CLANG="$real_clang"
+export ORDER_CLANG="$(vb_resolve_clang)"
 export BLOOD_CC="$PWD/tools/order/clang"
 export BLOOD_DIRECT_LD=0
 export BLOOD_LTO=thin
@@ -149,11 +108,11 @@ PY
 
 compute_build_fingerprint() {
   local t_hash=$1 prof_path=$2
-  python3 - "$t_hash" "$prof_path" "${ORDER_LIST:-$PWD/tools/order/functions.txt}" "$BLOOD_CPU" "$ORDER_CLANG" <<'PY'
+  python3 - "$t_hash" "$prof_path" "${ORDER_LIST:-$PWD/tools/order/functions.txt}" "$BLOOD_CPU" "$ORDER_CLANG" "${THINLTO_IMPORT_LIMIT:-10}" "${THINLTO_IMPORT_HOT_MULT:-40}" <<'PY'
 import hashlib, pathlib, sys
-t_hash, prof_p, order_p, cpu, cc = sys.argv[1:6]
+t_hash, prof_p, order_p, cpu, cc, imp_lim, imp_hot = sys.argv[1:8]
 h = hashlib.sha256()
-h.update(f"pgo-out-v1\0{t_hash}\0{cpu}\0{cc}\0".encode())
+h.update(f"pgo-out-v2\0{t_hash}\0{cpu}\0{cc}\0{imp_lim}\0{imp_hot}\0".encode())
 for p_str in (prof_p, order_p):
     p = pathlib.Path(p_str)
     if p.is_file():
@@ -230,16 +189,7 @@ if len(all_args0) > 550:
 PY
 }
 
-# Preserve existing warm .blood/store-main whenever present (cold mode discards it and re-typechecks
-# everything from zero, which is 5-13 min slower). Default to BLOOD_COLD=1 only on a brand-new checkout
-# without a warm store on 8+ CPU / <= 18 GB hosts, or when BLOOD_COLD=1 is explicitly set.
-if [[ -z "${BLOOD_COLD+x}" ]]; then
-  if [[ ! -d .blood/store-main/k2-objects ]] && (( cpus >= 8 )) && (( mem_gb > 0 && mem_gb <= 18 )); then
-    BLOOD_COLD=1
-  else
-    BLOOD_COLD=0
-  fi
-fi
+BLOOD_COLD=$(vb_should_cold "${BLOOD_COLD:-auto}")
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
@@ -252,6 +202,7 @@ run_blood_pass() {
       BLOOD_OBJ_CACHE="$obj_dir" THINLTO_CACHE_DIR="$lto_dir" THINLTO_JOBS="${THINLTO_JOBS:-$safe_lto_jobs}" \
       run_timed "${BUILD_LIMIT:-1800}" blood build pkg/app --release --opt 3 -o "$target_out"
   else
+    vb_guard_memo_bloat .blood/store-main
     BLOOD_LTO="$lto_mode" BLOOD_OBJ_CACHE="$obj_dir" \
       THINLTO_CACHE_DIR="$lto_dir" THINLTO_JOBS="${THINLTO_JOBS:-$safe_lto_jobs}" \
       run_timed "${BUILD_LIMIT:-1800}" blood --store-branch main build pkg/app --release --opt 3 -o "$target_out"

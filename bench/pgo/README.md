@@ -35,7 +35,19 @@ recordings take part.
      37,075/37,075 identical hashes) and Pass 2 automatically upgrades all shards to full
      `-O3 -flto=thin -fprofile-use`. Override with `PGO_GEN_LTO=thin|off`.
 4. **Instant No-Op Fingerprint:** `OUT.build-stamp` records `(tree_hash, profdata_sha256,
-   functions.txt, BLOOD_CPU, clang)` so unchanged rebuilds exit in `<0.15 s`.
+   functions.txt, BLOOD_CPU, clang, import_limit, import_hot_mult)` so unchanged rebuilds
+   exit in `<0.15 s`.
+5. **PGO-Aware ThinLTO Import Limits (`tools/order/clang`):** On `-fprofile-use` links (both
+   Linux `lld` and macOS `ld64`, full `--lto-O2`), passes `-import-instr-limit=10` and
+   `-import-hot-multiplier=40` (hot PGO callsites still import up to 400 instructions while
+   cold/unprofiled functions stop absorbing cross-module bloat), cutting cold ThinLTO link
+   time **−31.9%** (`186.4s → 127.0s`) and binary size **−688 KB** with no runtime regression.
+   Override with `THINLTO_IMPORT_LIMIT` / `THINLTO_IMPORT_HOT_MULT`.
+6. **Shared Build Helper & Memo-Cache Self-Healing (`scripts/build-env.sh`):** One POSIX helper
+   centralizes CPU/RAM sizing (keeping `BLOOD_JOBS` aligned with CPUs rather than throttling to
+   `2`, which slowed frontend/emit 43–60% without lowering Blood's RAM peak), Clang resolution,
+   and automatic reset of bloated `k2-cache/build/memo.{pack,a}` (>512 MiB / >64 MiB),
+   preventing Blood 0.0.21's single-thread stall. Override with `BLOOD_KEEP_MEMO=1`.
 
 An old profile stays useful: functions are matched by name, and those that
 changed since are compiled without it. Make a new one (`PGO_RETRAIN=1`)

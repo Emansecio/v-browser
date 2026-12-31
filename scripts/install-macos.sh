@@ -113,30 +113,8 @@ if test "$downloaded" = 0; then
         echo "[1-2/5] Blood toolchain & packages already verified (use --recheck to re-verify)."
     fi
 
-    mem_gb=0
-    if test "$os" = "Linux" && test -r /proc/meminfo; then
-        mem_gb=$(awk '/^MemTotal:/ { printf "%d", ($2 + 524288) / 1048576 }' /proc/meminfo 2>/dev/null || echo 0)
-    elif test "$os" = "Darwin"; then
-        mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
-        mem_gb=$(( (mem_bytes + 536870912) / 1073741824 ))
-    fi
-    if test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
-        safe_jobs=6
-        safe_lto_jobs=4
-        default_daemon_mb=4096
-    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 26; then
-        safe_jobs=8
-        safe_lto_jobs=6
-        default_daemon_mb=8192
-    else
-        safe_jobs=$cpus
-        safe_lto_jobs=$cpus
-        default_daemon_mb=16384
-    fi
-    if test "$safe_jobs" -gt "$cpus"; then safe_jobs=$cpus; fi
-    if test "$safe_jobs" -lt 1; then safe_jobs=1; fi
-    if test "$safe_lto_jobs" -gt "$cpus"; then safe_lto_jobs=$cpus; fi
-    if test "$safe_lto_jobs" -lt 1; then safe_lto_jobs=1; fi
+    . "$PWD/scripts/build-env.sh"
+    vb_detect_host
 
     export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
     export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
@@ -152,15 +130,12 @@ if test "$downloaded" = 0; then
         fi
     fi
 
-    # Preserve existing warm .blood/store-main whenever present (cold mode discards it and re-typechecks
-    # from zero). Only default to cold on a brand-new checkout on 8+ CPU / <= 18 GB hosts.
     use_cold=0
-    if test "$build_mode" != "dev" && test "$use_daemon" = 0 && test "${BLOOD_COLD:-auto}" = "auto"; then
-        if test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8 && test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
-            use_cold=1
-        fi
-    elif test "${BLOOD_COLD:-0}" = "1"; then
-        use_cold=1
+    if test "$build_mode" != "dev" && test "$use_daemon" = 0; then
+        use_cold=$(vb_should_cold "${BLOOD_COLD:-auto}")
+    fi
+    if test "$use_cold" = 0; then
+        vb_guard_memo_bloat .blood/store-main
     fi
 
     if test "$build_mode" = "pgo"; then
