@@ -358,3 +358,38 @@ priv fn mcp_ok(mut f: Front,i:u64,id:str,result:str,modern:bool,extra:str = "") 
     let meta = "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$MCP_INFO},"
     mcp_output(mut f,i,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$meta${result[1..]}}",200,extra,false)
 }
+
+priv fn mcp_done_write(mut f: Front, i: u64, id: str, modern: bool, body_text: str, png: str, failed: bool) needs { std.sys.Poll, Sys } {
+    if f.peers[i].fd < 0 { return }
+    let meta_prefix = if modern { "\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$MCP_INFO}," } else { "" }
+    let tmp = std.bytes.Bytes.with_capacity(192 + id.len() + meta_prefix.len() + body_text.len() + png.len())
+    tmp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    tmp.push_str(id)
+    tmp.push_str(",\"result\":{")
+    if meta_prefix != "" { tmp.push_str(meta_prefix) }
+    tmp.push_str("\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut tmp, body_text)
+    if png != "" {
+        tmp.push_str("},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"")
+        tmp.push_str(png)
+        tmp.push_str("\"")
+    }
+    tmp.push_str("}],\"isError\":")
+    tmp.push_str(if failed { "true" } else { "false" })
+    tmp.push_str("}}")
+    if f.peers[i].pipe {
+        f.peers[i].tx.push_bytes(tmp.view_of())
+        f.peers[i].tx.push_byte('\n')
+    } else {
+        if f.peers[i].events {
+            f.peers[i].tx.push_str("event: message\ndata: ")
+            f.peers[i].tx.push_bytes(tmp.view_of())
+            f.peers[i].tx.push_str("\n\n")
+        } else {
+            push_head(mut f.peers[i].tx, 200, "application/json", tmp.len(), "", true)
+            f.peers[i].tx.push_bytes(tmp.view_of())
+        }
+        f.peers[i].closing = true
+    }
+    flush_peer(mut f, i)
+}

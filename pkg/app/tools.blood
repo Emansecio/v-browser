@@ -205,22 +205,33 @@ priv fn tool_has_field(t: Tool, key: view str) -> bool {
 }
 
 priv fn tool_is_clean(t: Tool, args: std.json.Value, forgiving: bool) -> bool {
-    if !forgiving || !args.is_object() { return true }
-    let keys = j_keys(args)
-    if keys.is_empty() { return true }
-    for raw_k in keys {
+    if !forgiving { return true }
+    let .Object { keys, values } = args else { return true }
+    if keys.len() == 0 { return true }
+    let has_ref = false
+    let has_val_or_sec = false
+    let has_loc = false
+    if t.name == "fill" || args.get_view("selector").is_some() {
+        for ki in 0..keys.len() {
+            let k = keys[ki]
+            if k == "ref" { has_ref = true; has_loc = true }
+            else if k == "value" || k == "secret" { has_val_or_sec = true }
+            else if k == "selector" || k == "role" || k == "name" { has_loc = true }
+        }
+    }
+    for i in 0..keys.len() {
+        let raw_k = keys[i]
         if !tool_has_field(t, raw_k) { return false }
-        let .Some(x) = args.get_view(raw_k) else { return false }
+        let x = values[i]
         let ty = tool_type(raw_k)
         if (ty == "integer" && x.as_i64().is_none())
             || (ty == "boolean" && x.as_bool().is_none())
             || (ty == "string" && x.as_str().is_none()) {
             return false
         }
-        if raw_k == "selector" && !j_has(args, "ref") && agent_ref(x.as_str() ?? "") { return false }
+        if raw_k == "selector" && !has_ref && agent_ref(x.as_str() ?? "") { return false }
         if t.name == "navigate" && raw_k == "action" && std.text.eq_ignore_ascii_case(x.as_str() ?? "", "refresh") { return false }
-        if t.name == "fill" && raw_k == "text" && !j_has(args, "value") && !j_has(args, "secret")
-            && (j_has(args, "ref") || j_has(args, "selector") || j_has(args, "role") || j_has(args, "name")) {
+        if t.name == "fill" && raw_k == "text" && !has_val_or_sec && has_loc {
             return false
         }
     }
@@ -291,7 +302,7 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
         // Auto-promote bare e-ref (e.g. "e5") placed in selector/element/target
         if (k is "selector" | "element" | "target") && !j_has(args, "ref") && !added.contains("ref") && agent_ref((x.as_str() ?? "").trim()) {
             k = "ref"
-        } else if !fields.contains(k) && !fields.contains("$k!") {
+        } else if !tool_has_field(t, k) {
             k = match raw_k {
                 "css" | "cssSelector" | "css_selector" | "element" | "target" => "selector"
                 "timeout" | "timeout_ms" => "timeoutMs"
@@ -310,7 +321,7 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
                 _ => ""
             }
         }
-        if k == "" || (!fields.contains(k) && !fields.contains("$k!")) { continue }
+        if k == "" || !tool_has_field(t, k) { continue }
         if added.contains(k) { continue }
         let ty = tool_type(k)
         let coerced = x.clone()
@@ -349,7 +360,7 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
 }
 
 priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = false) -> str {
-    if !args.is_object() { return "Expected an arguments object." }
+    let .Object { keys, values } = args else { return "Expected an arguments object." }
     if t.fields != "" {
         let fb: [u8] = t.fields
         let fn_len = fb.len()
@@ -360,13 +371,20 @@ priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = fals
             while fi < fn_len && fb[fi] != ' ' { fi += 1 }
             if fi > start && fb[fi - 1] == '!' {
                 let k: view str = t.fields[start..fi - 1]
-                if !j_has(args, k) { return "Missing required argument: $k." }
+                let found = false
+                for ki in 0..keys.len() { if keys[ki] == k { found = true; break } }
+                if !found { return "Missing required argument: $k." }
             }
         }
     }
-    for k in j_keys(args) {
+    let has_ref = false
+    let has_other_loc = false
+    let action_val = ""
+    let has_action = false
+    for i in 0..keys.len() {
+        let k = keys[i]
         if k.ends_with("!") || !tool_has_field(t, k) { return "Unknown argument. Check tools/list for the accepted fields." }
-        let .Some(x) = args.get_view(k) else { continue }
+        let x = values[i]
         let ty = tool_type(k)
         if ty == "integer" {
             let n = x.as_i64() ?? return "Expected integer: $k."
@@ -374,23 +392,21 @@ priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = fals
                 if n < -1000000 || n > 1000000 { return "Scroll by at most 1000000 pixels." }
             } else if n < 0 || (k is "limit" | "timeoutMs" && n == 0) || (k is "ms" | "timeoutMs" | "waitMs" && n > 60000) || (k == "limit" && n > 64000) { return "Out of range: $k. See tools/list." }
         } else if ty == "boolean" && x.as_bool().is_none() || ty == "object" && !x.is_object() || ty == "array" && !x.is_array() || ty == "string" && x.as_str().is_none() { return "Expected $ty: $k." }
+        if k == "ref" { has_ref = true }
+        else if k is "selector" | "text" | "role" | "name" | "frame" { has_other_loc = true }
+        else if k == "action" { has_action = true; action_val = x.as_str() ?? "" }
     }
-    if !allow_fallback && j_has(args,"ref") {
-        for other in ["selector","text","role","name","frame"] {
-            if j_has(args,other) { return "Use a ref alone, or a locator without a ref." }
-        }
-    }
-    if j_has(args,"action") {
-        let a = j_str(args,"action")
+    if !allow_fallback && has_ref && has_other_loc { return "Use a ref alone, or a locator without a ref." }
+    if has_action {
         let ok = match t.name {
-            "tabs" => a is "list" | "open" | "switch" | "close"
-            "navigate" => a is "back" | "forward" | "reload"
-            "network" | "console" => a is "list" | "errors" | "clear"
-            "cookies" => a is "list" | "set" | "delete" | "clear"
-            "storage_state" => a is "get" | "set"
-            _ => a is "list" | "clear"
+            "tabs" => action_val is "list" | "open" | "switch" | "close"
+            "navigate" => action_val is "back" | "forward" | "reload"
+            "network" | "console" => action_val is "list" | "errors" | "clear"
+            "cookies" => action_val is "list" | "set" | "delete" | "clear"
+            "storage_state" => action_val is "get" | "set"
+            _ => action_val is "list" | "clear"
         }
-        if !ok { return "Unknown action: $a." }
+        if !ok { return "Unknown action: $action_val." }
     }
     ""
 }

@@ -472,8 +472,9 @@ priv fn starting_style(e: Engine, mut doc: dom.Document, mut st: Styles, n: base
     }
     if !found { return }
     let cache = VarCache {}
+    let inline_cache: Map<str, Block> = Map.new()
     let attr = false
-    let data = cascade(mut cache, e, doc, n, mut subset, p, st, parent, mut attr)
+    let data = cascade(mut cache, mut inline_cache, e, doc, n, mut subset, p, st, parent, mut attr)
     let id = compute(mut st, mut doc.atoms, move data, e, rem, parent == NO_STYLE)
     if !st.resolved[id].no_box_tree { st.starts.insert(after, id) }
 }
@@ -517,6 +518,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     let subset: Vec<Hit> = []
     let masks: Vec<PathFilter> = []
     let variables = VarCache {}
+    let inline_cache: Map<str, Block> = Map.new()
     let cache: Map<u32, Entry> = Map.new()
     // A long tag bucket can contain relational tests (including :has)
     // for classes that aren't even interned. Filter once per walk, never
@@ -765,7 +767,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                     // Registered properties are settled below, on what the frame makes of them.
                     variables.pending = NO_STYLE
                 } else {
-                    let data = cascade(mut variables, e, doc, n, mut hits, Pseudo.None, st, parent, mut entry.saw_attr)
+                    let data = cascade(mut variables, mut inline_cache, e, doc, n, mut hits, Pseudo.None, st, parent, mut entry.saw_attr)
                     if moving { plain = .Some(data.clone()) }
                     id = compute(mut st, mut doc.atoms, move data, e, root_size, parent == NO_STYLE)
                 }
@@ -836,7 +838,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                         // element and every sibling pseudo for each pseudo-element.
                         subset.clear()
                         for h in hits { if h.pseudo == p { subset.push(h) } }
-                        let more = cascade(mut variables, e, doc, n, mut subset, p, st, id, mut entry.saw_attr)
+                        let more = cascade(mut variables, mut inline_cache, e, doc, n, mut subset, p, st, id, mut entry.saw_attr)
                         let rest: Option<Resolved> = if moving { .Some(more.clone()) } else { .None }
                         ix = compute(mut st, mut doc.atoms, move more, e, root_size, false)
                         if !starting.is_empty() { starting_style(e, mut doc, mut st, n, p, id, ix, starting, root_size) }

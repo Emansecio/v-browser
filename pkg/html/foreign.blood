@@ -46,18 +46,34 @@ priv fn fix_attr(s: Spellings, mut doc: dom.Document, mut a: dom.Attr, ns: dom.N
     } else if doc.atoms.text(a.name) == "definitionurl" {
         a.name = base.atom.DEFINITION_URL
     }
-    let full: str = base.own(doc.atoms.text(a.name))
-    if full == "xmlns" {
+    let name: view str = doc.atoms.text(a.name)
+    let split_ns: Option<dom.Ns> = .None
+    let split_prefix = ""
+    let split_local = ""
+    if name == "xmlns" {
         a.ns = .XmlNs
-    } else if full == "xmlns:xlink" {
-        split_attr(mut doc, mut a, .XmlNs, "xmlns", "xlink")
-    } else if full == "xml:lang" || full == "xml:space" {
-        split_attr(mut doc, mut a, .Xml, "xml", full[4..])
-    } else if full.starts_with("xlink:") {
-        let local: view str = full[6..]
-        if local == "actuate" || local == "arcrole" || local == "href" || local == "role" || local == "show" || local == "title"
-            || local == "type" { split_attr(mut doc, mut a, .XLink, "xlink", local) }
+    } else if name == "xmlns:xlink" {
+        split_ns = .Some(.XmlNs); split_prefix = "xmlns"; split_local = "xlink"
+    } else if name == "xml:lang" {
+        split_ns = .Some(.Xml); split_prefix = "xml"; split_local = "lang"
+    } else if name == "xml:space" {
+        split_ns = .Some(.Xml); split_prefix = "xml"; split_local = "space"
+    } else if name == "xlink:actuate" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "actuate"
+    } else if name == "xlink:arcrole" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "arcrole"
+    } else if name == "xlink:href" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "href"
+    } else if name == "xlink:role" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "role"
+    } else if name == "xlink:show" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "show"
+    } else if name == "xlink:title" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "title"
+    } else if name == "xlink:type" {
+        split_ns = .Some(.XLink); split_prefix = "xlink"; split_local = "type"
     }
+    if split_ns is .Some(sns) { split_attr(mut doc, mut a, sns, split_prefix, split_local) }
 }
 
 priv fn split_attr(mut doc: dom.Document, mut a: dom.Attr, ns: dom.Ns, prefix: str, local: str) {

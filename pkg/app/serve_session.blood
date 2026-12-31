@@ -42,14 +42,14 @@ priv fn begin_session(mut s: Server, i: u64, mut r: ApiRequest) fails { ApiError
     s.clients[i].session = r.session.clone()
 }
 
-priv fn save_session(mut s: Server, i: u64, o: Output) -> bool {
-    let .Some(jar) = o.session_jar else { return false }
+priv fn save_session(mut s: Server, i: u64, mut o: Output) -> bool {
+    if o.session_jar.is_none() { return false }
     for a in mut s.sessions {
         if a.name == s.clients[i].session {
             a.touched = std.perf.now_ns()
             a.last = s.clients[i].id
-            a.jar = jar.clone()
-            a.cache = o.session_cache.clone()
+            if move std.mem.take(mut o.session_jar) is .Some(jar) { a.jar = move jar }
+            a.cache = std.mem.take(mut o.session_cache)
             return true
         }
     }

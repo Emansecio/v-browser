@@ -390,13 +390,19 @@ pub fn Document.set_attr_in(mut d: Document, n: base.NodeId, name: base.Atom, sp
     for i in 0..d.nodes[n.ix].attrs.len() {
         if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri { at = .Some(i); break }
     }
+    let changed = true
     if at is .Some(i) {
-        let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, base.own(value))
-        if d.log_mutations { old = .Some(move was) }
+        if d.nodes[n.ix].attrs[i].value == value {
+            changed = false
+            if d.log_mutations { old = .Some(d.nodes[n.ix].attrs[i].value.clone()) }
+        } else {
+            let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, base.own(value))
+            if d.log_mutations { old = .Some(move was) }
+        }
     } else {
         d.nodes[n.ix].attrs.push(Attr { name, value: base.own(value), ns, prefix, uri: space.uri })
     }
-    if ns is .None { index_attr(mut d, n, name, value) }
+    if changed && ns is .None { index_attr(mut d, n, name, value) }
     d.version += 1
     d.content_version += 1
     if name == base.atom.STYLE && ns is .None {

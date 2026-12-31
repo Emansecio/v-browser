@@ -223,14 +223,14 @@ priv fn page_loop(move pipe:net.Handle,max_output:u64,scripts:bool,replay:bool,t
     fonts.allow_scripts = scripts
     fonts.replay_tasks = replay
     fonts.prime(css.UaCache.parse())
-    let frame = std.bytes.Bytes.with_capacity(4096)
+    let frame = std.bytes.Bytes.zeroed(4096)
     let code:u8 = 0
     if write_frame([]) {
         loop {
             if !read_full(mut head) { break }
             let n = std.bytes.load_u32_le(head, 0).to_u64()
             if n == 0 || n > MAX_FRAME { code = 1; break }
-            if frame.len() < n { frame = std.bytes.Bytes.zeroed(n) }
+            if frame.len() < n { frame = std.bytes.Bytes.zeroed(std.num.min(MAX_FRAME, std.num.max(n, frame.len() * 2))) }
             if !read_full(mut frame.slice_mut(0, n)) { break }
             let parsed: Option<Job> = try {
                 let text = std.text.from_utf8_slice(frame.view_range(0, n))?

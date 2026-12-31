@@ -280,7 +280,7 @@ priv fn head_scan(b: [u8]) -> HeadScan {
         let name: str = ""
         while i < b.len() && !is_space(b[i]) && b[i] != '>' && b[i] != '/' && name.len() < 16 { push_sniffed(mut name, b[i]); i += 1 }
         let start = i
-        while i < b.len() && !sniff_attr(b, mut i).done {}
+        while i < b.len() && !skip_sniff_attr(b, mut i) {}
         if i >= b.len() { return .More }
         if name == "meta" && !closes {
             // Only this tag, for the rules about which attributes count.
@@ -303,6 +303,30 @@ priv fn head_scan(b: [u8]) -> HeadScan {
             }
         }
     }
+}
+
+priv fn skip_sniff_attr(b: [u8], mut i: u64) -> bool {
+    let n = b.len()
+    while i < n && (is_space(b[i]) || b[i] == '/') { i += 1 }
+    if i >= n || b[i] == '>' { return true }
+    let has_name = false
+    while i < n && !(b[i] == '=' && has_name) && !is_space(b[i]) {
+        if b[i] == '/' || b[i] == '>' { return false }
+        has_name = true
+        i += 1
+    }
+    i = skip_space(b, i)
+    if i >= n || b[i] != '=' { return false }
+    i = skip_space(b, i + 1)
+    if i >= n { return false }
+    if b[i] == '"' || b[i] == '\'' {
+        let q = b[i]
+        i = scan1(b, i + 1, q)
+        if i < n { i += 1 }
+        return false
+    }
+    while i < n && !is_space(b[i]) && b[i] != '>' { i += 1 }
+    false
 }
 
 priv struct SniffedAttr { name: str = "", value: str = "", done: bool = false }

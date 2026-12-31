@@ -273,6 +273,93 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
 
 /// A bare URL needs neither the option grammar nor a copy of the arguments.
 /// Use the ordinary validations and job defaults, including for errors.
+priv fn try_fast_batch(what: What, args: Vec<str>) -> Option<Batch> fails { ApiError } {
+    let r = ApiRequest { job: Job { what, native_depth: NATIVE_DEPTH } }
+    let output = "-"
+    let url = ""
+    let has_url = false
+    let has_format = false
+    let has_wh = false
+    let has_vp = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        match a {
+            "-o" | "--output" => {
+                if i + 1 >= args.len() { return .None }
+                output = args[i + 1].clone(); i += 2
+            }
+            "--json" => { r.json = true; i += 1 }
+            "--timings" => { r.job.timings = true; i += 1 }
+            "--no-private" => { r.job.allow_private = false; i += 1 }
+            "--full-page" => { r.job.full_page = true; i += 1 }
+            "--dark" => { r.job.dark = true; i += 1 }
+            "--outputs" => {
+                if i + 1 >= args.len() { return .None }
+                for name in args[i + 1].split(",") { add_output(mut r.job, name.trim_view())? }
+                i += 2
+            }
+            "--wait-until" => {
+                if i + 1 >= args.len() { return .None }
+                set_field(mut r, "wait_until", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--format" => {
+                if i + 1 >= args.len() { return .None }
+                has_format = true
+                set_field(mut r, "format", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--script" => {
+                if i + 1 >= args.len() { return .None }
+                set_field(mut r, "script", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--selector" => {
+                if i + 1 >= args.len() { return .None }
+                set_field(mut r, "selector", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--width" => {
+                if i + 1 >= args.len() { return .None }
+                has_wh = true
+                set_field(mut r, "width", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--height" => {
+                if i + 1 >= args.len() { return .None }
+                has_wh = true
+                set_field(mut r, "height", .Str(args[i + 1].clone()), true)?
+                i += 2
+            }
+            "--viewport" => {
+                if i + 1 >= args.len() { return .None }
+                has_vp = true
+                let dims = args[i + 1].ascii_lower_str().split("x")
+                if dims.len() != 2 { fail bad("write --viewport as WIDTHxHEIGHT") }
+                set_field(mut r, "width", .Str(dims[0].clone()), true)?
+                set_field(mut r, "height", .Str(dims[1].clone()), true)?
+                i += 2
+            }
+            _ => {
+                if a.starts_with("-") || has_url { return .None }
+                url = tidy_url(a)?
+                has_url = true
+                i += 1
+            }
+        }
+    }
+    if !has_url || (has_vp && has_wh) { return .None }
+    r.job.url = url.clone()
+    check_job(r.job)?
+    if !has_format {
+        let lo = output.ascii_lower_str()
+        if lo.ends_with(".jpg") || lo.ends_with(".jpeg") { r.job.format = .Jpeg }
+    }
+    let json = r.json || r.job.timings
+    .Some(Batch { job: move r.job, urls: [move url], output: move output, synced: false, json, width: 4 })
+}
+
 priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs } fails { ApiError, cli.Usage, std.sys.IoError } {
     if args.len() == 2 && !args[1].starts_with("-") {
         let job = Job { what, url: tidy_url(args[1])?, native_depth: NATIVE_DEPTH }
@@ -280,6 +367,7 @@ priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs } fa
         let urls: Vec<str> = [job.url.clone()]
         return Batch { job: move job, urls, output: "-", synced: false, json: false, width: 4 }
     }
+    if move try_fast_batch(what, args)? is .Some(fast) { return move fast }
     let m = cli.matches(page_spec(), args.slice(1, args.len()))?
     let b = batch(what, m)?
     let jar = value(m, "cookie-jar", "")

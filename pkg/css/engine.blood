@@ -521,7 +521,7 @@ priv fn index_one_sheet(
                 if c.classes.len() > 1 {
                     let best_len: u64 = std.u64.MAX
                     for k in 0..c.classes.len() {
-                        let blen: u64 = if e.quirks {
+                        let blen: u64 = if e.quirks && has_upper(c.classes[k]) {
                             let lo = to_lower(c.classes[k])
                             match idx.classes.get_view(lo) {
                                 .Some(bi) => idx.buckets[bi.to_owned()].len()
@@ -593,8 +593,12 @@ priv fn collect(e: Engine, d: dom.Document, n: base.NodeId, refs: [Ref], tree: b
     for candidate in refs {
         if candidate.direct {
             if candidate.shadow_only && in_doc { continue }
-            let sh = e.sheets[candidate.hit.r.sheet]
-            if candidate.hit.r.origin == 0 || sh.tree == tree || (sh.tree.is_none() && in_doc) { hits.push(candidate.hit) }
+            if candidate.hit.r.origin == 0 {
+                hits.push(candidate.hit)
+            } else {
+                let sh = e.sheets[candidate.hit.r.sheet]
+                if sh.tree == tree || (sh.tree.is_none() && in_doc) { hits.push(candidate.hit) }
+            }
             continue
         }
         if candidate.shadow_only && in_doc && !host { continue }
@@ -690,65 +694,121 @@ priv fn table_part(tag: str) -> bool {
     match tag { "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup" => true, _ => false }
 }
 
+priv fn table_part_atom(tag: base.Atom) -> bool {
+    tag == base.atom.TD || tag == base.atom.TH || tag == base.atom.TR
+        || tag == base.atom.TBODY || tag == base.atom.THEAD || tag == base.atom.TFOOT
+        || tag == base.atom.COL || tag == base.atom.COLGROUP
+}
+
+priv fn push_hint(mut out: Block, id: u16, move v: Val) {
+    out.declarations.push(Declaration {
+        id, name: "", value: "", important: false, dynamic: false, counting: false
+        fields: [Field { id, v: move v }]
+    })
+}
+
 priv fn image_input(d: dom.Document, n: base.NodeId) -> bool { d.attr(n, base.atom.TYPE) is .Some(t) && eq_lower(t, "image") }
 
 /// The elements whose `width` or `height` attribute is a size. On any other, a component's own `width` for
 /// instance, it means nothing to CSS.
-priv fn takes_size(d: dom.Document, n: base.NodeId, tag: str, width: bool) -> bool {
-    match tag {
-        "table" | "td" | "th" | "col" | "colgroup" | "iframe" | "object" | "embed" | "marquee" => true
-        "hr" => width
-        "tr" | "tbody" | "thead" | "tfoot" => !width
-        "input" => image_input(d, n)
-        _ => false
-    }
+priv fn takes_size_atom(d: dom.Document, n: base.NodeId, tag: base.Atom, width: bool) -> bool {
+    if tag == base.atom.TABLE || tag == base.atom.TD || tag == base.atom.TH
+        || tag == base.atom.COL || tag == base.atom.COLGROUP
+        || tag == base.atom.IFRAME || tag == base.atom.OBJECT || tag == base.atom.EMBED
+        || tag == base.atom.MARQUEE { return true }
+    if tag == base.atom.HR { return width }
+    if tag == base.atom.TR || tag == base.atom.TBODY || tag == base.atom.THEAD || tag == base.atom.TFOOT { return !width }
+    if tag == base.atom.INPUT { return image_input(d, n) }
+    false
 }
 
 /// `align` floats or lines up what is replaced, aligns the boxes in a `div`, `p` or table part, and only the text elsewhere.
-priv fn align_hint(tag: str, value: str, mut src: str) {
-    match tag {
-        "img" | "iframe" | "object" | "embed" => {
-            match value {
-                "left" | "right" => src.push("float:$value;vertical-align:top;")
-                "middle" | "center" => src.push("vertical-align:-webkit-baseline-middle;")
-                "absmiddle" => src.push("vertical-align:middle;")
-                "absbottom" => src.push("vertical-align:bottom;")
-                "bottom" => src.push("vertical-align:baseline;")
-                "top" => src.push("vertical-align:top;")
-                "texttop" => src.push("vertical-align:text-top;")
-                _ => {}
-            }
+priv fn align_hint(tag: base.Atom, value: str, mut out: Block) {
+    if tag == base.atom.IMG || tag == base.atom.IFRAME || tag == base.atom.OBJECT || tag == base.atom.EMBED {
+        match value {
+            "left" => { push_hint(mut out, prop.FLOAT, Val.Kw(kw.LEFT)); push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.TOP)) }
+            "right" => { push_hint(mut out, prop.FLOAT, Val.Kw(kw.RIGHT)); push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.TOP)) }
+            "middle" | "center" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.WEBKIT_BASELINE_MIDDLE))
+            "absmiddle" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.MIDDLE))
+            "absbottom" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.BOTTOM))
+            "bottom" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.BASELINE))
+            "top" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.TOP))
+            "texttop" => push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.TEXT_TOP))
+            _ => {}
         }
-        "table" => {
-            if value == "center" { src.push("margin-left:auto;margin-right:auto;") }
-            else if value == "left" || value == "right" { src.push("float:$value;") }
-        }
-        // The rule's own margins, and what takes no alignment.
-        "hr" | "caption" | "input" | "marquee" | "button" | "select" | "textarea" => {}
-        _ => {
-            let inner = tag == "div" || tag == "p" || table_part(tag)
-            let v = if value == "middle" { "center" } else { base.own(value) }
-            if v == "absmiddle" && table_part(tag) { src.push("text-align:center;") }
-            else if v == "left" || v == "right" || v == "center" { src.push(if inner { "text-align:-webkit-$v;" } else { "text-align:$v;" }) }
-            else if v == "justify" { src.push("text-align:justify;") }
-        }
+        return
     }
+    if tag == base.atom.TABLE {
+        if value == "center" {
+            push_hint(mut out, prop.MARGIN_LEFT, Val.Kw(kw.AUTO))
+            push_hint(mut out, prop.MARGIN_RIGHT, Val.Kw(kw.AUTO))
+        } else if value == "left" {
+            push_hint(mut out, prop.FLOAT, Val.Kw(kw.LEFT))
+        } else if value == "right" {
+            push_hint(mut out, prop.FLOAT, Val.Kw(kw.RIGHT))
+        }
+        return
+    }
+    if tag == base.atom.HR || tag == base.atom.CAPTION || tag == base.atom.INPUT
+        || tag == base.atom.MARQUEE || tag == base.atom.BUTTON || tag == base.atom.SELECT
+        || tag == base.atom.TEXTAREA { return }
+    let tp = table_part_atom(tag)
+    let inner = tag == base.atom.DIV || tag == base.atom.P || tp
+    let v: view str = if value == "middle" { "center" } else { value }
+    if v == "absmiddle" && tp { push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(kw.CENTER)) }
+    else if v == "left" { push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(if inner { kw.WEBKIT_LEFT } else { kw.LEFT })) }
+    else if v == "right" { push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(if inner { kw.WEBKIT_RIGHT } else { kw.RIGHT })) }
+    else if v == "center" { push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(if inner { kw.WEBKIT_CENTER } else { kw.CENTER })) }
+    else if v == "justify" { push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(kw.JUSTIFY)) }
 }
 
-/// `name:` with a colour by HTML's rules for old attributes: names, `#369`, and otherwise whatever hexadecimal
-/// digits there are, so that `336699` works without its sign.
+/// Colour by HTML's rules for old attributes, emitted directly as Val without allocating CSS text.
+priv fn legacy_color_val(value: str) -> Option<Val> {
+    let v = std.text.lower(value.trim())
+    if v == "" || v == "transparent" { return .None }
+    let word = true
+    for i in 0..v.len() { if v.byte(i) < 'a' || v.byte(i) > 'z' { word = false; break } }
+    if word {
+        let k = kw_find(v)
+        if k != 0 && color_kw(k).is_some() { return .Some(Val.Kw(k)) }
+    }
+    if v.len() == 4 && v.byte(0) == '#' && hexadecimal(v[1..]) {
+        let r = hex_val(v.byte(1))
+        let g = hex_val(v.byte(2))
+        let b = hex_val(v.byte(3))
+        return .Some(Val.Color(base.Color { r: r * 17, g: g * 17, b: b * 17, a: 255 }))
+    }
+    let digits: Vec<u8> = []
+    let i: u64 = if v.starts_with("#") { 1 } else { 0 }
+    while i < v.len() && digits.len() < 128 {
+        let c = v.byte(i)
+        if c & 192 != 128 { digits.push(if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') { c } else { '0' }) }
+        i += 1
+    }
+    while digits.is_empty() || digits.len() % 3 != 0 { digits.push('0') }
+    let part = digits.len() / 3
+    let skip: u64 = if part > 8 { part - 8 } else { 0 }
+    while part - skip > 2 && digits[skip] == '0' && digits[part + skip] == '0' && digits[2 * part + skip] == '0' { skip += 1 }
+    let shown = if part - skip > 2 { 2u64 } else { part - skip }
+    let chans: [u8; 3] = [0, 0, 0]
+    for k in 0u64..3 {
+        let base_i = k * part + skip
+        chans[k] = if shown == 1 { hex_val(digits[base_i]) } else { (hex_val(digits[base_i]) << 4) | hex_val(digits[base_i + 1]) }
+    }
+    .Some(Val.Color(base.Color { r: chans[0], g: chans[1], b: chans[2], a: 255 }))
+}
+
 priv fn push_legacy_color(mut src: str, name: str, value: str) {
     let v = std.text.lower(value.trim())
     if v == "" || v == "transparent" { return }
     let word = true
     for i in 0..v.len() { if v.byte(i) < 'a' || v.byte(i) > 'z' { word = false } }
-    if word && parse_property("color", v).is_some() { src.push("$name:$v;"); return }
+    if word && kw_find(v) != 0 && color_kw(kw_find(v)).is_some() { src.push("$name:$v;"); return }
     if v.len() == 4 && v.byte(0) == '#' && hexadecimal(v[1..]) { src.push("$name:$v;"); return }
     let digits: Vec<u8> = []
     let i: u64 = if v.starts_with("#") { 1 } else { 0 }
     while i < v.len() && digits.len() < 128 {
         let c = v.byte(i)
-        // A character counts once, however many bytes it takes.
         if c & 192 != 128 { digits.push(if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' { c } else { '0' }) }
         i += 1
     }
@@ -804,25 +864,59 @@ priv fn frame_tracks(list: str) -> (str, u64) {
     (out, count)
 }
 
+priv fn push_dim_hint(mut out: Block, id: u16, x: f64, pct: bool) {
+    push_hint(mut out, id, Val.Dim { v: x, u: if pct { .Pct } else { .Px } })
+}
+
+priv fn push_box_border_style(mut out: Block, kw_id: u16) {
+    push_hint(mut out, prop.BORDER_TOP_STYLE, Val.Kw(kw_id))
+    push_hint(mut out, prop.BORDER_RIGHT_STYLE, Val.Kw(kw_id))
+    push_hint(mut out, prop.BORDER_BOTTOM_STYLE, Val.Kw(kw_id))
+    push_hint(mut out, prop.BORDER_LEFT_STYLE, Val.Kw(kw_id))
+}
+
+priv fn push_box_border_width(mut out: Block, px: f64) {
+    push_hint(mut out, prop.BORDER_TOP_WIDTH, Val.Dim { v: px, u: .Px })
+    push_hint(mut out, prop.BORDER_RIGHT_WIDTH, Val.Dim { v: px, u: .Px })
+    push_hint(mut out, prop.BORDER_BOTTOM_WIDTH, Val.Dim { v: px, u: .Px })
+    push_hint(mut out, prop.BORDER_LEFT_WIDTH, Val.Dim { v: px, u: .Px })
+}
+
+priv fn push_box_border_color(mut out: Block, move v: Val) {
+    push_hint(mut out, prop.BORDER_TOP_COLOR, v.clone())
+    push_hint(mut out, prop.BORDER_RIGHT_COLOR, v.clone())
+    push_hint(mut out, prop.BORDER_BOTTOM_COLOR, v.clone())
+    push_hint(mut out, prop.BORDER_LEFT_COLOR, move v)
+}
+
 priv fn hints(d: dom.Document, n: base.NodeId, viewport: Media) -> Block {
     if d.at(n).ns is .Svg { return svg_hints(d,n) }
+    let el = d.at(n)
+    let tag = el.name
+    let out = Block {}
     let src = ""
-    let media = d.is_element(n,base.atom.IMG) || d.is_element(n,base.atom.VIDEO)
+    let media = tag == base.atom.IMG || tag == base.atom.VIDEO
     let w:f64 = 0.0
     let h:f64 = 0.0
     // cellpadding is a presentational hint on each cell, not a style
     // inherited through a nested table. Author padding still takes priority.
-    if d.is_element(n,base.atom.TD) || d.is_element(n,base.atom.TH) {
-        let table = d.at(n).parent
+    if tag == base.atom.TD || tag == base.atom.TH {
+        let table = el.parent
         while table.is_some() && !d.is_element(table,base.atom.TABLE) {
             table = d.at(table).parent
         }
         if table.is_some() && d.attr(table,base.atom.CELLPADDING) is .Some(value) {
             let px = std.num.parse_u64(value.trim_view()) ?? std.u64.MAX
-            if px <= 2147483647 { src.push("padding:${px}px;") }
+            if px <= 2147483647 {
+                let pxf = px.to_f64()
+                push_hint(mut out, prop.PADDING_TOP, Val.Dim { v: pxf, u: .Px })
+                push_hint(mut out, prop.PADDING_RIGHT, Val.Dim { v: pxf, u: .Px })
+                push_hint(mut out, prop.PADDING_BOTTOM, Val.Dim { v: pxf, u: .Px })
+                push_hint(mut out, prop.PADDING_LEFT, Val.Dim { v: pxf, u: .Px })
+            }
         }
     }
-    if d.is_element(n, base.atom.FRAMESET) {
+    if tag == base.atom.FRAMESET {
         let px = std.num.parse_u64(d.attr(n, base.atom.BORDER) ?? "6") ?? 6
         for name in [base.atom.ROWS, base.atom.COLS] {
             let tracks = frame_tracks(d.attr(n, name) ?? "*")
@@ -832,65 +926,92 @@ priv fn hints(d: dom.Document, n: base.NodeId, viewport: Media) -> Block {
         }
         return parse_declarations(src)
     }
-    for a in d.at(n).attrs {
+    for a in el.attrs {
         if !cascade_attr(a.name) || a.name == base.atom.LANG || a.name == base.atom.STYLE { continue }
-        let k = d.atoms.text(a.name)
+        let an = a.name
         let v = a.value
-        if media && (k == "width" || k == "height") {
+        if media && (an == base.atom.WIDTH || an == base.atom.HEIGHT) {
             if media_dimension(v) is .Some(size) {
                 let x = size.0
-                if size.1 { src.push("$k:$x%;") }
-                else {
-                    src.push("$k:${x}px;")
-                    if k == "width" { w = x } else { h = x }
+                push_dim_hint(mut out, if an == base.atom.WIDTH { prop.WIDTH } else { prop.HEIGHT }, x, size.1)
+                if !size.1 {
+                    if an == base.atom.WIDTH { w = x } else { h = x }
                 }
             }
             continue
         }
         // A canvas's attributes size its bitmap, not its box: layout takes them as its natural size.
-        if (k == "width" || k == "height") && d.is_element(n,base.atom.CANVAS) { continue }
-        let tag: view str = d.atoms.text(d.at(n).name)
-        if k == "width" || k == "height" {
-            if !takes_size(d, n, tag, k == "width") { continue }
+        if (an == base.atom.WIDTH || an == base.atom.HEIGHT) && tag == base.atom.CANVAS { continue }
+        if an == base.atom.WIDTH || an == base.atom.HEIGHT {
+            let is_w = an == base.atom.WIDTH
+            if !takes_size_atom(d, n, tag, is_w) { continue }
             let .Some(size) = media_dimension(v) else { continue }
             // Nothing is as narrow as 0 by an attribute in a table.
-            if size.0 == 0.0 && (tag == "table" || table_part(tag)) { continue }
-            src.push(if size.1 { "$k:${size.0}%;" } else { "$k:${size.0}px;" })
-        } else if k == "bgcolor" {
-            if tag == "body" || tag == "table" || tag == "marquee" || table_part(tag) { push_legacy_color(mut src, "background-color", v) }
-        } else if k == "color" {
-            if tag == "font" { push_legacy_color(mut src, "color", v) }
-        } else if k == "align" { align_hint(tag, std.text.lower(v.trim()), mut src) }
-        else if k == "valign" {
-            if tag == "table" || tag == "img" || table_part(tag) {
+            if size.0 == 0.0 && (tag == base.atom.TABLE || table_part_atom(tag)) { continue }
+            push_dim_hint(mut out, if is_w { prop.WIDTH } else { prop.HEIGHT }, size.0, size.1)
+        } else if an == base.atom.BGCOLOR {
+            if tag == base.atom.BODY || tag == base.atom.TABLE || tag == base.atom.MARQUEE || table_part_atom(tag) {
+                if move legacy_color_val(v) is .Some(cv) { push_hint(mut out, prop.BACKGROUND_COLOR, move cv) }
+            }
+        } else if an == base.atom.COLOR {
+            if tag == base.atom.FONT {
+                if move legacy_color_val(v) is .Some(cv) { push_hint(mut out, prop.COLOR, move cv) }
+            }
+        } else if an == base.atom.ALIGN { align_hint(tag, std.text.lower(v.trim()), mut out) }
+        else if an == base.atom.VALIGN {
+            if tag == base.atom.TABLE || tag == base.atom.IMG || table_part_atom(tag) {
                 let value = std.text.lower(v.trim())
-                if value == "top" || value == "middle" || value == "bottom" || value == "baseline" { src.push("vertical-align:$value;") }
+                if value == "top" { push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.TOP)) }
+                else if value == "middle" { push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.MIDDLE)) }
+                else if value == "bottom" { push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.BOTTOM)) }
+                else if value == "baseline" { push_hint(mut out, prop.VERTICAL_ALIGN, Val.Kw(kw.BASELINE)) }
             }
         }
-        else if k == "nowrap" { if tag == "td" || tag == "th" { src.push("white-space:nowrap;") } }
-        else if k == "face" { if tag == "font" && !v.contains(";") && !v.contains("!") { src.push("font-family:$v;") } }
-        else if k == "border" {
+        else if an == base.atom.NOWRAP {
+            if tag == base.atom.TD || tag == base.atom.TH {
+                push_hint(mut out, prop.WHITE_SPACE_COLLAPSE, Val.Kw(kw.COLLAPSE))
+                push_hint(mut out, prop.TEXT_WRAP_MODE, Val.Kw(kw.NOWRAP))
+            }
+        }
+        else if an == base.atom.FACE { if tag == base.atom.FONT && !v.contains(";") && !v.contains("!") { src.push("font-family:$v;") } }
+        else if an == base.atom.BORDER {
             // A table's `frame` attribute chooses the sides itself; without one all four stand out.
-            if tag == "table" {
+            if tag == base.atom.TABLE {
                 let frame = table_frame(d, n)
-                if frame == "" { src.push("border-style:outset;") }
+                if frame == "" { push_box_border_style(mut out, kw.OUTSET) }
                 if frame == "" || frame == "box" || frame == "border" {
-                    if v.trim_view() == "" { src.push("border-width:1px;") }
-                    else if media_dimension(v) is .Some(size) { src.push("border-width:${size.0}px;") }
+                    if v.trim_view() == "" { push_box_border_width(mut out, 1.0) }
+                    else if media_dimension(v) is .Some(size) { push_box_border_width(mut out, size.0) }
                 }
-            } else if tag == "img" || tag == "object" || tag == "input" && image_input(d, n) {
-                if media_dimension(v) is .Some(size) { src.push("border:${size.0}px solid;") }
+            } else if tag == base.atom.IMG || tag == base.atom.OBJECT || (tag == base.atom.INPUT && image_input(d, n)) {
+                if media_dimension(v) is .Some(size) {
+                    push_box_border_width(mut out, size.0)
+                    push_box_border_style(mut out, kw.SOLID)
+                }
             }
         }
-        else if k == "bordercolor" { if tag == "table" { push_legacy_color(mut src, "border-color", v) } }
-        else if k == "cellspacing" {
-            if tag == "table" && media_dimension(v) is .Some(size) { src.push("border-spacing:${size.0}px;") }
+        else if an == base.atom.BORDERCOLOR {
+            if tag == base.atom.TABLE {
+                if move legacy_color_val(v) is .Some(cv) { push_box_border_color(mut out, move cv) }
+            }
+        }
+        else if an == base.atom.CELLSPACING {
+            if tag == base.atom.TABLE && media_dimension(v) is .Some(size) {
+                push_hint(mut out, prop.WEBKIT_BORDER_HORIZONTAL_SPACING, Val.Dim { v: size.0, u: .Px })
+                push_hint(mut out, prop.WEBKIT_BORDER_VERTICAL_SPACING, Val.Dim { v: size.0, u: .Px })
+            }
         }
     }
-    legacy_hints(d, n, mut src)
+    legacy_hints(d, n, mut out, mut src)
     // Reserve the aspect ratio before image bytes arrive. "auto" lets
     // intrinsic dimensions win later and author CSS can override this hint.
-    if w > 0.0 && h > 0.0 { src.push("aspect-ratio:auto $w / $h;") }
-    if d.is_element(n,base.atom.IMG) { source_hints(d,n,viewport,mut src) }
-    if src == "" { Block {} } else { parse_declarations(src) }
+    if w > 0.0 && h > 0.0 {
+        push_hint(mut out, prop.ASPECT_RATIO, Val.Seq([Val.Kw(kw.AUTO), Val.Seq([Val.Num(w), Val.Slash, Val.Num(h)])]))
+    }
+    if tag == base.atom.IMG { source_hints(d,n,viewport,mut src) }
+    if src != "" {
+        let extra = parse_declarations(src)
+        for decl in move extra.declarations { out.declarations.push(move decl) }
+    }
+    out
 }

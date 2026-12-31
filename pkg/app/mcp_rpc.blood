@@ -204,9 +204,10 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
     if mv_opt is .Some(mv) {
         if mv.get_view("progressToken") is .Some(ptv) {
             if ptv.as_str().is_some() || ptv.as_i64().is_some() {
-                f.browsers[n].progress = ptv.to_owned().encode()
-                let copy = f.browsers[n].clone()
-                mcp_progress(mut f,copy,0,"Running $name")
+                let pt_enc = ptv.encode()
+                f.browsers[n].progress = pt_enc.clone()
+                let pcopy = McpSession { key:"", version:"", browser:ToolBrowser { context:"" }, peer:i, progress:move pt_enc, last:0 }
+                mcp_progress(mut f,pcopy,0,"Running $name")
             }
         }
     }
@@ -301,12 +302,9 @@ priv fn mcp_done(mut f: Front,n:u64,move result:ToolResult) needs { std.sys.Host
     } else {
         "$prefix$text"
     }
-    // Base64 PNG contains only [A-Za-z0-9+/=] — never needs byte-by-byte JSON escaping.
-    let image = if safe.png != "" { ",{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"${safe.png}\"}" } else { "" }
-    let content = "{\"content\":[{\"type\":\"text\",\"text\":${q(body_text)}}$image],\"isError\":${safe.failed}}"
     if progress != "" {
         let pcopy = McpSession { key:"", version:"", browser:ToolBrowser { context:"" }, peer, progress, last:0 }
         mcp_progress(mut f,pcopy,2,"Finished")
     }
-    mcp_ok(mut f,peer,id,content,modern)
+    mcp_done_write(mut f, peer, id, modern, body_text, safe.png, safe.failed)
 }

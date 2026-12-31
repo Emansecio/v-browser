@@ -286,9 +286,14 @@ priv fn complex_sel(s: Src, start: u32, end: u32, d: u32, relative: bool) -> Opt
         } else if !s.prefixes.is_empty() { c.ns = namespace_name(s,"")? }
         if qualified && (i >= end || (!(s.toks[i].kind is .Ident) && !is_delim(s,i,'*'))) { return .None }
         if i < end && s.toks[i].kind is .Ident {
-            let original = tok_text(s,i)
-            c.tag = to_lower(original)
-            if original != c.tag { c.foreign_tag = move original }
+            let t = s.toks[i]
+            if !t.esc && !has_upper(s.text[t.from.to_u64()..t.to.to_u64()]) {
+                c.tag = base.own(s.text[t.from.to_u64()..t.to.to_u64()])
+            } else {
+                let original = tok_text(s,i)
+                c.tag = to_lower(original)
+                if original != c.tag { c.foreign_tag = move original }
+            }
             sel.spec += 1
             i += 1
         } else if i < end && is_delim(s, i, '*') { c.universal = true; i += 1 }

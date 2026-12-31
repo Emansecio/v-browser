@@ -148,7 +148,7 @@ priv fn copy_buffer_prefix(mut rt: Runtime, dst: Value, src: Value, start: u64, 
     let to = rt.hidden(dst, 0).ix()
     let n = std.num.min(rt.buffers[to].len(), rt.buffers[from].len().saturating_sub(start))
     n = std.num.min(n, limit)
-    if from == to { for j in 0..n { rt.buffers[to][j] = rt.buffers[from][start + j] }; return }
+    if from == to { if n > 0 && start > 0 { rt.buffers[to].copy_within(0, start, n) }; return }
     if n == 0 { return }
     let into = std.mem.take(mut rt.buffers[to])
     into.copy_from_slice(0, rt.buffers[from], start, n)

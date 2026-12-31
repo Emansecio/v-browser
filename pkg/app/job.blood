@@ -223,12 +223,47 @@ priv fn brief(s: str) -> str {
     "${s[..end]}… (${s.len()} bytes)"
 }
 
+priv fn brief_view(s: str) -> str {
+    if s.len() <= 65_536 { return base.own(s) }
+    let end: u64 = 65_536
+    while !s.is_char_boundary(end) { end -= 1 }
+    "${s[..end]}… (${s.len()} bytes)"
+}
+
+priv fn push_brief(mut b: std.bytes.Bytes, s: str) {
+    if s.len() <= 65_536 { std.json.push_str(mut b, s); return }
+    let end: u64 = 65_536
+    while !s.is_char_boundary(end) { end -= 1 }
+    std.json.push_str(mut b, "${s[..end]}… (${s.len()} bytes)")
+}
+
 priv fn output_head(o: Output) -> str {
-    std.json.encode<OutputHead>(OutputHead {
-        fail: o.fail, message: brief(o.message), content_type: o.content_type.clone(), url: o.url.clone()
-        status: o.status, title: brief(o.title), width: o.width, height: o.height
-        notes: o.notes.map({ s => brief(s) }), pending_requests: o.pending_requests, timings: o.timings.clone(), session_jar: o.session_jar.clone(), session_cache: o.session_cache.clone()
-    })
+    let b = std.bytes.Bytes.with_capacity(256 + o.session_cache.len() + o.url.len() + o.title.len())
+    b.push_str("{\"fail\":")
+    b.push_str(std.json.encode<FailKind>(o.fail))
+    b.push_str(",\"message\":")
+    push_brief(mut b, o.message)
+    b.push_str(",\"content_type\":")
+    std.json.push_str(mut b, o.content_type)
+    b.push_str(",\"url\":")
+    std.json.push_str(mut b, o.url)
+    b.push_str(",\"status\":${o.status},\"title\":")
+    push_brief(mut b, o.title)
+    b.push_str(",\"width\":${o.width},\"height\":${o.height},\"notes\":[")
+    for i in 0..o.notes.len() {
+        if i > 0 { b.push_byte(',') }
+        push_brief(mut b, o.notes[i])
+    }
+    b.push_str("],\"pending_requests\":${o.pending_requests},\"timings\":")
+    if o.timings.is_empty() { b.push_str("[]") } else { b.push_str(std.json.encode<Vec<Timing>>(o.timings)) }
+    b.push_str(",\"session_jar\":")
+    if o.session_jar is .Some(jar) {
+        if jar.is_empty() { b.push_str("[]") } else { b.push_str(std.json.encode<Vec<net.Cookie>>(jar)) }
+    } else { b.push_str("null") }
+    b.push_str(",\"session_cache\":")
+    if o.session_cache.is_empty() { b.push_str("\"\"") } else { std.json.push_str(mut b, o.session_cache) }
+    b.push_byte('}')
+    std.bytes.Bytes.into_str(move b) ?? ""
 }
 
 pub fn Output.decode(frame: [u8]) -> Output fails { BadFrame } {

@@ -238,6 +238,9 @@ pub fn DOMTokenList_add(mut rt: js.Runtime, this: Handle, names: Vec<str>) fails
 
 pub fn DOMTokenList_remove(mut rt: js.Runtime, this: Handle, names: Vec<str>) fails { js.Throw } {
     for t in names { check_token(mut rt, t)? }
+    let n = rt.host.slots.dom_token_list.at[this.ix].on
+    let a = rt.host.slots.dom_token_list.at[this.ix].attr
+    if !rt.host.doc.has_attr(n, a) { return }
     let list = tokens_of(rt, this)
     list.retain { t => !names.contains(t) }
     write_tokens(mut rt, this, list)
@@ -245,6 +248,12 @@ pub fn DOMTokenList_remove(mut rt: js.Runtime, this: Handle, names: Vec<str>) fa
 
 pub fn DOMTokenList_toggle(mut rt: js.Runtime, this: Handle, token: str, force: Option<bool>) -> bool fails { js.Throw } {
     check_token(mut rt, token)?
+    let n = rt.host.slots.dom_token_list.at[this.ix].on
+    let a = rt.host.slots.dom_token_list.at[this.ix].attr
+    if a == base.atom.CLASS && force is .Some(want) {
+        let has = if rt.host.doc.atoms.find(token) is .Some(atom) { rt.host.doc.nodes[n.ix].classes.contains(atom) } else { false }
+        if has == want { return want }
+    }
     let list = tokens_of(rt, this)
     if list.contains(token) {
         if force is .Some(true) { return true }

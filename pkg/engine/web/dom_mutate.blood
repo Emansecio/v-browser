@@ -291,8 +291,10 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
     let slow = s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
     if !slow {
         let list = rt.host.doc.take_children(parent)
-        clear_detached_modals(mut rt.host)
-        rt.host.after_removal()
+        if !list.is_empty() {
+            clear_detached_modals(mut rt.host)
+            if !rt.host.view.sheets.is_empty() && rt.host.doc.is_connected(parent) { rt.host.after_removal() }
+        }
         return list
     }
     let out: Vec<base.NodeId> = []

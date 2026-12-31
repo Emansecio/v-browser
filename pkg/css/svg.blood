@@ -96,7 +96,7 @@ priv fn svg_hints(d:dom.Document,n:base.NodeId) -> Block {
     let out = Block {}
     let el = d.at(n)
     if el.name != base.atom.SVG || (el.parent.is_some() && d.at(el.parent).ns is .Svg) {
-        let _ = out.set_property("transform-origin","0 0",false)
+        push_hint(mut out, prop.TRANSFORM_ORIGIN, Val.Seq([Val.Dim { v: 0.0, u: .Px }, Val.Dim { v: 0.0, u: .Px }]))
     }
     for a in el.attrs {
         if !(a.ns is .None) { continue }

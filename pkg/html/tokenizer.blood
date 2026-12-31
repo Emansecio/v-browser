@@ -321,7 +321,46 @@ priv fn fast_tag(mut p: Parser, mut doc: dom.Document, text: str, at: u64) -> u6
         let name_from = i
         while i < n && is_attr_byte(b[i]) { i += 1 }
         if i >= n || b[i] == 0 { return 0 }
-        if i - name_from == 21 { p.saw_custom_reg = true }
+        if i - name_from == 21 {
+            let attr = intern_lower(mut p, mut doc, text, name_from, i)
+            if doc.atoms.text(attr) == "customelementregistry" { p.saw_custom_reg = true }
+            while i < n && is_space(b[i]) { i += 1 }
+            if i >= n { return 0 }
+            let value: str = ""
+            if b[i] == '=' {
+                i += 1
+                while i < n && is_space(b[i]) { i += 1 }
+                if i >= n { return 0 }
+                let q = b[i]
+                if q == '"' || q == '\'' {
+                    i += 1
+                    let value_from = i
+                    let refs = false
+                    i = scan3(b, i, q, '&', 0)
+                    while i < n && b[i] == '&' {
+                        refs = true
+                        i = scan3(b, i + 1, q, '&', 0)
+                    }
+                    if i >= n || b[i] == 0 { return 0 }
+                    let part:view str = text[value_from..i]
+                    if refs { push_decoded(mut value, part, true) } else { value = base.own(part) }
+                    i += 1
+                } else if q != '>' {
+                    let value_from = i
+                    let refs = false
+                    i = scan_bare(b, i)
+                    while i < n && b[i] == '&' {
+                        refs = true
+                        i = scan_bare(b, i + 1)
+                    }
+                    if i >= n || b[i] == 0 { return 0 }
+                    let part:view str = text[value_from..i]
+                    if refs { push_decoded(mut value, part, true) } else { value = base.own(part) }
+                }
+            }
+            if first_time(mut p, attr) { p.attrs.push(dom.Attr { name: attr, value: move value }) }
+            continue
+        }
         let attr = intern_lower(mut p, mut doc, text, name_from, i)
         while i < n && is_space(b[i]) { i += 1 }
         if i >= n { return 0 }
@@ -342,7 +381,7 @@ priv fn fast_tag(mut p: Parser, mut doc: dom.Document, text: str, at: u64) -> u6
                 }
                 if i >= n || b[i] == 0 { return 0 }
                 let part:view str = text[value_from..i]
-                if refs { push_decoded(mut value, part, true) } else { value.push(part) }
+                if refs { push_decoded(mut value, part, true) } else { value = base.own(part) }
                 i += 1
             } else if q != '>' {
                 let value_from = i
@@ -354,7 +393,7 @@ priv fn fast_tag(mut p: Parser, mut doc: dom.Document, text: str, at: u64) -> u6
                 }
                 if i >= n || b[i] == 0 { return 0 }
                 let part:view str = text[value_from..i]
-                if refs { push_decoded(mut value, part, true) } else { value.push(part) }
+                if refs { push_decoded(mut value, part, true) } else { value = base.own(part) }
             }
         }
         if first_time(mut p, attr) { p.attrs.push(dom.Attr { name: attr, value: move value }) }
@@ -444,7 +483,7 @@ priv fn end_piece(mut p: Parser, mut doc: dom.Document) {
     } else if p.attr_open {
         p.attr_open = false
         let s = p.name.to_str() ?? ""
-        if s.len() == 21 { p.saw_custom_reg = true }
+        if s == "customelementregistry" { p.saw_custom_reg = true }
         let name = doc.atoms.intern(s)
         if first_time(mut p, name) { p.attrs.push(dom.Attr { name, value: p.val.to_str() ?? "" }) }
         p.name.clear()

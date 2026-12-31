@@ -382,9 +382,9 @@ priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
     let out = std.bytes.Bytes.new()
     let to_flush: Vec<u32> = []
     while io.conns[c].live && io.conns[c].gen == gen {
-        match move (try io.conns[c].h2[0].receive(rx, mut at, mut out)) {
+        match move (try io.conns[c].h2[0].receive(rx, mut at, mut out, true)) {
             .Ok(.None) => break
-            .Ok(.Some(ev)) => io.h2_event(ci, move ev, mut out, at < rx.len(), mut to_flush)
+            .Ok(.Some(ev)) => io.h2_event(ci, move ev, rx.view_of(), mut out, at < rx.len(), mut to_flush)
             .Err(e) => {
                 for j in to_flush { io.job_flush_stream(j) }
                 io.conn_put(c, out)
@@ -406,7 +406,7 @@ priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
     let _ = io.conn_flush(ci)
 }
 
-priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.Bytes, more_rx: bool, mut to_flush: Vec<u32>)
+priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, rx: [u8], mut out: std.bytes.Bytes, more_rx: bool, mut to_flush: Vec<u32>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
     let c = ci.to_u64()
     io.conns[c].used = true
@@ -420,6 +420,17 @@ priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.By
                 io.h2_forget(c, stream)
                 io.conns[c].h2[0].cancel(stream, mut out)
             } else if end { io.h2_end(c, stream, j) }
+        }
+        .DataSpan { stream, from, to, end } => {
+            let j = io.h2_job(c, stream)
+            if j == NONE { return }
+            let defer_flush = end || more_rx
+            io.job_body(j, rx[from..to], !defer_flush)
+            if !end && more_rx && !to_flush.contains(j) { to_flush.push(j) }
+            if io.conns[c].live && end && io.h2_job(c, stream) == j {
+                to_flush.retain({ x => x != j })
+                io.h2_end(c, stream, j)
+            }
         }
         .Data { stream, bytes, end } => {
             let j = io.h2_job(c, stream)

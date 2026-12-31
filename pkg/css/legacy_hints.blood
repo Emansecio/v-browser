@@ -19,12 +19,18 @@ priv fn legacy_font_size(raw: str) -> u32 {
     pixels[std.num.clamp(size,1,7).to_u32() - 1]
 }
 
-priv fn legacy_spacing(d: dom.Document, n: base.NodeId, name: base.Atom, mut src: str, horizontal: bool) {
+priv fn legacy_spacing(d: dom.Document, n: base.NodeId, name: base.Atom, mut out: Block, horizontal: bool) {
     let .Some(raw) = d.attr(n, name) else { return }
     let px = std.num.parse_u64(raw.trim_view()) ?? std.u64.MAX
     if px > 2147483647 { return }
-    if horizontal { src.push("margin-left:${px}px;margin-right:${px}px;") }
-    else { src.push("margin-top:${px}px;margin-bottom:${px}px;") }
+    let pxf = px.to_f64()
+    if horizontal {
+        push_hint(mut out, prop.MARGIN_LEFT, Val.Dim { v: pxf, u: .Px })
+        push_hint(mut out, prop.MARGIN_RIGHT, Val.Dim { v: pxf, u: .Px })
+    } else {
+        push_hint(mut out, prop.MARGIN_TOP, Val.Dim { v: pxf, u: .Px })
+        push_hint(mut out, prop.MARGIN_BOTTOM, Val.Dim { v: pxf, u: .Px })
+    }
 }
 
 priv fn in_list(d: dom.Document, n: base.NodeId) -> bool {
@@ -37,16 +43,25 @@ priv fn in_list(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
-priv fn legacy_hints(d: dom.Document, n: base.NodeId, mut src: str) {
+priv fn legacy_hints(d: dom.Document, n: base.NodeId, mut out: Block, mut src: str) {
     let tag = d.at(n).name
     if d.quirks is .Yes {
-        if tag == base.atom.TABLE { src.push("font-size:medium;font-weight:normal;font-style:normal;font-variant:normal;line-height:normal;white-space:normal;text-align:start;") }
+        if tag == base.atom.TABLE {
+            push_hint(mut out, prop.FONT_SIZE, Val.Kw(kw.MEDIUM))
+            push_hint(mut out, prop.FONT_WEIGHT, Val.Kw(kw.NORMAL))
+            push_hint(mut out, prop.FONT_STYLE, Val.Kw(kw.NORMAL))
+            push_hint(mut out, prop.FONT_VARIANT_CAPS, Val.Kw(kw.NORMAL))
+            push_hint(mut out, prop.LINE_HEIGHT, Val.Kw(kw.NORMAL))
+            push_hint(mut out, prop.WHITE_SPACE_COLLAPSE, Val.Kw(kw.COLLAPSE))
+            push_hint(mut out, prop.TEXT_WRAP_MODE, Val.Kw(kw.WRAP))
+            push_hint(mut out, prop.TEXT_ALIGN, Val.Kw(kw.START))
+        }
         if tag == base.atom.FORM { src.push("margin-block-end:1em;") }
         // An item without a list has its mark inside.
-        if tag == base.atom.LI && !in_list(d, n) { src.push("list-style-position:inside;") }
-        if tag == base.atom.INPUT || tag == base.atom.TEXTAREA { src.push("box-sizing:border-box;") }
+        if tag == base.atom.LI && !in_list(d, n) { push_hint(mut out, prop.LIST_STYLE_POSITION, Val.Kw(kw.INSIDE)) }
+        if tag == base.atom.INPUT || tag == base.atom.TEXTAREA { push_hint(mut out, prop.BOX_SIZING, Val.Kw(kw.BORDER_BOX)) }
     }
-    if (tag == base.atom.BODY || tag == base.atom.TABLE || table_part(d.atoms.text(tag))) &&
+    if (tag == base.atom.BODY || tag == base.atom.TABLE || table_part_atom(tag)) &&
         d.attr(n, base.atom.BACKGROUND) is .Some(url) && url.trim_view() != "" {
         src.push("background-image:url(")
         push_quoted(mut src, url.trim_view())
@@ -54,49 +69,65 @@ priv fn legacy_hints(d: dom.Document, n: base.NodeId, mut src: str) {
     }
     if tag == base.atom.HR {
         if d.attr(n, base.atom.ALIGN) is .Some(align) {
-            if eq_lower(align, "left") { src.push("margin-left:0;margin-right:auto;") }
-            if eq_lower(align, "right") { src.push("margin-left:auto;margin-right:0;") }
+            if eq_lower(align, "left") {
+                push_hint(mut out, prop.MARGIN_LEFT, Val.Dim { v: 0.0, u: .Px })
+                push_hint(mut out, prop.MARGIN_RIGHT, Val.Kw(kw.AUTO))
+            }
+            if eq_lower(align, "right") {
+                push_hint(mut out, prop.MARGIN_LEFT, Val.Kw(kw.AUTO))
+                push_hint(mut out, prop.MARGIN_RIGHT, Val.Dim { v: 0.0, u: .Px })
+            }
         }
         if d.attr(n, base.atom.COLOR) is .Some(v) {
-            src.push("border-style:solid;")
-            push_legacy_color(mut src, "border-color", v)
-            push_legacy_color(mut src, "background-color", v)
-        } else if d.has_attr(n, base.atom.NOSHADE) { src.push("border-style:solid;background-color:currentcolor;") }
+            push_box_border_style(mut out, kw.SOLID)
+            if move legacy_color_val(v) is .Some(cv) {
+                push_hint(mut out, prop.BACKGROUND_COLOR, cv.clone())
+                push_box_border_color(mut out, move cv)
+            }
+        } else if d.has_attr(n, base.atom.NOSHADE) {
+            push_box_border_style(mut out, kw.SOLID)
+            push_hint(mut out, prop.BACKGROUND_COLOR, Val.Kw(kw.CURRENTCOLOR))
+        }
         if d.attr(n, base.atom.SIZE) is .Some(raw) {
             let size = std.num.parse_u64(raw.trim_view()) ?? std.u64.MAX
-            if size < 2 { src.push("border-bottom-width:0;") }
-            else if size <= 2147483647 { src.push("height:${size - 2}px;") }
+            if size < 2 { push_hint(mut out, prop.BORDER_BOTTOM_WIDTH, Val.Dim { v: 0.0, u: .Px }) }
+            else if size <= 2147483647 { push_hint(mut out, prop.HEIGHT, Val.Dim { v: (size - 2).to_f64(), u: .Px }) }
         }
     } else if tag == base.atom.FONT {
         if d.attr(n, base.atom.SIZE) is .Some(raw) {
             let px = legacy_font_size(raw)
-            if px > 0 { src.push("font-size:${px}px;") }
+            if px > 0 { push_hint(mut out, prop.FONT_SIZE, Val.Dim { v: px.to_f64(), u: .Px }) }
         }
     } else if tag == base.atom.BODY {
-        legacy_spacing(d, n, if d.has_attr(n, base.atom.MARGINWIDTH) { base.atom.MARGINWIDTH } else { base.atom.LEFTMARGIN }, mut src, true)
-        legacy_spacing(d, n, if d.has_attr(n, base.atom.MARGINHEIGHT) { base.atom.MARGINHEIGHT } else { base.atom.TOPMARGIN }, mut src, false)
-        if d.attr(n, base.atom.TEXT) is .Some(v) { push_legacy_color(mut src, "color", v) }
-    } else if tag == base.atom.IMG || tag == base.atom.INPUT || tag == base.atom.OBJECT || tag == base.atom.EMBED || d.atoms.text(tag) == "marquee" {
-        legacy_spacing(d, n, base.atom.HSPACE, mut src, true)
-        legacy_spacing(d, n, base.atom.VSPACE, mut src, false)
+        legacy_spacing(d, n, if d.has_attr(n, base.atom.MARGINWIDTH) { base.atom.MARGINWIDTH } else { base.atom.LEFTMARGIN }, mut out, true)
+        legacy_spacing(d, n, if d.has_attr(n, base.atom.MARGINHEIGHT) { base.atom.MARGINHEIGHT } else { base.atom.TOPMARGIN }, mut out, false)
+        if d.attr(n, base.atom.TEXT) is .Some(v) {
+            if move legacy_color_val(v) is .Some(cv) { push_hint(mut out, prop.COLOR, move cv) }
+        }
+    } else if tag == base.atom.IMG || tag == base.atom.INPUT || tag == base.atom.OBJECT || tag == base.atom.EMBED || tag == base.atom.MARQUEE {
+        legacy_spacing(d, n, base.atom.HSPACE, mut out, true)
+        legacy_spacing(d, n, base.atom.VSPACE, mut out, false)
     } else if tag == base.atom.BR {
         if d.attr(n, base.atom.CLEAR) is .Some(v) {
             let k = to_lower(v)
-            if k == "all" { src.push("clear:both;") }
-            if k == "left" || k == "right" || k == "both" { src.push("clear:$k;") }
+            if k == "all" || k == "both" { push_hint(mut out, prop.CLEAR, Val.Kw(kw.BOTH)) }
+            else if k == "left" { push_hint(mut out, prop.CLEAR, Val.Kw(kw.LEFT)) }
+            else if k == "right" { push_hint(mut out, prop.CLEAR, Val.Kw(kw.RIGHT)) }
         }
     } else if tag == base.atom.OL || tag == base.atom.UL || tag == base.atom.LI {
         if d.attr(n, base.atom.TYPE) is .Some(v) {
             if tag != base.atom.UL {
-                if v == "A" { src.push("list-style-type:upper-alpha;") }
-                if v == "a" { src.push("list-style-type:lower-alpha;") }
-                if v == "I" { src.push("list-style-type:upper-roman;") }
-                if v == "i" { src.push("list-style-type:lower-roman;") }
-                if v == "1" { src.push("list-style-type:decimal;") }
+                if v == "A" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.UPPER_ALPHA)) }
+                if v == "a" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.LOWER_ALPHA)) }
+                if v == "I" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.UPPER_ROMAN)) }
+                if v == "i" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.LOWER_ROMAN)) }
+                if v == "1" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.DECIMAL)) }
             }
             if tag != base.atom.OL {
                 let k = to_lower(v)
-                if k == "circle" || k == "disc" || k == "square" { src.push("list-style-type:$k;") }
+                if k == "circle" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.CIRCLE)) }
+                else if k == "disc" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.DISC)) }
+                else if k == "square" { push_hint(mut out, prop.LIST_STYLE_TYPE, Val.Kw(kw.SQUARE)) }
             }
         }
     }

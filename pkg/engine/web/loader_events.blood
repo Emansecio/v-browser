@@ -139,13 +139,17 @@ priv fn document_mime(head: net.Head) -> (str, str) {
 }
 
 priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
+    let at = h.loads.index_of_opt(id)
     let is_doc = false
-    if h.loads.get_view(id) is .Some(p) { is_doc = p.what is .Document }
-    if !is_doc {
-        let at = h.loads.index_of_opt(id)
-        if at is .Some(i) { h.loads.with_value_mut(i, { mut p => p.head = .Some(head.clone()) }) }
-        return
+    let held: Option<net.Head> = .Some(move head)
+    if at is .Some(i) {
+        h.loads.with_value_mut(i, { mut p =>
+            is_doc = p.what is .Document
+            if !is_doc { p.head = std.mem.take(mut held) }
+        })
     }
+    if !is_doc { return }
+    let .Some(head) = move held else { return }
     if framing_refused(h, head) is .Some(why) {
         refuse_frame(mut h, id, head.url, why)
         return

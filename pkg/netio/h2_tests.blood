@@ -38,6 +38,7 @@ priv fn told(mut p: Pair, bytes: [u8]) -> str {
                     s.push(if end { " end;" } else { ";" })
                 }
                 .Data { bytes: b, end, .. } => s.push("${header_text(b)}${if end { " end" } else { "" }};")
+                .DataSpan { from, to, end, .. } => s.push("${header_text(bytes[from..to])}${if end { " end" } else { "" }};")
                 .End { .. } => s.push("end;")
                 .Reset { code, .. } => s.push("reset $code;")
                 .Broken { .. } => s.push("broken;")

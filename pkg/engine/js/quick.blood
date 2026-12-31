@@ -22,6 +22,11 @@ priv const Q_HAS_INSTANCE: u8 = 15
 /// Getter of a typed array's length.
 priv const Q_TYPED_LENGTH: u8 = 16
 priv const Q_POP: u8 = 17
+priv const Q_MAP_GET: u8 = 18
+priv const Q_MAP_SET: u8 = 19
+priv const Q_MAP_HAS: u8 = 20
+priv const Q_SET_ADD: u8 = 21
+priv const Q_SET_HAS: u8 = 22
 
 /// `rt.quick` has a place for the first 128 functions of the first 32 modules.
 priv const QUICK_SIZE: u64 = 4096
@@ -40,13 +45,17 @@ priv fn find_quick(mut rt: Runtime) {
     let math = rt.get(rt.global(), rt.key("Math")) ?? UNDEFINED
     let text = rt.proto(P_STRING)
     let ctor = rt.get(text, js.sym.CONSTRUCTOR) ?? UNDEFINED
-    let list: [(Value, str, u8); 14] = [
+    let map_p = rt.proto(P_MAP)
+    let set_p = rt.proto(P_SET)
+    let list: [(Value, str, u8); 19] = [
         (text, "charCodeAt", Q_CHAR_CODE_AT), (text, "charAt", Q_CHAR_AT), (math, "imul", Q_IMUL)
         (math, "sqrt", Q_SQRT), (math, "floor", Q_FLOOR), (math, "ceil", Q_CEIL), (math, "abs", Q_ABS)
         (math, "min", Q_MIN), (math, "max", Q_MAX), (rt.proto(P_ARRAY), "push", Q_PUSH)
         (rt.proto(P_ARRAY), "pop", Q_POP)
         (rt.proto(F_ARRAY), "isArray", Q_IS_ARRAY), (rt.proto(P_OBJECT), "hasOwnProperty", Q_HAS_OWN)
         (ctor, "fromCharCode", Q_FROM_CHAR_CODE)
+        (map_p, "get", Q_MAP_GET), (map_p, "set", Q_MAP_SET), (map_p, "has", Q_MAP_HAS)
+        (set_p, "add", Q_SET_ADD), (set_p, "has", Q_SET_HAS)
     ]
     for item in list {
         let f = rt.get(item.0, rt.key(item.1)) ?? UNDEFINED
@@ -148,6 +157,28 @@ priv fn quick_native(mut rt: Runtime, q: u8, at: u32, argc: u32) -> Value {
         }
         Q_FROM_CHAR_CODE => {
             if argc == 1 && x.is_int() { rt.str_unit(x.as_int().to_u32() & 0xFFFF) } else { EMPTY }
+        }
+        Q_MAP_GET | Q_MAP_SET | Q_MAP_HAS | Q_SET_ADD | Q_SET_HAS => {
+            let is_set = q == Q_SET_ADD || q == Q_SET_HAS
+            if rt.class_of(this) != (if is_set { CLASS_SET } else { CLASS_MAP }) { return EMPTY }
+            let k = collection_key(x)
+            let p = ordered_find(mut rt, this, k)
+            if q == Q_MAP_HAS || q == Q_SET_HAS { return Value.bool(p != 0) }
+            if q == Q_MAP_GET { return if p != 0 { rt.val(p + 1) } else { UNDEFINED } }
+            let v = if is_set { k } else if argc > 1 { rt.stack[at + 3] } else { UNDEFINED }
+            if p != 0 {
+                if !is_set { rt.set_val(p + 1, v) }
+                return this
+            }
+            let cap = rt.hidden(this, 1).ix()
+            let len = rt.hidden(this, 2).ix()
+            let serial = rt.hidden(this, 4)
+            if cap == 0 || len == cap / 2 || serial.bits == 0xffff_ffff_ffff { return EMPTY }
+            ordered_append(mut rt, rt.hidden(this, 0).ix(), cap, len, k, v, serial)
+            rt.set_hidden(this, 2, Value.raw(len.to_u64() + 1))
+            rt.set_hidden(this, 3, Value.raw(rt.hidden(this, 3).bits + 1))
+            rt.set_hidden(this, 4, Value.raw(serial.bits + 1))
+            this
         }
         _ => EMPTY
     }

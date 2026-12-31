@@ -146,6 +146,7 @@ priv fn charge(k: CacheKeep) -> u64 {
 priv fn Cache.evict(mut cache: Cache, i: u64) {
     cache.used -= charge(cache.entries[i])
     let _ = try cache.entries.remove(i)
+    cache.gen += 1
 }
 
 priv fn Cache.save(mut cache: Cache, move k: CacheKeep, write: bool) needs { std.sys.Fs } {
@@ -224,6 +225,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                    (io.cache.entries[i].meta.url == url || cache_reusable(io.cache.entries[i].meta,io.jobs[ji].req,mode,io.unix)) {
                     io.cache.used -= charge(io.cache.entries[i])
                     item = io.cache.entries.try_remove(i)
+                    if item.is_some() { io.cache.gen += 1 }
                     break
                 }
             }

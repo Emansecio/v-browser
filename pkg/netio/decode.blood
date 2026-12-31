@@ -1,5 +1,4 @@
-/// `Content-Encoding`: gzip as the bytes arrive, everything else when the body is complete
-/// (Blood's zlib, Brotli and Zstandard decoders take whole streams).
+/// `Content-Encoding`: gzip and zstd as the bytes arrive, deflate and Brotli when the body is complete.
 namespace net
 
 @derive(Copy, Eq, Show)
@@ -9,10 +8,11 @@ pub enum Coding { Gzip, Deflate, Brotli, Zstd }
 @derive(Copy, Eq, Show)
 pub enum DecodeError { Corrupt, TooLarge }
 
-/// The codings of a body, in the order they were applied, with a gzip stream's running state.
+/// The codings of a body, in the order they were applied, with a gzip or zstd stream's running state.
 pub struct Decoding {
     pub codings: Vec<Coding>
     priv gzip: Vec<std.compress.gzip.Decoder>
+    priv zstd: Vec<std.compress.zstd.Decoder>
     /// How many bytes `flush` gave out that `gzip` has yet to give.
     priv ahead: u64
     /// Undecoded bytes waiting for the end.
@@ -34,20 +34,33 @@ pub fn Decoding.from_header(value: str, limit: u64) -> Option<Decoding> {
     }
     if codings.is_empty() || codings.len() > 4 { return .None }
     let gzip: Vec<std.compress.gzip.Decoder> = []
+    let zstd: Vec<std.compress.zstd.Decoder> = []
     if codings.len() == 1 && codings[0] == .Gzip {
         gzip.push(std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: limit }))
+    } else if codings.len() == 1 && codings[0] == .Zstd {
+        zstd.push(std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: limit }))
     }
-    .Some(Decoding { codings: move codings, gzip: move gzip, ahead: 0, held: [], limit })
+    .Some(Decoding { codings: move codings, gzip: move gzip, zstd: move zstd, ahead: 0, held: [], limit })
 }
 
 /// Whether decoded bytes come out before the end.
-pub fn Decoding.streams(d: Decoding) -> bool { !d.gzip.is_empty() }
+pub fn Decoding.streams(d: Decoding) -> bool { !d.gzip.is_empty() || !d.zstd.is_empty() }
 
 pub fn Decoding.reserve_held(mut d: Decoding, cap: u64) {
-    if d.gzip.is_empty() && cap > 0 && cap <= 4_194_304 { d.held.reserve(cap) }
+    if d.gzip.is_empty() && d.zstd.is_empty() && cap > 0 && cap <= 4_194_304 { d.held.reserve(cap) }
 }
 
 pub fn Decoding.feed(mut d: Decoding, bytes: [u8], mut out: Vec<u8>) fails { DecodeError } {
+    if !d.zstd.is_empty() {
+        let r = try d.zstd[0].push_bounded(bytes, 0, mut out)
+        if r is .Err(e) {
+            match e {
+                .OutputTooLarge => fail DecodeError.TooLarge
+                _ => fail DecodeError.Corrupt
+            }
+        }
+        return
+    }
     if d.gzip.is_empty() {
         if d.held.len().saturating_add(bytes.len()) > d.limit { fail DecodeError.TooLarge }
         d.held.push_bytes(bytes)
@@ -93,6 +106,16 @@ priv fn Decoding.skip_flushed(mut d: Decoding, from: u64, mut out: Vec<u8>) {
 
 /// The body is complete (or `cut`, when what can be decoded is wanted anyway).
 pub fn Decoding.finish(mut d: Decoding, mut out: Vec<u8>) fails { DecodeError } {
+    if !d.zstd.is_empty() {
+        let r = try d.zstd[0].finish_reuse(mut out)
+        if r is .Err(e) {
+            match e {
+                .OutputTooLarge => fail DecodeError.TooLarge
+                _ => fail DecodeError.Corrupt
+            }
+        }
+        return
+    }
     if !d.gzip.is_empty() {
         // A stream cut short, or one without its trailer, still showed what it had.
         if d.gzip[0].is_finished() { return }
@@ -121,6 +144,13 @@ pub fn Decoding.finish(mut d: Decoding, mut out: Vec<u8>) fails { DecodeError } 
 
 pub fn decode_whole(c: Coding, bytes: [u8], limit: u64) -> Vec<u8> fails { DecodeError } {
     let cap = std.num.min(bytes.len().saturating_mul(3), std.num.min(limit, 4_194_304))
+    if c == .Zstd {
+        if (try std.compress.zstd.inspect_frame_header(bytes)) is .Ok(info) {
+            if info.content_size is .Some(sz) && sz > 0 {
+                cap = std.num.min(sz, std.num.min(limit, 16_777_216))
+            }
+        }
+    }
     let out: Vec<u8> = Vec.with_capacity(cap)
     match c {
         .Gzip => try { let _ = std.compress.gzip.decompress_into(bytes, limit, mut out)? } catch {

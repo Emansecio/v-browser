@@ -491,7 +491,11 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
         }
         .AllCookies(id) => { let all = io.jar.all(io.unix); io.emit(.CookieList { id, cookies: move all }) }
         .LoadCookies(list) => { for i in 0..list.len() { io.jar.put(list[i].clone(), io.unix) } }
-        .ClearHttp => io.cache = Cache.new(io.config.cache_bytes, io.config.cache_dir)
+        .ClearHttp => {
+            let next_gen = io.cache.gen + 1
+            io.cache = Cache.new(io.config.cache_bytes, io.config.cache_dir)
+            io.cache.gen = next_gen
+        }
         .ClearCookies => io.jar.clear()
         .ReadFile { id, path, sample } => {
             match move (try read_local_file(path, sample)) {
@@ -540,7 +544,9 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                 }
             }
             io.roots.clear()
+            let next_gen = io.cache.gen + 1
             io.cache = Cache.new(io.config.cache_bytes, "")
+            io.cache.gen = next_gen
             io.config.insecure = ignore
         }
         .SetHeaders(h) => { io.config.headers = move h }

@@ -92,35 +92,184 @@ priv fn typed_method(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw }
         }
         return dest
     }
-    if id == 84 || id == 85 {
-        let raw = if id == 84 { encode_element(mut rt, kind, x)? } else { 0 }
-        let target = if id == 85 { rt.to_position(x, len, 0)? } else { 0 }
+    if id == 84 {
+        let raw = encode_element(mut rt, kind, x)?
+        let start = rt.to_position(y, len, 0)?
+        let end = rt.to_position(rt.arg(a, 2), len, len)?
+        let .Some(span) = view_span(rt, v) else { fail rt.type_error("Invalid view") }
+        let n = std.num.min(span.bytes / width, len)
+        let count = std.num.min(end, n).saturating_sub(start)
+        if count > 0 {
+            let lo = span.off + start * width
+            let nbytes = count * width
+            let b0 = raw & 0xFF
+            let uniform = width == 1
+                || (width == 2 && (raw & 0xFFFF) == b0 * 0x0101)
+                || (width == 4 && (raw & 0xFFFF_FFFF) == b0 * 0x0101_0101)
+                || (width == 8 && raw == b0 * 0x0101_0101_0101_0101)
+            if uniform {
+                let s = rt.buffers[span.index].slice_mut(lo, lo + nbytes)
+                std.slice.fill(mut s, b0.to_u8())
+            } else if width == 2 {
+                let p16 = raw & 0xFFFF
+                let w64 = p16 | (p16 << 16) | (p16 << 32) | (p16 << 48)
+                let pos = lo
+                let hi = lo + nbytes
+                while pos + 8 <= hi { std.bytes.store_u64_le_slice(mut rt.buffers[span.index], pos, w64); pos += 8 }
+                while pos < hi { std.bytes.store_u16_le_slice(mut rt.buffers[span.index], pos, p16.to_u16()); pos += 2 }
+            } else if width == 4 {
+                let p32 = raw & 0xFFFF_FFFF
+                let w64 = p32 | (p32 << 32)
+                let pos = lo
+                let hi = lo + nbytes
+                while pos + 8 <= hi { std.bytes.store_u64_le_slice(mut rt.buffers[span.index], pos, w64); pos += 8 }
+                if pos < hi { std.bytes.store_u32_le_slice(mut rt.buffers[span.index], pos, p32.to_u32()) }
+            } else {
+                let pos = lo
+                let hi = lo + nbytes
+                while pos < hi { std.bytes.store_u64_le_slice(mut rt.buffers[span.index], pos, raw); pos += 8 }
+            }
+        }
+        return v
+    }
+    if id == 85 {
+        let target = rt.to_position(x, len, 0)?
         let start = rt.to_position(y, len, 0)?
         let end = rt.to_position(rt.arg(a, 2), len, len)?
         let .Some(span) = view_span(rt, v) else { fail rt.type_error("Invalid view") }
         let n = std.num.min(span.bytes / width, len)
         let count = std.num.min(n.saturating_sub(target), std.num.min(end, n).saturating_sub(start))
-        for i in 0..count {
-            let j = if target > start { count - 1 - i } else { i }
-            let bits = if id == 84 { raw } else { read_bits(rt, span, (start + j) * width, width, true) }
-            write_bits(mut rt, span, ((if id == 84 { start } else { target }) + j) * width, width, true, bits)
+        if count > 0 {
+            rt.buffers[span.index].copy_within(span.off + target * width, span.off + start * width, count * width)
         }
         return v
     }
-    if id >= 86 && id <= 88 {
-        let at = if id == 88 { rt.to_integer(x)? } else { 0.0 }
-        if at < 0.0 { at += len.to_f64() }
-        let replace = if id == 88 { encode_element(mut rt, kind, y)? } else { 0 }
-        if id == 88 && (at < 0.0 || at >= typed_length(rt, v).to_f64()) { fail rt.range_error("Invalid index") }
-        let dest = if id == 86 { v } else { typed_alloc(mut rt, rt.proto(P_INT8_ARRAY + kind), kind, len)? }
+    if id == 86 {
+        let .Some(src) = view_span(rt, v) else { fail rt.type_error("Invalid view") }
+        if width == 1 && src.off == 0 && len == rt.buffers[src.index].len() {
+            rt.buffers[src.index].reverse()
+            return v
+        }
+        let avail = src.bytes / width
+        if avail >= len {
+            let off = src.off
+            let i: u64 = 0
+            let half = len / 2
+            match width {
+                1 => {
+                    let s = rt.buffers[src.index].slice_mut(off, off + len)
+                    while i < half { std.slice.swap(mut s, i, len - 1 - i); i += 1 }
+                }
+                2 => {
+                    while i < half {
+                        let a_pos = off + i * 2
+                        let b_pos = off + (len - 1 - i) * 2
+                        let va = std.bytes.load_u16_le(rt.buffers[src.index], a_pos)
+                        let vb = std.bytes.load_u16_le(rt.buffers[src.index], b_pos)
+                        std.bytes.store_u16_le_slice(mut rt.buffers[src.index], a_pos, vb)
+                        std.bytes.store_u16_le_slice(mut rt.buffers[src.index], b_pos, va)
+                        i += 1
+                    }
+                }
+                4 => {
+                    while i < half {
+                        let a_pos = off + i * 4
+                        let b_pos = off + (len - 1 - i) * 4
+                        let va = std.bytes.load_u32_le(rt.buffers[src.index], a_pos)
+                        let vb = std.bytes.load_u32_le(rt.buffers[src.index], b_pos)
+                        std.bytes.store_u32_le_slice(mut rt.buffers[src.index], a_pos, vb)
+                        std.bytes.store_u32_le_slice(mut rt.buffers[src.index], b_pos, va)
+                        i += 1
+                    }
+                }
+                _ => {
+                    while i < half {
+                        let a_pos = off + i * 8
+                        let b_pos = off + (len - 1 - i) * 8
+                        let va = std.bytes.load_u64_le(rt.buffers[src.index], a_pos)
+                        let vb = std.bytes.load_u64_le(rt.buffers[src.index], b_pos)
+                        std.bytes.store_u64_le_slice(mut rt.buffers[src.index], a_pos, vb)
+                        std.bytes.store_u64_le_slice(mut rt.buffers[src.index], b_pos, va)
+                        i += 1
+                    }
+                }
+            }
+            return v
+        }
+        let oob = encode_element(mut rt, kind, UNDEFINED)?
+        for i in 0..(len / 2) {
+            let j = len - 1 - i
+            let bits = if j >= avail { oob } else { read_bits(rt, src, j * width, width, true) }
+            write_bits(mut rt, src, j * width, width, true, read_bits(rt, src, i * width, width, true))
+            write_bits(mut rt, src, i * width, width, true, bits)
+        }
+        return v
+    }
+    if id == 87 {
+        let dest = typed_alloc(mut rt, rt.proto(P_INT8_ARRAY + kind), kind, len)?
         let .Some(src) = view_span(rt, v) else { fail rt.type_error("Invalid view") }
         let .Some(dst) = view_span(rt, dest) else { fail rt.type_error("Invalid view") }
-        for i in 0..(if id == 86 { len / 2 } else { len }) {
-            let j = if id == 88 { i } else { len - 1 - i }
-            let bits = if id == 88 && i == at.to_u64() { replace } else if j >= src.bytes / width {
-                encode_element(mut rt, kind, UNDEFINED)?
-            } else { read_bits(rt, src, j * width, width, true) }
-            if id == 86 { write_bits(mut rt, src, j * width, width, true, read_bits(rt, src, i * width, width, true)) }
+        let avail = src.bytes / width
+        if avail >= len {
+            let dbuf = std.mem.take(mut rt.buffers[dst.index])
+            let sbuf = rt.buffers[src.index]
+            let soff = src.off
+            let doff = dst.off
+            match width {
+                1 => {
+                    for i in 0..len { dbuf[doff + i] = sbuf[soff + (len - 1 - i)] }
+                }
+                2 => {
+                    for i in 0..len {
+                        let val = std.bytes.load_u16_le(sbuf, soff + (len - 1 - i) * 2)
+                        std.bytes.store_u16_le_slice(mut dbuf, doff + i * 2, val)
+                    }
+                }
+                4 => {
+                    for i in 0..len {
+                        let val = std.bytes.load_u32_le(sbuf, soff + (len - 1 - i) * 4)
+                        std.bytes.store_u32_le_slice(mut dbuf, doff + i * 4, val)
+                    }
+                }
+                _ => {
+                    for i in 0..len {
+                        let val = std.bytes.load_u64_le(sbuf, soff + (len - 1 - i) * 8)
+                        std.bytes.store_u64_le_slice(mut dbuf, doff + i * 8, val)
+                    }
+                }
+            }
+            rt.buffers[dst.index] = move dbuf
+            return dest
+        }
+        let oob = encode_element(mut rt, kind, UNDEFINED)?
+        for i in 0..len {
+            let j = len - 1 - i
+            let bits = if j >= avail { oob } else { read_bits(rt, src, j * width, width, true) }
+            write_bits(mut rt, dst, i * width, width, true, bits)
+        }
+        return dest
+    }
+    if id == 88 {
+        let at = rt.to_integer(x)?
+        if at < 0.0 { at += len.to_f64() }
+        let replace = encode_element(mut rt, kind, y)?
+        if at < 0.0 || at >= typed_length(rt, v).to_f64() { fail rt.range_error("Invalid index") }
+        let dest = typed_alloc(mut rt, rt.proto(P_INT8_ARRAY + kind), kind, len)?
+        let .Some(src) = view_span(rt, v) else { fail rt.type_error("Invalid view") }
+        let .Some(dst) = view_span(rt, dest) else { fail rt.type_error("Invalid view") }
+        let avail = src.bytes / width
+        let at_i = at.to_u64()
+        if avail >= len {
+            let nbytes = len * width
+            let dbuf = std.mem.take(mut rt.buffers[dst.index])
+            dbuf.copy_from_slice(dst.off, rt.buffers[src.index], src.off, nbytes)
+            rt.buffers[dst.index] = move dbuf
+            write_bits(mut rt, dst, at_i * width, width, true, replace)
+            return dest
+        }
+        let oob = encode_element(mut rt, kind, UNDEFINED)?
+        for i in 0..len {
+            let bits = if i == at_i { replace } else if i >= avail { oob } else { read_bits(rt, src, i * width, width, true) }
             write_bits(mut rt, dst, i * width, width, true, bits)
         }
         return dest

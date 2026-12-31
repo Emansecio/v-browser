@@ -49,7 +49,7 @@ priv fn win(mut w: Winners, fields: [Field], origin: u8, layer_id: u32, phase: u
         // Static fields were resolved when parsing the sheet. Dynamic
         // expansions can be reused across sheets, so keep the cached fields
         // relative and resolve only the winner against its use site.
-        let v = if base_url.is_empty() { f.v.clone() } else { absolutize(f.v,base_url) }
+        let v = if base_url.is_empty() || !has_url(f.v) { f.v.clone() } else { absolutize(f.v,base_url) }
         write_field(mut w.props, p, move v)
     }
 }
@@ -169,12 +169,32 @@ priv fn element_display(d: dom.Document, n: base.NodeId, k: u16) -> Option<u16> 
     .Some(if k is kw.TABLE | kw.LIST_ITEM { kw.BLOCK } else { kw.INLINE_BLOCK })
 }
 
-priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId, mut hits: Vec<Hit>, pseudo: Pseudo, st: Styles, parent: u32, mut saw_attr: bool) -> Resolved {
+priv fn cascade(mut cache: VarCache, mut inline_cache: Map<str, Block>, e: Engine, d: dom.Document, n: base.NodeId, mut hits: Vec<Hit>, pseudo: Pseudo, st: Styles, parent: u32, mut saw_attr: bool) -> Resolved {
     let document_base:view str = if d.base_url != "" { d.base_url } else { d.url }
-    let inline = Block {}
+    let inline_local = Block {}
+    let style_key: view str = ""
+    let use_inline_cache = false
     let hint = Block {}
     if pseudo is .None {
-        if d.attr(n, base.atom.STYLE) is .Some(v) && (d.unstyled.is_empty() || !d.unstyled.contains(n.ix)) { inline = document_declarations(v, d.quirks, e.reader) }
+        if d.attr(n, base.atom.STYLE) is .Some(v) && (d.unstyled.is_empty() || !d.unstyled.contains(n.ix)) {
+            if v.len() <= 256 {
+                if !inline_cache.contains_str(v) && inline_cache.len() < 1024 {
+                    let parsed = document_declarations(v, d.quirks, e.reader)
+                    resolve_urls(mut parsed, document_base)
+                    inline_cache.insert(base.own(v), move parsed)
+                }
+                if inline_cache.contains_str(v) {
+                    use_inline_cache = true
+                    style_key = v
+                } else {
+                    inline_local = document_declarations(v, d.quirks, e.reader)
+                    resolve_urls(mut inline_local, document_base)
+                }
+            } else {
+                inline_local = document_declarations(v, d.quirks, e.reader)
+                resolve_urls(mut inline_local, document_base)
+            }
+        }
         hint = hints(d, n, e.media)
         // The anonymous disclosure slot is not in the DOM. Mirror its
         // skipped state on the contents for text and extraction callers.
@@ -182,17 +202,16 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
         if up.is_some() && d.is_element(up,base.atom.DETAILS) && !d.is_element(n,base.atom.SUMMARY) {
             let slot = style_id(st,up,.DetailsContent)
             if slot < st.pool.len() && st.pool[slot].content_visibility_hidden {
-                let _ = hint.set_property("content-visibility","hidden",false)
+                push_hint(mut hint, prop.CONTENT_VISIBILITY, Val.Kw(kw.HIDDEN))
             }
         }
         if d.has_attr(n, base.atom.BACKGROUND) { resolve_urls(mut hint, document_base) }
         if d.attr(n, base.atom.LANG) is .Some(lang) {
-            let quoted = ""
-            push_quoted(mut quoted, lang)
-            let _ = hint.set_property("-webkit-locale", quoted, false)
+            push_hint(mut hint, prop.WEBKIT_LOCALE, Val.Str(base.own(lang)))
         }
-        resolve_urls(mut inline, document_base)
     }
+    let inline_fallback: view Block = inline_local
+    let inline: view Block = if use_inline_cache { inline_cache.get_view(style_key) ?? inline_fallback } else { inline_fallback }
     let w = Winners { reader: e.reader, vars: Map.new(), props: Fields {}, custom: Set.new(), blocked: Set.new() }
     if parent != NO_STYLE {
         let owner = st.resolved[parent].var_source
@@ -201,7 +220,7 @@ priv fn cascade(mut cache: VarCache, e: Engine, d: dom.Document, n: base.NodeId,
         // HTML tables drop legacy block alignment, not an ordinary
         // inherited CSS text-align. Author declarations can override this.
         if pseudo is .None && t.align is .WebkitCenter | .WebkitLeft | .WebkitRight && d.is_element(n,base.atom.TABLE) {
-            let _ = hint.set_property("text-align", "start", false)
+            push_hint(mut hint, prop.TEXT_ALIGN, Val.Kw(kw.START))
         }
         w.rtl = t.direction is .Rtl
         w.wm = t.writing_mode

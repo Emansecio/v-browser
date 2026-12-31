@@ -41,16 +41,23 @@ priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
             let out_r = y * dstride
             for x in 0..full_w.to_u64() {
                 let ox = x * 12
-                let rb: u32 = 0x0004_0004
-                let ga: u32 = 0x0004_0004
-                for j in 0u64..3 {
-                    let row = if j == 0 { r0 } else if j == 1 { r1 } else { r2 }
-                    let p0 = std.bytes.load_u32_le(b.px, row + ox)
-                    let p1 = std.bytes.load_u32_le(b.px, row + ox + 4)
-                    let p2 = std.bytes.load_u32_le(b.px, row + ox + 8)
-                    rb += (p0 & mask) + (p1 & mask) + (p2 & mask)
-                    ga += ((p0 >> 8) & mask) + ((p1 >> 8) & mask) + ((p2 >> 8) & mask)
-                }
+                let p00 = std.bytes.load_u32_le(b.px, r0 + ox)
+                let p01 = std.bytes.load_u32_le(b.px, r0 + ox + 4)
+                let p02 = std.bytes.load_u32_le(b.px, r0 + ox + 8)
+                let p10 = std.bytes.load_u32_le(b.px, r1 + ox)
+                let p11 = std.bytes.load_u32_le(b.px, r1 + ox + 4)
+                let p12 = std.bytes.load_u32_le(b.px, r1 + ox + 8)
+                let p20 = std.bytes.load_u32_le(b.px, r2 + ox)
+                let p21 = std.bytes.load_u32_le(b.px, r2 + ox + 4)
+                let p22 = std.bytes.load_u32_le(b.px, r2 + ox + 8)
+                let rb = 0x0004_0004u32
+                    + (p00 & mask) + (p01 & mask) + (p02 & mask)
+                    + (p10 & mask) + (p11 & mask) + (p12 & mask)
+                    + (p20 & mask) + (p21 & mask) + (p22 & mask)
+                let ga = 0x0004_0004u32
+                    + ((p00 >> 8) & mask) + ((p01 >> 8) & mask) + ((p02 >> 8) & mask)
+                    + ((p10 >> 8) & mask) + ((p11 >> 8) & mask) + ((p12 >> 8) & mask)
+                    + ((p20 >> 8) & mask) + ((p21 >> 8) & mask) + ((p22 >> 8) & mask)
                 let r_b = (((rb & 0xFFFF) * 7282) >> 16) | ((((rb >> 16) * 7282) >> 16) << 16)
                 let g_a = (((ga & 0xFFFF) * 7282) >> 16) | ((((ga >> 16) * 7282) >> 16) << 16)
                 std.bytes.store_u32_le_slice(mut dst.px, out_r + x * 4, r_b | (g_a << 8))
@@ -207,6 +214,57 @@ priv fn upscale_smooth_pow2(sm: Bitmap, k: u32, mut out: Bitmap) {
                 cl_ga = cr_ga
                 sx += 1
                 dx += 2
+            }
+        } else if k == 3 {
+            let m: u32 = 0x00FF_00FF
+            let sx: u64 = 0
+            let cl = vcol[0]
+            let cl_rb = cl & m
+            let cl_ga = (cl >> 8) & m
+            while dx + 3 <= x_mid_end {
+                let cr = vcol[sx + 1]
+                let cr_rb = cr & m
+                let cr_ga = (cr >> 8) & m
+                let p0_rb = ((cl_rb * 214 + cr_rb * 42 + 0x0080_0080) >> 8) & m
+                let p0_ga = (cl_ga * 214 + cr_ga * 42 + 0x0080_0080) & 0xFF00_FF00
+                let p1_rb = ((cl_rb * 128 + cr_rb * 128 + 0x0080_0080) >> 8) & m
+                let p1_ga = (cl_ga * 128 + cr_ga * 128 + 0x0080_0080) & 0xFF00_FF00
+                let p2_rb = ((cl_rb * 43 + cr_rb * 213 + 0x0080_0080) >> 8) & m
+                let p2_ga = (cl_ga * 43 + cr_ga * 213 + 0x0080_0080) & 0xFF00_FF00
+                let p0 = p0_rb | p0_ga
+                let p1 = p1_rb | p1_ga
+                let p2 = p2_rb | p2_ga
+                std.bytes.store_u64_le_slice(mut out.px, drow + dx * 4, p0.to_u64() | (p1.to_u64() << 32))
+                std.bytes.store_u32_le_slice(mut out.px, drow + dx * 4 + 8, p2)
+                cl_rb = cr_rb
+                cl_ga = cr_ga
+                sx += 1
+                dx += 3
+            }
+        } else if k == 4 {
+            let m: u32 = 0x00FF_00FF
+            let sx: u64 = 0
+            let cl = vcol[0]
+            let cl_rb = cl & m
+            let cl_ga = (cl >> 8) & m
+            while dx + 4 <= x_mid_end {
+                let cr = vcol[sx + 1]
+                let cr_rb = cr & m
+                let cr_ga = (cr >> 8) & m
+                let p0_rb = ((cl_rb * 7 + cr_rb + 0x0004_0004) >> 3) & m
+                let p0_ga = (((cl_ga * 7 + cr_ga + 0x0004_0004) >> 3) & m) << 8
+                let p1_rb = ((cl_rb * 5 + cr_rb * 3 + 0x0004_0004) >> 3) & m
+                let p1_ga = (((cl_ga * 5 + cr_ga * 3 + 0x0004_0004) >> 3) & m) << 8
+                let p2_rb = ((cl_rb * 3 + cr_rb * 5 + 0x0004_0004) >> 3) & m
+                let p2_ga = (((cl_ga * 3 + cr_ga * 5 + 0x0004_0004) >> 3) & m) << 8
+                let p3_rb = ((cl_rb + cr_rb * 7 + 0x0004_0004) >> 3) & m
+                let p3_ga = (((cl_ga + cr_ga * 7 + 0x0004_0004) >> 3) & m) << 8
+                std.bytes.store_u64_le_slice(mut out.px, drow + dx * 4, (p0_rb | p0_ga).to_u64() | ((p1_rb | p1_ga).to_u64() << 32))
+                std.bytes.store_u64_le_slice(mut out.px, drow + dx * 4 + 8, (p2_rb | p2_ga).to_u64() | ((p3_rb | p3_ga).to_u64() << 32))
+                cl_rb = cr_rb
+                cl_ga = cr_ga
+                sx += 1
+                dx += 4
             }
         } else {
             let sx: u64 = 0

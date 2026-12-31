@@ -132,7 +132,9 @@ pub fn parse_property(name: str, value: str) -> Option<Declaration> {
     if fast_rgb_property(name,value) is .Some(d) { return .Some(d) }
     let src = tokenize("$name:$value")
     let z = end_of(src)
-    if z < 2 || !(src.toks[0].kind is .Ident) || !(src.toks[1].kind is .Colon) || tok_text(src, 0).len() != name.len() { return .None }
+    if z < 2 || !(src.toks[0].kind is .Ident) || !(src.toks[1].kind is .Colon) { return .None }
+    let t0 = src.toks[0]
+    if (if t0.esc { tok_text(src, 0).len() } else { (t0.to - t0.from).to_u64() }) != name.len() { return .None }
     let i: u32 = 2
     while i < z {
         if src.toks[i].kind is .Semi | .RBrace | .RBrk | .RPar || is_delim(src, i, '!') { return .None }
@@ -274,6 +276,7 @@ priv fn expand(s: Src, p: u16, a: u32, z: u32) -> Option<Vec<Field>> {
         }
         return .Some(move out)
     }
+    out.reserve(sh.n.to_u64())
     for j in 0..sh.n { out.push(Field { id: SHORT_LONGS[sh.from + j], v: .Global(if global != 0 { global } else { kw.INITIAL }) }) }
     if global != 0 { return .Some(move out) }
     let i = a
@@ -290,7 +293,7 @@ priv fn expand(s: Src, p: u16, a: u32, z: u32) -> Option<Vec<Field>> {
                     let before = i
                     for j in 0..out.len() {
                         if !(out[j].v is .Global(_)) { continue }
-                        if parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = v.clone(); break }
+                        if move parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = move v; break }
                     }
                     if i == before { return .None }
                 }
@@ -458,7 +461,7 @@ priv fn any_short(s: Src, mut out: Vec<Field>, mut i: u32, z: u32, kind: ShortKi
                 out[j].v = parse_part(s, out[j].id, mut i, z)?
                 break
             }
-            if parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = v.clone(); break }
+            if move parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = move v; break }
         }
         if i == old { return .None }
         skip_ws(s, mut i, z)
@@ -491,15 +494,23 @@ priv fn layered(s: Src, mut out: Vec<Field>, a: u32, z: u32, kind: ShortKind) ->
             let v = std.mem.replace(mut out[j].v, Val.Global(kw.INITIAL))
             // A list has no place for the word `initial`: what a layer leaves out is the value itself.
             if v is .Global(kw.INITIAL) { v = initial_value(out[j].id) }
-            if v is .Commas(xs) && !xs.is_empty() { layers[j].push(xs[0].clone()) }
-            else { layers[j].push(move v) }
+            match move v {
+                .Commas(xs) => {
+                    if !xs.is_empty() {
+                        if move (try xs.swap_remove(0)) is .Ok(first) { layers[j].push(move first) }
+                        else { layers[j].push(.Commas(move xs)) }
+                    } else { layers[j].push(.Commas(move xs)) }
+                }
+                other => layers[j].push(move other)
+            }
         }
         i = end + 1
     }
     for j in 0..out.len() {
         if layers[j].is_empty() { continue }
-        if layers[j].len() == 1 { out[j].v = layers[j][0].clone() }
-        else { out[j].v = .Commas(std.mem.take(mut layers[j])) }
+        if layers[j].len() == 1 {
+            if move (try layers[j].pop()) is .Ok(first) { out[j].v = move first }
+        } else { out[j].v = .Commas(std.mem.take(mut layers[j])) }
     }
     .Some(true)
 }

@@ -76,7 +76,8 @@ priv fn try_uninterned_simple(d: dom.Document, text: str) -> Option<(Simple, bas
 }
 
 pub fn select_one(mut rt: js.Runtime, root: base.NodeId, text: str) -> base.NodeId fails { js.Throw } {
-    if rt.host.dom.selectors.get_view(text).is_none() {
+    let cached_opt = rt.host.dom.selectors.get_cloned(text)
+    if cached_opt.is_none() {
         if try_uninterned_simple(rt.host.doc, text) is .Some((sk, sa)) {
             if sa == base.NO_ATOM { return base.NO_NODE }
             let d: view dom.Document = rt.host.doc
@@ -85,6 +86,7 @@ pub fn select_one(mut rt: js.Runtime, root: base.NodeId, text: str) -> base.Node
                 let n = d.by_id(top, sa)
                 if n.is_none() { return base.NO_NODE }
                 if n != root && (top == root || d.is_inclusive_ancestor(root, n)) { return n }
+                if !d.has_duplicate_id(sa) { return base.NO_NODE }
             }
             if sk is .Tag && !d.has_tag(sa) { return base.NO_NODE }
             let at = d.next_in(root, root)
@@ -95,7 +97,10 @@ pub fn select_one(mut rt: js.Runtime, root: base.NodeId, text: str) -> base.Node
             return base.NO_NODE
         }
     }
-    let c = compile(mut rt, text)?
+    let c = match cached_opt {
+        .Some(ix) => ix
+        .None => compile(mut rt, text)?
+    }
     let k = rt.host.dom.compiled[c].simple
     let a = rt.host.dom.compiled[c].atom
     if k is .No {
@@ -110,6 +115,7 @@ pub fn select_one(mut rt: js.Runtime, root: base.NodeId, text: str) -> base.Node
         let n = d.by_id(top, a)
         if n.is_none() { return base.NO_NODE }
         if n != root && (top == root || d.is_inclusive_ancestor(root, n)) { return n }
+        if !d.has_duplicate_id(a) { return base.NO_NODE }
     }
     if k is .Tag && !d.has_tag(a) { return base.NO_NODE }
     let at = d.next_in(root, root)

@@ -30,6 +30,7 @@ pub enum H2Event {
     /// The head of an answer; interim (1xx) ones are passed over.
     Head { stream: u32, status: u16, headers: Vec<net.Header>, end: bool }
     Data { stream: u32, bytes: Vec<u8>, end: bool }
+    DataSpan { stream: u32, from: u64, to: u64, end: bool }
     /// The answer is complete, without more bytes.
     End { stream: u32 }
     /// The server gave the stream up with this code.
@@ -221,14 +222,15 @@ priv fn H2.fault(mut h: H2, code: u32, why: str, mut out: std.bytes.Bytes) -> H2
 }
 
 /// Take frames from `src` from `at` on until one of them means something to the caller, or all has been read.
-pub fn H2.receive(mut h: H2, src: [u8], mut at: u64, mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Fault } {
+pub fn H2.receive(mut h: H2, src: [u8], mut at: u64, mut out: std.bytes.Bytes, zero_copy: bool = false) -> Option<H2Event> fails { H2Fault } {
     while at < src.len() {
         if h.held.is_empty() && src.len() - at >= 9 {
             let n = (h2_u32(src, at) >> 8).to_u64()
             if n <= H2_FRAME && src.len() - at >= 9 + n {
                 let from = at
                 at += 9 + n
-                if h.frame(src[from..from + 9], src[from + 9..from + 9 + n], mut out)? is .Some(ev) { return .Some(ev) }
+                let base_off = if zero_copy { from + 9 } else { std.u64.MAX }
+                if h.frame(src[from..from + 9], src[from + 9..from + 9 + n], base_off, mut out)? is .Some(ev) { return .Some(ev) }
                 continue
             }
         }
@@ -244,13 +246,16 @@ pub fn H2.receive(mut h: H2, src: [u8], mut at: u64, mut out: std.bytes.Bytes) -
         if size > H2_FRAME { fail h.fault(H2_FRAME_SIZE, "a frame is too large", mut out) }
         if h.held.len() < 9 + size { continue }
         let whole = std.mem.replace(mut h.held, std.bytes.Bytes.new())
-        if h.frame(whole.view_range(0, 9), whole.view_range(9, 9 + size), mut out)? is .Some(ev) { return .Some(ev) }
+        let ev = h.frame(whole.view_range(0, 9), whole.view_range(9, 9 + size), std.u64.MAX, mut out)?
+        whole.clear()
+        h.held = move whole
+        if move ev is .Some(found) { return .Some(move found) }
     }
     .None
 }
 
 /// One whole frame.
-priv fn H2.frame(mut h: H2, head: [u8], p: [u8], mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Fault } {
+priv fn H2.frame(mut h: H2, head: [u8], p: [u8], base_off: u64, mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Fault } {
     let kind = head[3]
     let flags = head[4]
     let id = h2_u32(head, 5) & 0x7fff_ffff
@@ -260,7 +265,7 @@ priv fn H2.frame(mut h: H2, head: [u8], p: [u8], mut out: std.bytes.Bytes) -> Op
     if !h.settled && kind != 4 { fail h.fault(H2_PROTOCOL, "the server did not begin with its settings", mut out) }
     if !h.block.is_empty() && (kind != 9 || id != h.block[0].stream) { fail h.fault(H2_PROTOCOL, "a header block was interrupted", mut out) }
     match kind {
-        0 => return h.data(id, flags, p, mut out)?
+        0 => return h.data(id, flags, p, base_off, mut out)?
         1 => {
             let .Some((a, b)) = h2_unpad(flags, p, if flags & 32 != 0 { 5 } else { 0 }) else { fail h.fault(H2_PROTOCOL, "a frame's padding is malformed", mut out) }
             // Only streams that we opened have answers.
@@ -338,7 +343,7 @@ priv fn H2.complete(mut h: H2, i: u64, mut out: std.bytes.Bytes) {
     h.drop(i)
 }
 
-priv fn H2.data(mut h: H2, id: u32, flags: u8, p: [u8], mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Fault } {
+priv fn H2.data(mut h: H2, id: u32, flags: u8, p: [u8], base_off: u64, mut out: std.bytes.Bytes) -> Option<H2Event> fails { H2Fault } {
     let .Some((a, b)) = h2_unpad(flags, p, 0) else { fail h.fault(H2_PROTOCOL, "a frame's padding is malformed", mut out) }
     if id & 1 == 0 || id >= h.next { fail h.fault(H2_PROTOCOL, "data for a stream that doesn't exist", mut out) }
     let size = p.len().to_u32()
@@ -360,6 +365,9 @@ priv fn H2.data(mut h: H2, id: u32, flags: u8, p: [u8], mut out: std.bytes.Bytes
     }
     if a == b { return if end { .Some(.End { stream: id }) } else { .None } }
     h.idle = 0
+    if base_off != std.u64.MAX {
+        return .Some(.DataSpan { stream: id, from: base_off + a, to: base_off + b, end })
+    }
     let bytes: Vec<u8> = []
     bytes.push_bytes(p[a..b])
     .Some(.Data { stream: id, bytes: move bytes, end })
