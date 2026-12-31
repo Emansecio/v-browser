@@ -210,6 +210,7 @@ priv struct JsonWriter {
     out: std.bytes.Bytes, gap: Vec<u8>, path: Vec<Value>
     replacer: Value, filter: bool, names: Vec<Key>
     fast: bool = false, to_json_key: Key = Key { bits: 0 }
+    protos_epoch: u32 = 0, protos_valid: bool = false, protos_clean: bool = false
 }
 
 priv fn json_stringify(mut rt: Runtime, v: Value, replacer: Value, space: Value) -> Value fails { Throw } {
@@ -248,7 +249,7 @@ priv fn json_stringify(mut rt: Runtime, v: Value, replacer: Value, space: Value)
         fast, to_json_key
     }
     if fast {
-        if !json_write_fast_value(mut rt, mut w, Key { bits: 0 }, false, v)? { return UNDEFINED }
+        if !json_write_fast_value(mut rt, mut w, Key { bits: 0 }, false, 0, false, v)? { return UNDEFINED }
         return rt.str_wtf8(w.out)
     }
     let root = rt.new_object()
@@ -293,7 +294,7 @@ priv fn json_protos_lack_to_json(rt: Runtime, to_json_key: Key) -> bool {
     rt.find_prop(pos, to_json_key) == NIL && rt.find_prop(pas, to_json_key) == NIL
 }
 
-priv fn json_write_fast_value(mut rt: Runtime, mut w: JsonWriter, k: Key, has_key: bool, raw_v: Value) -> bool fails { Throw } {
+priv fn json_write_fast_value(mut rt: Runtime, mut w: JsonWriter, k: Key, has_key: bool, idx: u64, has_idx: bool, raw_v: Value) -> bool fails { Throw } {
     let v = raw_v
     if v.is_string() {
         let c = rt.chars(v)
@@ -319,8 +320,15 @@ priv fn json_write_fast_value(mut rt: Runtime, mut w: JsonWriter, k: Key, has_ke
                     let vs = rt.shape_of(vix)
                     if rt.shapes[vs].flags & SF_DICT == 0 && rt.find_prop(vs, w.to_json_key) == NIL {
                         let pr = rt.shapes[vs].proto
-                        if pr == 0 || ((kind == CLASS_OBJECT && pr == rt.proto(P_OBJECT).ix() || kind == CLASS_ARRAY && pr == rt.proto(P_ARRAY).ix()) && json_protos_lack_to_json(rt, w.to_json_key)) {
+                        if pr == 0 {
                             skip_to_json = true
+                        } else if (kind == CLASS_OBJECT && pr == rt.proto(P_OBJECT).ix()) || (kind == CLASS_ARRAY && pr == rt.proto(P_ARRAY).ix()) {
+                            if !w.protos_valid || w.protos_epoch != rt.epoch {
+                                w.protos_clean = json_protos_lack_to_json(rt, w.to_json_key)
+                                w.protos_epoch = rt.epoch
+                                w.protos_valid = true
+                            }
+                            if w.protos_clean { skip_to_json = true }
                         }
                     }
                 }
@@ -328,7 +336,7 @@ priv fn json_write_fast_value(mut rt: Runtime, mut w: JsonWriter, k: Key, has_ke
             if !skip_to_json {
                 let method = rt.get(v, w.to_json_key)?
                 if rt.is_callable(method) {
-                    let name = if has_key { rt.key_value(k) } else { EMPTY_STRING }
+                    let name = if has_key { rt.key_value(k) } else if has_idx { rt.key_value(rt.key_at(idx)) } else { EMPTY_STRING }
                     v = rt.call(method, v, [name])?
                 }
             }
@@ -383,10 +391,9 @@ priv fn json_container_fast(mut rt: Runtime, mut w: JsonWriter, v: Value) fails 
             let elem = if i < rt.list_cap(list).to_u64() { rt.list_get(list, i.to_u32()) } else { EMPTY }
             if elem.is_empty() {
                 w.out.push_str("null")
-            } else if !json_write_fast_value(mut rt, mut w, rt.key_at(i), true, elem)? {
+            } else if !json_write_fast_value(mut rt, mut w, Key { bits: 0 }, false, i, true, elem)? {
                 w.out.push_str("null")
             }
-            if w.out.len() > rt.heap_limit { fail rt.range_error("JSON output too long") }
         }
         w.path.truncate(w.path.len() - 1)
         w.out.push_byte(']')
@@ -414,7 +421,7 @@ priv fn json_container_fast(mut rt: Runtime, mut w: JsonWriter, v: Value) fails 
                     json_quote(mut rt, mut w, rt.key_value(k_dyn))
                     w.out.push_byte(':')
                     let val_dyn = rt.get(v, k_dyn)?
-                    if !json_write_fast_value(mut rt, mut w, k_dyn, true, val_dyn)? {
+                    if !json_write_fast_value(mut rt, mut w, k_dyn, true, 0, false, val_dyn)? {
                         w.out.truncate(cp)
                         continue
                     }
@@ -437,7 +444,7 @@ priv fn json_container_fast(mut rt: Runtime, mut w: JsonWriter, v: Value) fails 
                 if any { w.out.push_byte(',') }
                 json_quote(mut rt, mut w, rt.key_value(k))
                 w.out.push_byte(':')
-                if !json_write_fast_value(mut rt, mut w, k, true, prop_val)? {
+                if !json_write_fast_value(mut rt, mut w, k, true, 0, false, prop_val)? {
                     w.out.truncate(checkpoint)
                     continue
                 }

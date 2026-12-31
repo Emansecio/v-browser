@@ -33,6 +33,29 @@ priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
                 std.bytes.store_u32_le_slice(mut dst.px, out_r + x * 4, (r | (g << 8)).to_u32())
             }
         }
+    } else if k == 3 {
+        for y in 0..full_h.to_u64() {
+            let r0 = y * 3 * stride
+            let r1 = r0 + stride
+            let r2 = r1 + stride
+            let out_r = y * dstride
+            for x in 0..full_w.to_u64() {
+                let ox = x * 12
+                let rb: u32 = 0x0004_0004
+                let ga: u32 = 0x0004_0004
+                for j in 0u64..3 {
+                    let row = if j == 0 { r0 } else if j == 1 { r1 } else { r2 }
+                    let p0 = std.bytes.load_u32_le(b.px, row + ox)
+                    let p1 = std.bytes.load_u32_le(b.px, row + ox + 4)
+                    let p2 = std.bytes.load_u32_le(b.px, row + ox + 8)
+                    rb += (p0 & mask) + (p1 & mask) + (p2 & mask)
+                    ga += ((p0 >> 8) & mask) + ((p1 >> 8) & mask) + ((p2 >> 8) & mask)
+                }
+                let r_b = (((rb & 0xFFFF) * 7282) >> 16) | ((((rb >> 16) * 7282) >> 16) << 16)
+                let g_a = (((ga & 0xFFFF) * 7282) >> 16) | ((((ga >> 16) * 7282) >> 16) << 16)
+                std.bytes.store_u32_le_slice(mut dst.px, out_r + x * 4, r_b | (g_a << 8))
+            }
+        }
     } else if k == 4 || k == 8 || k == 16 {
         let ku = k.to_u64()
         let bias64 = bias.to_u64()
@@ -61,7 +84,7 @@ priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
         }
     }
     // Partial right/bottom edges (or non-power-of-two k).
-    let edge_y_start = if k == 2 || k == 4 || k == 8 || k == 16 { full_h } else { 0 }
+    let edge_y_start = if k == 2 || k == 3 || k == 4 || k == 8 || k == 16 { full_h } else { 0 }
     for y in 0..dst.h {
         let y1 = std.num.min(b.h,y*k+k)
         let x_start = if y < edge_y_start { full_w } else { 0 }
@@ -77,7 +100,13 @@ priv fn reduced_plane(b:Bitmap,k:u32) -> Bitmap {
                     ga += (p >> 8) & mask
                 }
             }
-            let pix = ((rb >> shift) & mask) | (((ga >> shift) & mask) << 8)
+            let pix = if k == 3 {
+                let r_b = (((rb & 0xFFFF) * 7282) >> 16) | ((((rb >> 16) * 7282) >> 16) << 16)
+                let g_a = (((ga & 0xFFFF) * 7282) >> 16) | ((((ga >> 16) * 7282) >> 16) << 16)
+                r_b | (g_a << 8)
+            } else {
+                ((rb >> shift) & mask) | (((ga >> shift) & mask) << 8)
+            }
             std.bytes.store_u32_le_slice(mut dst.px,(y.to_u64()*dw+x.to_u64())*4,pix)
         }
     }
@@ -93,8 +122,9 @@ priv fn mix_px_wb(a: u32, b: u32, t: u32) -> u32 {
 }
 
 @overflow(wrap)
-priv fn upscale_smooth_pow2(sm: Bitmap, k: u32, dw: u32, dh: u32) -> Bitmap {
-    let out = Bitmap.new(dw, dh)
+priv fn upscale_smooth_pow2(sm: Bitmap, k: u32, mut out: Bitmap) {
+    let dw = out.w
+    let dh = out.h
     let sw = sm.w.to_u64()
     let sh = sm.h.to_u64()
     let sstride = sw * 4
@@ -207,17 +237,21 @@ priv fn upscale_smooth_pow2(sm: Bitmap, k: u32, dw: u32, dh: u32) -> Bitmap {
             dx += 1
         }
     }
-    move out
 }
 
 fn wide_blur(mut b:Bitmap,sx:f32,sy:f32) -> bool {
     if !(sx >= 24.0 && sy >= 24.0) || b.w < 96 || b.h < 96 || b.px.len() < 524288 { return false }
+    let ms = min32(sx, sy)
     let k:u32 = 2
-    while k < 16 && min32(sx,sy) >= 24.0*k.to_f32() { k *= 2 }
+    if ms >= 36.0 && ms < 48.0 {
+        k = 3
+    } else {
+        while k < 16 && ms >= 24.0*k.to_f32() { k *= 2 }
+    }
     let sm = reduced_plane(b,k)
     if sm.w == 0 { return false }
     let factor = k.to_f32()
     blur_bytes(mut sm.px,sm.w.to_u64(),sm.h.to_u64(),4,min32(682.0,sx)/factor,min32(682.0,sy)/factor)
-    b = upscale_smooth_pow2(sm, k, b.w, b.h)
+    upscale_smooth_pow2(sm, k, mut b)
     true
 }

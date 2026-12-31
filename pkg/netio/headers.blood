@@ -181,9 +181,9 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
         }
         match over {
             .Some(h) => {
-                if header_ok(h) && !h.value.is_empty() { out.push(net.Header { name: m.name.clone(), value: h.value.clone() }) }
+                if header_ok(h) && !h.value.is_empty() { out.push(net.Header { name: move m.name, value: h.value.clone() }) }
             }
-            _ => { if header_ok(m) { out.push(m.clone()) } }
+            _ => { if header_ok(m) { out.push(move m) } }
         }
     }
     for k in 0..i.req.headers.len() { add_header(mut out, i.req.headers[k]) }

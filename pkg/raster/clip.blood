@@ -158,15 +158,52 @@ priv fn meet(mut runs: Vec<Run>, mut out: Vec<Run>, mut cov: [u8], by: Vec<Run>,
             } else if b.v != FROM_COV && a.v != FROM_COV {
                 push_run(mut out, x0, x1, mul255(a.v, b.v))
             } else if b.v != FROM_COV {
-                for k in at..at + n { cov[k] = mul255(cov[k].to_u32(), b.v).to_u8() }
+                let k = at
+                let stop = at + n
+                let kv = std.simd.u16x16.splat(b.v.to_u16())
+                let mask = std.simd.u16x16.splat(0x00FF)
+                while k + 32 <= stop {
+                    let w = std.simd.u16x16.load(cov, k)
+                    let lo = mul8(w & mask, kv)
+                    let hi = mul8(w >> 8, kv)
+                    std.simd.u16x16.store(lo | (hi << 8), mut cov, k)
+                    k += 32
+                }
+                while k < stop { cov[k] = mul255(cov[k].to_u32(), b.v).to_u8(); k += 1 }
                 push_run(mut out, x0, x1, FROM_COV)
             } else if a.v == 255 {
                 let _ = std.slice.copy_from(mut cov[at..at + n], other[from..from + n])
                 push_run(mut out, x0, x1, FROM_COV)
+            } else if a.v == FROM_COV {
+                let k: u64 = 0
+                let mask = std.simd.u16x16.splat(0x00FF)
+                while k + 32 <= n {
+                    let wa = std.simd.u16x16.load(cov, at + k)
+                    let wb = std.simd.u16x16.load(other, from + k)
+                    let lo = mul8(wa & mask, wb & mask)
+                    let hi = mul8(wa >> 8, wb >> 8)
+                    std.simd.u16x16.store(lo | (hi << 8), mut cov, at + k)
+                    k += 32
+                }
+                while k < n {
+                    cov[at + k] = mul255(cov[at + k].to_u32(), other[from + k].to_u32()).to_u8()
+                    k += 1
+                }
+                push_run(mut out, x0, x1, FROM_COV)
             } else {
-                for k in 0..n {
-                    let v = if a.v == FROM_COV { cov[at + k].to_u32() } else { a.v }
-                    cov[at + k] = mul255(v, other[from + k].to_u32()).to_u8()
+                let k: u64 = 0
+                let av = std.simd.u16x16.splat(a.v.to_u16())
+                let mask = std.simd.u16x16.splat(0x00FF)
+                while k + 32 <= n {
+                    let wb = std.simd.u16x16.load(other, from + k)
+                    let lo = mul8(av, wb & mask)
+                    let hi = mul8(av, wb >> 8)
+                    std.simd.u16x16.store(lo | (hi << 8), mut cov, at + k)
+                    k += 32
+                }
+                while k < n {
+                    cov[at + k] = mul255(a.v, other[from + k].to_u32()).to_u8()
+                    k += 1
                 }
                 push_run(mut out, x0, x1, FROM_COV)
             }

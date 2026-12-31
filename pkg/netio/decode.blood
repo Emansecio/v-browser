@@ -43,6 +43,10 @@ pub fn Decoding.from_header(value: str, limit: u64) -> Option<Decoding> {
 /// Whether decoded bytes come out before the end.
 pub fn Decoding.streams(d: Decoding) -> bool { !d.gzip.is_empty() }
 
+pub fn Decoding.reserve_held(mut d: Decoding, cap: u64) {
+    if d.gzip.is_empty() && cap > 0 && cap <= 4_194_304 { d.held.reserve(cap) }
+}
+
 pub fn Decoding.feed(mut d: Decoding, bytes: [u8], mut out: Vec<u8>) fails { DecodeError } {
     if d.gzip.is_empty() {
         if d.held.len().saturating_add(bytes.len()) > d.limit { fail DecodeError.TooLarge }

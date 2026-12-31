@@ -364,7 +364,7 @@ priv fn same_attrs(a: Vec<dom.Attr>, b: Vec<dom.Attr>) -> bool {
         if a[i].name == b[i].name && a[i].value == b[i].value { continue }
         let found = false
         for j in 0..b.len() {
-            if a[i].name == b[j].name && a[i].value == b[j].value { found = true }
+            if a[i].name == b[j].name && a[i].value == b[j].value { found = true; break }
         }
         if !found { return false }
     }

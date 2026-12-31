@@ -119,7 +119,7 @@ pub fn Bfc.next_edge(f: Bfc, y: f32) -> f32 { edge_below(f.floats.view_of()[f.sk
 
 /// Where a line that doesn't fit at `y` is tried next: beside a shape there may be more room a pixel further down.
 pub fn Bfc.next_line(f: Bfc, y: f32) -> f32 {
-    for x in f.floats { if x.shape != NONE && x.y0 <= y && x.y1 > y { return fmin(f.next_edge(y), y + 1.0) } }
+    for x in f.floats.view_of()[f.skip..] { if x.shape != NONE && x.y0 <= y && x.y1 > y { return fmin(f.next_edge(y), y + 1.0) } }
     f.next_edge(y)
 }
 

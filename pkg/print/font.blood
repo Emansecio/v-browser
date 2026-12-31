@@ -1,23 +1,32 @@
 namespace print
 
-priv struct Glyph { path: raster.Path, unicode: str, width: i32 }
+priv struct Glyph { path: raster.Path, unicode: str, width: i32, bytes: Vec<u8> = [] }
 priv struct Subset {
     id: u64
     face: fonts.FaceId
     glyphs: Vec<Glyph> = []
     codes: Map<(u32,str),u32>
+    quick: Map<u32,u32>
     cubic: bool = false
 }
 
-priv fn cid(mut sub: Subset, mut db: fonts.FontDb, g: fonts.Glyph, size: f32, move text: str) -> u32 {
-    let key = (g.id,move text)
+priv fn cid_bytes(mut sub: Subset, mut db: fonts.FontDb, g: fonts.Glyph, size: f32, raw: [u8]) -> u32 {
+    if sub.quick.lookup(g.id) is .Some(qcode) && qcode > 0 {
+        let idx = (qcode - 1).to_u64()
+        if idx < sub.glyphs.len() && std.bytes.eq(sub.glyphs[idx].bytes, raw) { return qcode }
+    }
+    let text = if raw.is_empty() { "" } else { std.text.from_utf8_slice(raw) ?? "" }
+    let key = (g.id, move text)
     if sub.codes.get_cloned(key) is .Some(code) { return code }
     let code = sub.glyphs.len().to_u32()+1
     if code > 65533 { return 0 }
     let path = db.outline(sub.face,g.id)
     if path.verbs.contains(.Cubic) { sub.cubic = true }
     let width = std.num.max(0,coord(g.advance / size))
-    sub.glyphs.push(Glyph { path:move path, unicode:unicode_hex(key.1), width })
+    let saved: Vec<u8> = []
+    if !raw.is_empty() { saved.push_bytes(raw) }
+    sub.glyphs.push(Glyph { path:move path, unicode:unicode_hex(key.1), width, bytes: move saved })
+    if !sub.quick.contains(g.id) { sub.quick.insert(g.id, code) }
     sub.codes.insert(move key,code)
     code
 }
@@ -28,7 +37,9 @@ priv fn cmap(glyphs: [Glyph]) -> str {
     let count: u64 = 0
     for i in 0..glyphs.len() {
         if !glyphs[i].unicode.is_empty() {
-            chunk.push("<${hex_word(i.to_u32()+1)}> <${glyphs[i].unicode}>\n")
+            chunk.push("<")
+            push_hex_word(mut chunk, i.to_u32()+1)
+            chunk.push("> <${glyphs[i].unicode}>\n")
             count += 1
         }
         if count == 100 || (i+1 == glyphs.len() && count > 0) {
@@ -64,16 +75,16 @@ priv fn embed(mut w: Writer, sub: Subset) {
     let descriptor = obj(mut w,"<< /Type /FontDescriptor /FontName /$name /Flags 4 /FontBBox [-2000 -2000 3000 3000] /ItalicAngle 0 /Ascent 900 /Descent -250 /CapHeight 700 /StemV 80 /$file >>")
     let kind = if sub.cubic { "CIDFontType0" } else { "CIDFontType2 /CIDToGIDMap /Identity" }
     let widths = ""
-    for g in sub.glyphs { widths.push("${g.width} ") }
+    for g in sub.glyphs { std.text.push_u64(mut widths, g.width.to_u64()); widths.push(" ") }
     let child = obj(mut w,"<< /Type /Font /Subtype /$kind /BaseFont /$name /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor $descriptor 0 R /W [1 [$widths]] >>")
     define(mut w,sub.id,"<< /Type /Font /Subtype /Type0 /BaseFont /$name /Encoding /Identity-H /DescendantFonts [$child 0 R] /ToUnicode $cm 0 R >>")
 }
 
 /// Clusters point to bytes, not scalars. A ligature receives its entire
 /// source string; subsequent glyphs for the same cluster get no mapping.
-priv fn cluster(run: fonts.Run, i: u64, text: [u8]) -> str {
+priv fn cluster_bytes(run: fonts.Run, i: u64, text: [u8]) -> [u8] {
     let lo = run.glyphs[i].cluster.to_u64()
-    if lo >= text.len() || (i > 0 && run.glyphs[i-1].cluster == lo) { return "" }
+    if lo >= text.len() || (i > 0 && run.glyphs[i-1].cluster == lo) { return text[0..0] }
     let hi = text.len()
     if run.rtl {
         if i > 0 { hi = run.glyphs[i-1].cluster.to_u64() }
@@ -82,29 +93,87 @@ priv fn cluster(run: fonts.Run, i: u64, text: [u8]) -> str {
         while j < run.glyphs.len() && run.glyphs[j].cluster == lo { j += 1 }
         if j < run.glyphs.len() { hi = run.glyphs[j].cluster.to_u64() }
     }
-    if hi <= lo || hi > text.len() || hi-lo > 128 { return "" }
-    std.text.from_utf8_slice(text[lo..hi]) ?? ""
+    if hi <= lo || hi > text.len() || hi-lo > 128 { return text[0..0] }
+    text[lo..hi]
 }
 priv fn show_run(mut p: Pdf, mut s: str, mut db: fonts.FontDb, run: fonts.Run, text: [u8], x: f32, y: f32, c: base.Color) {
     if run.glyphs.is_empty() || !(run.size > 0.001 && run.size < 100000.0) || c.a == 0 { return }
     let ix = p.by_face.get(run.face.ix) ?? p.fonts.len()
     if ix == p.fonts.len() {
         let id = reserve(mut p.w)
-        p.fonts.push(Subset { id,face:run.face,codes:Map.new() })
+        p.fonts.push(Subset { id,face:run.face,codes:Map.new(),quick:Map.new() })
         p.by_face.insert(run.face.ix,ix)
     }
     s.push("q\n")
     color(mut p,mut s,c,false)
-    if run.synth_bold { color(mut p,mut s,c,true); s.push("${num(run.size/34.0)} w\n") }
-    s.push("BT /F${p.fonts[ix].id} ${num(run.size)} Tf\n")
+    if run.synth_bold { color(mut p,mut s,c,true); push_num(mut s, run.size/34.0); s.push(" w\n") }
+    s.push("BT /F")
+    std.text.push_u64(mut s, p.fonts[ix].id)
+    s.push(" ")
+    push_num(mut s, run.size)
+    s.push(" Tf\n")
     if run.synth_bold { s.push("2 Tr\n") }
     let tilt = if run.synth_italic { "0.25" } else { "0" }
+    let size64 = run.size.to_f64()
+    let inv_size = 1000.0 / size64
     let pen = x
+    let in_tj = false
+    let hex_open = false
+    let cur_y: f32 = 0.0
+    let cur_x: f64 = 0.0
     for i in 0..run.glyphs.len() {
         let g = run.glyphs[i]
-        let code = cid(mut p.fonts[ix],mut db,g,run.size,cluster(run,i,text))
-        s.push("1 0 $tilt -1 ${num(pen+g.dx)} ${num(y-g.dy)} Tm <${hex_word(code)}> Tj\n")
+        let code = cid_bytes(mut p.fonts[ix], mut db, g, run.size, cluster_bytes(run, i, text))
+        let gx = pen + g.dx
+        let gy = y - g.dy
+        let g_width: i32 = if code > 0 && (code - 1).to_u64() < p.fonts[ix].glyphs.len() { p.fonts[ix].glyphs[(code - 1).to_u64()].width } else { 0 }
+        let start_new = !in_tj || gy != cur_y
+        let adj: i64 = 0
+        if !start_new {
+            let delta = gx.to_f64() - cur_x
+            let raw_adj = 0.0 - delta * inv_size
+            if raw_adj > 10000.0 || raw_adj < -10000.0 {
+                start_new = true
+            } else {
+                adj = if raw_adj >= 0.0 { (raw_adj + 0.5).to_i64() } else { (raw_adj - 0.5).to_i64() }
+            }
+        }
+        if start_new {
+            if in_tj {
+                if hex_open { s.push(">") }
+                s.push("] TJ\n")
+            }
+            s.push("1 0 $tilt -1 ")
+            push_num(mut s, gx)
+            s.push(" ")
+            push_num(mut s, gy)
+            s.push(" Tm [<")
+            push_hex_word(mut s, code)
+            in_tj = true
+            hex_open = true
+            cur_y = gy
+            cur_x = gx.to_f64() + g_width.to_f64() * size64 * 0.001
+        } else {
+            if adj != 0 {
+                if hex_open { s.push("> "); hex_open = false }
+                else { s.push(" ") }
+                if adj < 0 { s.push("-"); std.text.push_u64(mut s, (0 - adj).to_u64()) }
+                else { std.text.push_u64(mut s, adj.to_u64()) }
+                s.push(" <")
+                hex_open = true
+                cur_x += (0.0 - adj.to_f64() * 0.001) * size64
+            } else if !hex_open {
+                s.push("<")
+                hex_open = true
+            }
+            push_hex_word(mut s, code)
+            cur_x += g_width.to_f64() * size64 * 0.001
+        }
         pen += g.advance
+    }
+    if in_tj {
+        if hex_open { s.push(">") }
+        s.push("] TJ\n")
     }
     s.push("ET\nQ\n")
 }

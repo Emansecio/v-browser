@@ -1,7 +1,8 @@
 namespace net
 
 /// Binary search the sorted A-label rules without allocating a map per page.
-priv fn listed(name: str) -> bool {
+/// When `prefix` is non-zero, matches words starting with `prefix` followed by `name`.
+priv fn listed_prefixed(prefix: u8, name: str) -> bool {
     let lo: u64 = 0
     let hi = SUFFIXES.len()
     while lo < hi {
@@ -9,10 +10,49 @@ priv fn listed(name: str) -> bool {
         while start > lo && SUFFIXES.byte(start - 1) != ' ' { start -= 1 }
         let end = std.bytes.find_byte(SUFFIXES, start, hi, ' ')
         let word: view str = SUFFIXES[start..end]
-        if word == name { return true }
-        if word < name { lo = end + 1 } else { hi = start }
+        let ord = cmp_prefixed(word, prefix, name)
+        if ord == 0 { return true }
+        if ord < 0 { lo = end + 1 } else { hi = start }
     }
     false
+}
+
+priv fn cmp_prefixed(word: str, prefix: u8, name: str) -> i32 {
+    if prefix == 0 {
+        if word == name { return 0 }
+        return if word < name { -1 } else { 1 }
+    }
+    if word.is_empty() { return -1 }
+    let b0 = word.byte(0)
+    if b0 != prefix { return if b0 < prefix { -1 } else { 1 } }
+    let rest: view str = word[1..]
+    if rest == name { 0 } else if rest < name { -1 } else { 1 }
+}
+
+priv fn listed_wild(name: str) -> bool {
+    let lo: u64 = 0
+    let hi = SUFFIXES.len()
+    while lo < hi {
+        let start = (lo + hi) / 2
+        while start > lo && SUFFIXES.byte(start - 1) != ' ' { start -= 1 }
+        let end = std.bytes.find_byte(SUFFIXES, start, hi, ' ')
+        let word: view str = SUFFIXES[start..end]
+        let ord = cmp_wild(word, name)
+        if ord == 0 { return true }
+        if ord < 0 { lo = end + 1 } else { hi = start }
+    }
+    false
+}
+
+priv fn cmp_wild(word: str, name: str) -> i32 {
+    if word.is_empty() { return -1 }
+    let b0 = word.byte(0)
+    if b0 != '*' { return if b0 < '*' { -1 } else { 1 } }
+    if word.len() < 2 { return -1 }
+    let b1 = word.byte(1)
+    if b1 != '.' { return if b1 < '.' { -1 } else { 1 } }
+    let rest: view str = word[2..]
+    if rest == name { 0 } else if rest < name { -1 } else { 1 }
 }
 
 /// Offset of the longest matching public suffix, including private registries.
@@ -21,17 +61,21 @@ pub fn suffix(host: str) -> u64 {
     while at < host.len() {
         let dot = std.bytes.find_byte(host, at, host.len(), '.')
         if dot == host.len() { return at }
-        if listed("!${host[at..]}") { return dot + 1 }
-        if listed(host[at..]) || listed("*.${host[dot + 1..]}") { return at }
+        if listed_prefixed('!', host[at..]) { return dot + 1 }
+        if listed_prefixed(0, host[at..]) || listed_wild(host[dot + 1..]) { return at }
         at = dot + 1
     }
     0
 }
 
-pub fn site_of(host: str) -> str from {} {
-    if host_ip(host) is .Some(_) || host.len() > 254 { return net.own(host) }
+pub fn site_of_view(host: str) -> view str from { host } {
+    if host_ip(host) is .Some(_) || host.len() > 254 { return host }
     let at = suffix(host)
     if at > 0 { at -= 1 }
     while at > 0 && host.byte(at - 1) != '.' { at -= 1 }
-    net.own(host[at..])
+    host[at..]
+}
+
+pub fn site_of(host: str) -> str from {} {
+    net.own(site_of_view(host))
 }

@@ -297,17 +297,20 @@ priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
                 let n = std.num.min(io.conns[c].left, rx.len() - at)
                 io.conns[c].left -= n
                 let end = io.conns[c].left == 0
-                if j != NONE { io.job_body(j, rx.view_range(at, at + n), !end) }
+                if j != NONE { io.job_body(j, rx.view_range(at, at + n), false) }
                 at += n
                 if !io.conns[c].live || io.conns[c].gen != gen { return }
-                if end { io.h1_done(ci) }
+                if end { io.h1_done(ci) } else if j != NONE && at >= rx.len() { io.job_flush_stream(j) }
             }
             .UntilClose => {
-                if j != NONE { io.job_body(j, rx.view_range(at, rx.len())) }
+                if j != NONE {
+                    io.job_body(j, rx.view_range(at, rx.len()), false)
+                    io.job_flush_stream(j)
+                }
                 at = rx.len()
             }
             .Chunked => {
-                let out: Vec<u8> = []
+                let out: Vec<u8> = if j != NONE { Vec.with_capacity(rx.len() - at) } else { [] }
                 let ch = io.conns[c].chunks
                 let fed = try ch.feed(rx.view_range(at, rx.len()), mut out)
                 io.conns[c].chunks = ch
@@ -324,13 +327,13 @@ priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
                             let i = j.to_u64()
                             io.jobs[i].encoded = io.jobs[i].encoded.saturating_add(n.saturating_sub(out_len))
                         }
-                        if j != NONE && out_len > 0 { io.job_body_owned(j, move out, !ch.done()) }
+                        if j != NONE && out_len > 0 { io.job_body_owned(j, move out, false) }
                         if !io.conns[c].live || io.conns[c].gen != gen { return }
                         if j == NONE {
                             io.conns[c].draining += out_len
                             if io.conns[c].draining > DRAIN_MAX { io.conn_shut(ci, true); return }
                         }
-                        if ch.done() { io.h1_done(ci) }
+                        if ch.done() { io.h1_done(ci) } else if j != NONE && at >= rx.len() { io.job_flush_stream(j) }
                     }
                 }
             }

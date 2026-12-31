@@ -98,10 +98,14 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
     io.config = move config
     if rebuild_block { io.block_filter = net.HostFilter.build(io.config.block_hosts) }
     if rebuild_roots { io.roots.clear() }
+    if io.offline_at == 0 || io.now.saturating_sub(io.offline_at) >= 5_000_000_000 {
+        io.offline = startup_offline()
+        io.offline_at = io.now
+    }
     let seed = io.random32()
     let bytes:Vec<u8> = [if hit {1u8} else {0u8}]
     bytes.push_bytes(seed)
-    bytes.push(if startup_offline() {1u8} else {0u8})
+    bytes.push(if io.offline {1u8} else {0u8})
     io.emit(.Done { id,bytes:move bytes })
 }
 

@@ -188,9 +188,12 @@ pub fn unpremultiply(mut px: [u8]) {
     while i + 4 <= n {
         // Eight opaque pixels need no conversion (common in both
         // photographs and screenshots). Only test alpha lanes.
-        if i+32 <= n && (std.simd.u8x32.load(px,i) == 255u8).bitmask() & 0x88888888 == 0x88888888 {
-            i += 32
-            continue
+        if i + 32 <= n {
+            let v = std.simd.u8x32.load(px, i)
+            if ((v == 255u8).bitmask() | (v == 0u8).bitmask()) & 0x88888888 == 0x88888888 {
+                i += 32
+                continue
+            }
         }
         let a = px[i + 3].to_u64()
         if a != 255 && a != 0 {

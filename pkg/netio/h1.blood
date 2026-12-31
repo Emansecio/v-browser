@@ -39,6 +39,21 @@ pub fn header_text(b: [u8]) -> str {
     s
 }
 
+/// Lowercase HTTP header name in one pass directly from raw wire bytes.
+pub fn header_lower_text(b: [u8]) -> str {
+    if std.bytes.is_valid_utf8(b) {
+        let has_upper = false
+        for c in b { if c >= 'A' && c <= 'Z' { has_upper = true; break } }
+        if !has_upper { return std.bytes.to_str(b) ?? "" }
+        let out = std.bytes.Bytes.with_capacity(b.len())
+        for c in b { out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+        return (try out.into_str()).ok() ?? ""
+    }
+    let s = ""
+    for c in b { s.push_scalar((if c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u32()) }
+    s
+}
+
 /// The value of header `name`, without the space around it. A redirect's target keeps bytes that aren't UTF-8 as
 /// they are, which in a URL is percent-encoded.
 pub fn header_value(name: str, b: [u8]) -> str {
@@ -112,7 +127,7 @@ pub fn read_head(b: [u8], mut scan: u64) -> Option<(ResponseHead, u64)> fails { 
         if name.len() == 0 { continue }
         if std.bytes.find_byte(l, 0, l.len(), 0) < l.len() { fail BadHead { why: "a response header holds a zero byte" } }
         if headers.len() >= 1000 { fail BadHead { why: "the response has too many headers" } }
-        let lower = net.lower(header_text(name))
+        let lower = header_lower_text(name)
         // A carriage return ends a line too.
         let stop = std.bytes.find_byte(l, colon + 1, l.len(), '\r')
         let value = header_value(lower, l[colon + 1..stop])
@@ -217,14 +232,19 @@ pub fn Chunks.feed(mut c: Chunks, b: [u8], mut out: Vec<u8>) -> u64 fails { BadH
             }
             .Ext => {
                 // The limit is for one chunk's line. A body may have any number of chunks.
-                if x == '\n' {
+                let nl = std.bytes.find_byte(b, i, b.len(), '\n')
+                if nl < b.len() {
+                    let span = nl - i
+                    if c.trailer.to_u64().saturating_add(span) > 65_536 { fail BadHead { why: "chunk extensions are too long" } }
                     c.at = if c.left == 0 { .Trailer } else { .Data }
                     c.trailer = 0
+                    i = nl + 1
                 } else {
-                    c.trailer += 1
-                    if c.trailer > 65_536 { fail BadHead { why: "chunk extensions are too long" } }
+                    let span = b.len() - i
+                    if c.trailer.to_u64().saturating_add(span) > 65_536 { fail BadHead { why: "chunk extensions are too long" } }
+                    c.trailer += span.to_u32()
+                    i = b.len()
                 }
-                i += 1
             }
             .Data => {
                 let n = std.num.min(c.left, b.len() - i)
@@ -246,10 +266,19 @@ pub fn Chunks.feed(mut c: Chunks, b: [u8], mut out: Vec<u8>) -> u64 fails { BadH
                 if x != '\r' { c.at = .TrailerLine }
             }
             .TrailerLine => {
-                c.trailer += 1
-                if c.trailer > 65_536 { fail BadHead { why: "the trailers are too long" } }
-                if x == '\n' { c.at = .Trailer }
-                i += 1
+                let nl = std.bytes.find_byte(b, i, b.len(), '\n')
+                if nl < b.len() {
+                    let span = nl - i + 1
+                    if c.trailer.to_u64().saturating_add(span) > 65_536 { fail BadHead { why: "the trailers are too long" } }
+                    c.trailer += span.to_u32()
+                    c.at = .Trailer
+                    i = nl + 1
+                } else {
+                    let span = b.len() - i
+                    if c.trailer.to_u64().saturating_add(span) > 65_536 { fail BadHead { why: "the trailers are too long" } }
+                    c.trailer += span.to_u32()
+                    i = b.len()
+                }
             }
             .Done => return i
         }

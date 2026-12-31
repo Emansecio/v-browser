@@ -398,7 +398,10 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     left = rt.stack[dst]
                 }
                 // Written out for the usual forms: this runs on every turn of a counted loop.
-                let right = if c < 128 { rt.stack[base + c] } else if c < RHS_CONST { Value { bits: INT_BITS | (c - 128).to_u64() } } else { operand(rt, base, c) }
+                let right = if c < 128 { rt.stack[base + c] }
+                    else if c < RHS_CONST { Value { bits: INT_BITS | (c - 128).to_u64() } }
+                    else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
+                    else { rt.stack[base + (c & 0x7FFF_FFFF)] }
                 if ((left.bits ^ INT_BITS) | (right.bits ^ INT_BITS)) >> 48 == 0 {
                     if left.bits.to_i32() < right.bits.to_i32() { pc = b }
                 } else {

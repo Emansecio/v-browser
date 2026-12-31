@@ -40,7 +40,7 @@ priv fn raw_stream(mut w: Writer, dict: str, data: [u8]) -> u64 {
     id
 }
 priv fn stream(mut w: Writer, dict: str, data: [u8]) -> u64 {
-    let compressed = std.compress.deflate.deflate_zlib_level(data, 3)
+    let compressed = std.compress.deflate.deflate_zlib_level(data, 1)
     raw_stream(mut w,"$dict /Filter /FlateDecode",compressed)
 }
 priv fn finish(move w: Writer, root: u64, title: str) -> Vec<u8> {
@@ -49,10 +49,17 @@ priv fn finish(move w: Writer, root: u64, title: str) -> Vec<u8> {
     let n = w.offsets.len()
     w.data.push_str("xref\n0 $n\n0000000000 65535 f \n")
     for i in 1..n {
-        let v = std.text.show(w.offsets[i])
-        if w.offsets[i] == 0 || v.len() > 10 { return [] }
-        for _ in v.len()..10 { w.data.push_byte('0') }
-        w.data.push_str(v)
+        let off = w.offsets[i]
+        if off == 0 || off >= 10_000_000_000 { return [] }
+        let d: [u8; 10] = [0; 10]
+        let x = off
+        let k: u64 = 10
+        while k > 0 {
+            k -= 1
+            d[k] = '0' + (x % 10).to_u8()
+            x /= 10
+        }
+        w.data.push_bytes(d)
         w.data.push_str(" 00000 n \n")
     }
     w.data.push_str("trailer\n<< /Size $n /Root $root 0 R /Info $info 0 R >>\nstartxref\n$at\n%%EOF\n")
@@ -60,24 +67,40 @@ priv fn finish(move w: Writer, root: u64, title: str) -> Vec<u8> {
 }
 
 /// PDF has neither exponent notation nor non-finite numbers.
-priv fn num(x: f32) -> str {
-    if !(x >= -100_000_000.0 && x <= 100_000_000.0) { return "0" }
+priv fn push_num(mut s: str, x: f32) {
+    if !(x >= -100_000_000.0 && x <= 100_000_000.0) { s.push("0"); return }
     let i = (std.f64.abs(x.to_f64()) * 10000.0 + 0.5).to_u64()
-    let s = if x < 0.0 && i != 0 { "-" } else { "" }
-    std.text.push_u64(mut s,i / 10000)
-    if i % 10000 != 0 {
-        let digits = std.text.show(10000 + i % 10000)
-        let end: u64 = 5
-        while end > 1 && digits.byte(end-1) == '0' { end -= 1 }
+    if x < 0.0 && i != 0 { s.push("-") }
+    std.text.push_u64(mut s, i / 10000)
+    let frac = i % 10000
+    if frac != 0 {
+        let f: [u8; 4] = [
+            '0' + ((frac / 1000) % 10).to_u8(),
+            '0' + ((frac / 100) % 10).to_u8(),
+            '0' + ((frac / 10) % 10).to_u8(),
+            '0' + (frac % 10).to_u8(),
+        ]
+        let end: u64 = 4
+        while end > 1 && f[end - 1] == '0' { end -= 1 }
         s.push(".")
-        s.push(digits[1..end])
+        for k in 0..end { s.push_scalar(f[k].to_u32()) }
     }
+}
+priv fn num(x: f32) -> str {
+    let s = ""
+    push_num(mut s, x)
     s
 }
 priv const HEX: str = "0123456789ABCDEF"
 priv fn hex_byte(mut b: std.bytes.Bytes, v: u8) {
     b.push_byte(HEX.byte((v >> 4).to_u64()))
     b.push_byte(HEX.byte((v & 15).to_u64()))
+}
+priv fn push_hex_word(mut s: str, v: u32) {
+    s.push_scalar(HEX.byte(((v >> 12) & 15).to_u64()).to_u32())
+    s.push_scalar(HEX.byte(((v >> 8) & 15).to_u64()).to_u32())
+    s.push_scalar(HEX.byte(((v >> 4) & 15).to_u64()).to_u32())
+    s.push_scalar(HEX.byte((v & 15).to_u64()).to_u32())
 }
 priv fn hex_word(v: u32) -> str {
     let b = std.bytes.Bytes.new()

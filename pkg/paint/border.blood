@@ -418,21 +418,25 @@ priv fn paint_outer_shadows(mut p: Painter, s: css.ComputedStyle, shape: RBox, f
 /// Shadows inside the padding box.
 priv fn paint_inset_shadows(mut p: Painter, s: css.ComputedStyle, shape: RBox) {
     if p.text_mask || shape.r.is_empty() || !sees(p, shape.r) { return }
+    let clipped = false
     let i = s.box_shadows.len()
     while i > 0 {
         i -= 1
         let sh = s.box_shadows[i]
         if !sh.inset || sh.color.a == 0 { continue }
-        save(mut p)
-        clip_box(mut p, shape)
+        if !clipped {
+            save(mut p)
+            clip_box(mut p, shape)
+            clipped = true
+        }
         let hole = spread(shape, 0.0 - sh.spread)
         hole.r = hole.r.offset(sh.dx, sh.dy)
         let q = raster.Path.new()
         q.rect(grow(shape.r.union(hole.r), sh.blur * 2.0 + 8.0))
         if !hole.r.is_empty() { add_to(hole, mut q, true) }
         if sh.blur > 0.0 { p.c.shadow(q, sh.blur / 2.0, sh.color) } else { p.c.fill(q, .NonZero, .Solid(sh.color), .SrcOver) }
-        restore(mut p)
     }
+    if clipped { restore(mut p) }
 }
 
 

@@ -5,10 +5,10 @@ pub enum CookieFrom { Http, Script }
 
 /// Creation order is stable across replacement. The bounded vector also gives us ordered
 /// export without maintaining a second index.
-pub struct Jar { priv list: Vec<Cookie> }
-pub fn Jar.new() -> Jar { Jar { list: [] } }
+pub struct Jar { priv list: Vec<Cookie>, pub gen: u64 = 0 }
+pub fn Jar.new() -> Jar { Jar { list: [], gen: 0 } }
 pub fn Jar.is_empty(jar: Jar) -> bool { jar.list.is_empty() }
-pub fn Jar.clear(mut jar: Jar) { jar.list.clear() }
+pub fn Jar.clear(mut jar: Jar) { if !jar.list.is_empty() { jar.list.clear(); jar.gen += 1 } }
 
 /// Ports are not part of a schemeful site. Opaque contexts cannot access
 /// the partitioned jar.
@@ -65,13 +65,16 @@ pub fn Jar.put(mut jar: Jar, move c: Cookie, now: i64) {
 }
 
 priv fn Jar.put_valid(mut jar: Jar, move c: Cookie, now: i64) {
+    let before = jar.list.len()
     jar.list.retain({ x => !stale(x, now) })
+    if jar.list.len() != before { jar.gen += 1 }
     let count: u64 = 0
     let first = jar.list.len()
     for i in 0..jar.list.len() {
         if jar.list[i].domain != c.domain || jar.list[i].partition != c.partition || jar.list[i].cross_site_ancestor != c.cross_site_ancestor { continue }
         if jar.list[i].name == c.name && jar.list[i].path == c.path && jar.list[i].host_only == c.host_only {
             if stale(c, now) { let _ = try jar.list.remove(i) } else { jar.list[i] = move c }
+            jar.gen += 1
             return
         }
         count += 1
@@ -81,6 +84,7 @@ priv fn Jar.put_valid(mut jar: Jar, move c: Cookie, now: i64) {
     if count >= 180 { let _ = try jar.list.remove(first) }
     if jar.list.len() >= 3000 { let _ = try jar.list.remove(0) }
     jar.list.push(move c)
+    jar.gen += 1
 }
 
 pub fn Jar.all(jar: Jar, now: i64) -> Vec<Cookie> {
@@ -161,23 +165,25 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
     let domain = ""
     for i in 1..parts.len() {
         let at = parts[i].find("=") ?? parts[i].len()
-        let key = net.lower(parts[i][0..at]).trim()
-        let val = if at < parts[i].len() { net.own(parts[i][at + 1..]).trim() } else { "" }
+        let key = parts[i][0..at].trim()
+        let val = if at < parts[i].len() { parts[i][at + 1..].trim() } else { "" }
         if val.len() > 1024 { continue }
-        match key {
-            "secure" => c.secure = true
-            "partitioned" => {
-                c.partition = cookie_site(top)
-                c.cross_site_ancestor = ancestor
-                if c.partition == "" { return }
-            }
-            "httponly" => c.http_only = true
-            "domain" => domain = net.lower(val)
-            "path" => { if val.starts_with("/") { c.path = val.clone(); root = val == "/" } }
-            "max-age" => { if seconds(val) is .Some(n) { age = .Some(n) } }
-            "expires" => { if cookie_date(val) is .Some(t) { c.expires = .Some(t) } }
-            "samesite" => c.same_site = match net.lower(val) { "none" => "None", "lax" => "Lax", "strict" => "Strict", _ => "" }
-            _ => {}
+        if std.text.eq_ignore_ascii_case(key, "secure") { c.secure = true }
+        else if std.text.eq_ignore_ascii_case(key, "partitioned") {
+            c.partition = cookie_site(top)
+            c.cross_site_ancestor = ancestor
+            if c.partition == "" { return }
+        }
+        else if std.text.eq_ignore_ascii_case(key, "httponly") { c.http_only = true }
+        else if std.text.eq_ignore_ascii_case(key, "domain") { domain = net.lower(val) }
+        else if std.text.eq_ignore_ascii_case(key, "path") { if val.starts_with("/") { c.path = net.own(val); root = val == "/" } }
+        else if std.text.eq_ignore_ascii_case(key, "max-age") { if seconds(val) is .Some(n) { age = .Some(n) } }
+        else if std.text.eq_ignore_ascii_case(key, "expires") { if cookie_date(val) is .Some(t) { c.expires = .Some(t) } }
+        else if std.text.eq_ignore_ascii_case(key, "samesite") {
+            if std.text.eq_ignore_ascii_case(val, "none") { c.same_site = "None" }
+            else if std.text.eq_ignore_ascii_case(val, "lax") { c.same_site = "Lax" }
+            else if std.text.eq_ignore_ascii_case(val, "strict") { c.same_site = "Strict" }
+            else { c.same_site = "" }
         }
     }
     if force_partition && c.partition == "" && (rel == .Cross || ancestor) {
@@ -214,6 +220,8 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
 
 pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, script: bool = false, top: str = "", ancestor: bool = false) -> str {
     let site: Option<str> = .None
+    let trustworthy = is_trustworthy(u)
+    let is_ip = host_ip(u.host).is_some()
     let keys: Vec<u64> = []
     for i in 0..jar.list.len() {
         let c = jar.list[i]
@@ -221,9 +229,9 @@ pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, s
             if site.is_none() { site = .Some(cookie_site(top)) }
             if c.cross_site_ancestor != ancestor || !(site is .Some(key) && c.partition == key) { continue }
         }
-        if stale(c, now) || (script && c.http_only) || (c.secure && !is_trustworthy(u)) { continue }
+        if stale(c, now) || (script && c.http_only) || (c.secure && !trustworthy) { continue }
         if rel == .Cross && c.same_site != "None" && (!nav || c.same_site == "Strict") { continue }
-        if u.host != c.domain && (c.host_only || !matches_domain(u.host, c.domain)) { continue }
+        if u.host != c.domain && (c.host_only || is_ip || u.host.len() <= c.domain.len() || !u.host.ends_with(c.domain) || u.host.byte(u.host.len() - c.domain.len() - 1) != '.') { continue }
         if matches_path(u.path, c.path) { keys.push(i) }
     }
     keys.sort_by({ a, b =>

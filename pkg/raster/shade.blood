@@ -337,6 +337,11 @@ priv fn dither8(x: u32, y: u32) -> simd<f32, 8> {
 
 @inline(always)
 priv fn floor8(v: simd<f32, 8>) -> simd<f32, 8> {
+    let lim = splat8(2_000_000_000.0)
+    if std.simd.boolx8.all((v > (splat8(0.0) - lim)) & (v < lim)) {
+        let t = std.simd.i32x8.to_f32(std.simd.f32x8.to_i32(v))
+        return std.simd.f32x8.select(t > v, t - splat8(1.0), t)
+    }
     let a = std.simd.f32x8.to_array(v)
     std.simd.f32x8.from_array([a[0].floor(), a[1].floor(), a[2].floor(), a[3].floor(), a[4].floor(), a[5].floor(), a[6].floor(), a[7].floor()])
 }

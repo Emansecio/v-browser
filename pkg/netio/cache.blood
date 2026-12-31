@@ -22,9 +22,10 @@ pub struct Cache {
     dir: str
     entries: Vec<CacheKeep> = []
     used: u64 = 0
+    pub gen: u64 = 0
 }
 
-pub fn Cache.new(n: u64, dir: str) -> Cache { Cache { limit: n, dir: net.own(dir) } }
+pub fn Cache.new(n: u64, dir: str) -> Cache { Cache { limit: n, dir: net.own(dir), gen: 0 } }
 
 /// A malformed or repeated freshness directive is not a freshness grant.
 priv fn cache_seconds(cc: str, key: str) -> Option<i64> {
@@ -49,16 +50,17 @@ priv fn response_date(headers: Vec<Header>, now: i64) -> i64 {
     now
 }
 
-priv fn response_age(headers: Vec<Header>, now: i64) -> i64 {
+priv fn response_age_with_date(headers: Vec<Header>, now: i64, date: i64) -> i64 {
     let age = std.num.clamp(std.num.parse_i64(header_all(headers,"age")) ?? 0,0,315360000)
-    std.num.max(age,now.saturating_sub(response_date(headers,now)))
+    std.num.max(age,now.saturating_sub(date))
 }
 
-priv fn lifetime(headers: Vec<Header>, status: u16, now: i64) -> i64 {
-    let cc = net.lower(header_all(headers,"cache-control"))
+priv fn response_age(headers: Vec<Header>, now: i64) -> i64 {
+    response_age_with_date(headers, now, response_date(headers, now))
+}
+
+priv fn lifetime_parsed(headers: Vec<Header>, status: u16, now: i64, cc: str, date: i64, age: i64) -> i64 {
     if header_has(cc,"no-cache") || cc.contains("no-cache=") { return 0 }
-    let age = response_age(headers,now)
-    let date = response_date(headers,now)
     let duration:i64 = 0
     if cache_seconds(cc,"max-age") is .Some(n) { duration = n }
     else if has_header(headers,"expires") {
@@ -69,6 +71,13 @@ priv fn lifetime(headers: Vec<Header>, status: u16, now: i64) -> i64 {
         }
     }
     now.saturating_sub(age).saturating_add(duration)
+}
+
+priv fn lifetime(headers: Vec<Header>, status: u16, now: i64) -> i64 {
+    let cc = net.lower(header_all(headers,"cache-control"))
+    let date = response_date(headers,now)
+    let age = response_age_with_date(headers,now,date)
+    lifetime_parsed(headers, status, now, cc, date, age)
 }
 
 priv fn cache_reusable(m: Metadata, req: Request, mode: CacheMode, now: i64) -> bool {
@@ -86,7 +95,7 @@ priv fn cache_reusable(m: Metadata, req: Request, mode: CacheMode, now: i64) -> 
 
 priv fn cache_partition(io: Io, j: u64) -> str {
     let origin = if io.jobs[j].page is .Some(p) { p.origin() } else { "" }
-    let top = if (try std.url.parse(io.jobs[j].req.top)) is .Ok(t) { t.origin() } else { origin.clone() }
+    let top = if !io.jobs[j].req.top.is_empty() && (try std.url.parse(io.jobs[j].req.top)) is .Ok(t) { t.origin() } else { origin.clone() }
     let credentials = io.sends_cookies(j)
     "$top $origin $credentials"
 }
@@ -157,6 +166,7 @@ priv fn Cache.save(mut cache: Cache, move k: CacheKeep, write: bool) needs { std
     while cache.used > cache.limit - n || cache.entries.len() >= 1024 { cache.evict(0) }
     cache.used += n
     cache.entries.push(move k)
+    cache.gen += 1
 }
 
 priv fn disk_ok(io: Io, h: Vec<Header>) -> bool {
@@ -362,15 +372,18 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
     if io.jobs[ji].req.cache == .NoStore || cache_redirect(status,headers) && io.jobs[ji].req.redirect == .Manual { return }
     if status == 206 && (!has_header(io.jobs[ji].sent,"range") || !has_header(headers,"content-range")) { return }
     let cc = header_all(headers, "cache-control")
+    let cc_low = net.lower(cc)
     let names = net.lower(header_all(headers, "vary"))
-    if header_has(cc, "no-store") || header_has(names, "*") || io.jobs[ji].req.cache == .Reload {
+    if header_has(cc_low, "no-store") || header_has(names, "*") || io.jobs[ji].req.cache == .Reload {
         io.cache.invalidate(url)
-        if header_has(cc, "no-store") || header_has(names, "*") { return }
+        if header_has(cc_low, "no-store") || header_has(names, "*") { return }
     }
-    let until = lifetime(headers,status,io.unix)
-    if until <= io.unix && cache_seconds(net.lower(cc),"max-age").is_none() && !has_header(headers, "expires") && !has_header(headers, "etag") && !has_header(headers, "last-modified") { return }
+    let date = response_date(headers, io.unix)
+    let age = response_age_with_date(headers, io.unix, date)
+    let until = lifetime_parsed(headers, status, io.unix, cc_low, date, age)
+    if until <= io.unix && cache_seconds(cc_low,"max-age").is_none() && !has_header(headers, "expires") && !has_header(headers, "etag") && !has_header(headers, "last-modified") { return }
     let sent = std.mem.take(mut io.jobs[ji].sent)
-    let disk = disk_ok(io, sent) && !header_has(cc, "private") && !has_header(headers, "set-cookie")
+    let disk = disk_ok(io, sent) && !header_has(cc_low, "private") && !has_header(headers, "set-cookie")
     let vary: Vec<Header> = []
     let absent: Vec<str> = []
     let range_key = if status == 206 { ",range" } else { "" }
@@ -384,7 +397,6 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
     let h = headers.clone()
     h.retain({ field => field.name != "set-cookie" })
     let partition = cache_partition(io,ji)
-    let age = response_age(headers,io.unix)
     io.jobs[ji].keep.push(CacheKeep { meta: Metadata { partition:move partition,stored:io.unix,age,absent:move absent,status,url: move url, reason: net.own(reason), headers: move h, vary: move vary, until, disk } })
 }
 

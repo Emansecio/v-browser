@@ -220,19 +220,24 @@ priv fn ax_join(h: web.Host, l: AxLabels, list: [base.NodeId], ask: AxAsk, mut s
 
 /// The name of an element and where it's from, with the white space as it comes.
 priv fn ax_say(h: web.Host, l: AxLabels, n: base.NodeId, ask: AxAsk, mut seen: Set<u32>) -> AxName {
+    ax_say_with_role(h, l, n, "", ask, mut seen)
+}
+
+priv fn ax_say_with_role(h: web.Host, l: AxLabels, n: base.NodeId, known_role: str, ask: AxAsk, mut seen: Set<u32>) -> AxName {
     if ask.depth > 64 { return AxName {} }
     let d: view dom.Document = h.doc
     let _ = seen.insert(n.ix)
     if d.at(n).kind is .Text { return AxName { text: ax_words(h, n, true).text, from: .Text } }
-    if tag_of(d, n) == "slot" && !ask.refer && !ask.inside { return AxName {} }
+    let tv = tag_view(d, n)
+    if tv == "slot" && !ask.refer && !ask.inside { return AxName {} }
     if layout.alt_text(d, h.view.styles, n, .None) is .Some(t) && h.view.styles.pool[css.style_id(h.view.styles, n, .None)].content[0] is .Url(_) { return AxName { text: t, from: .Style } }
-    let role = ax_role(h, l, n)
-    if tag_of(d, n) == "slot" { return AxName { text: ax_content(h, l, n, ask, mut seen), from: .Text } }
+    let role = if known_role != "" { base.own(known_role) } else { ax_role(h, l, n) }
+    if tv == "slot" { return AxName { text: ax_content(h, l, n, ask, mut seen), from: .Text } }
     // Reading metadata does not provide a playback decoder.
-    if tag_of(d, n) is "video" | "audio" { return AxName { text: "Unable to play media.", from: .Attribute } }
+    if tv is "video" | "audio" { return AxName { text: "Unable to play media.", from: .Attribute } }
     if ask.inside || ask.refer {
         let held = ax_held(h, l, n, role, ask, mut seen)
-        if held != "" || tag_of(d, n) == "select" { return AxName { text: held, from: .Value } }
+        if held != "" || tv == "select" { return AxName { text: held, from: .Value } }
     }
     if !ask.refer {
         let by = ax_refs(h, n, "aria-labelledby")
@@ -246,16 +251,15 @@ priv fn ax_say(h: web.Host, l: AxLabels, n: base.NodeId, ask: AxAsk, mut seen: S
     if web.collapse(own) != "" { return AxName { text: own, from: .Attribute } }
     if role != "none" { if ax_native_name(h, l, n, role, ask, mut seen) is .Some(x) { return x } }
     let given = ax_given(h, l, n) != ""
-    let tag = tag_of(d, n)
     // What can be edited is a value, not a name.
     let edited = !ask.refer && !ask.inside && web.editable_region(d, n) == n
-    if ask.refer || !edited && (if ask.inside { adds_text(role, tag, given) } else { named_by_text(role) || role == "row" && ax_grid_around(h, l, n) }) {
+    if ask.refer || !edited && (if ask.inside { adds_text(role, tv, given) } else { named_by_text(role) || role == "row" && ax_grid_around(h, l, n) }) {
         let inner = AxAsk { refer: ask.refer, inside: ask.inside, all: ask.all, skip: ask.skip, host: if ask.inside || ask.refer { ask.host } else { n }, depth: ask.depth }
         let t = ax_content(h, l, n, inner, mut seen)
         if web.collapse(t) != "" { return AxName { text: t, from: .Text } }
     }
     let title = attr_text(d, n, "title")
-    if title == "" || nameless(role) && !(ask.refer && !ask.inside) && !(role == "generic" && !given && (tag.contains("-") || edited)) { return AxName {} }
+    if title == "" || nameless(role) && !(ask.refer && !ask.inside) && !(role == "generic" && !given && (tv.contains("-") || edited)) { return AxName {} }
     AxName { text: title, from: .Title }
 }
 
@@ -334,6 +338,10 @@ priv fn ax_placeholder(h: web.Host, n: base.NodeId) -> Option<AxName> {
 
 /// The name of an element as it's told. When asking for many, make the labels once.
 priv fn ax_text(h: web.Host, l: AxLabels, n: base.NodeId) -> str { ax_told(ax_name(h, l, n)) }
+priv fn ax_text_with_role(h: web.Host, l: AxLabels, n: base.NodeId, role: str) -> str {
+    let seen: Set<u32> = Set.new()
+    ax_told(ax_say_with_role(h, l, n, role, AxAsk {}, mut seen))
+}
 priv fn ax_name(h: web.Host, l: AxLabels, n: base.NodeId) -> AxName { let seen: Set<u32> = Set.new(); ax_say(h, l, n, AxAsk {}, mut seen) }
 priv fn ax_told(x: AxName) -> str { if x.from is .Attribute && web.collapse(x.text) == "" { x.text.clone() } else { ax_squeeze(x.text) } }
 

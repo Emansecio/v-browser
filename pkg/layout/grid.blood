@@ -70,26 +70,39 @@ priv fn repeat_size(t:Track) -> f32 {
 
 priv fn tracks(c:Ctx,list:css.TrackList,whole:f32,gap:f32,mut out:Vec<Track>) {
     let remaining = whole + gap
+    let pre:Vec<Track> = Vec.with_capacity(list.tracks.len())
     for t in list.tracks {
-        if !(t is .AutoRepeat { .. }) { remaining -= gap + repeat_size(track(c,t,whole)) }
+        if !(t is .AutoRepeat { .. }) {
+            let one = track(c,t,whole)
+            remaining -= gap + repeat_size(one)
+            pre.push(one)
+        }
     }
+    let pi:u64 = 0
     for t in list.tracks {
         if out.len() >= TRACK_LIMIT { break }
         if t is .AutoRepeat { fit, tracks:group, .. } {
             if group.is_empty() { continue }
             let step:f32 = 0.0
-            for part in group { step += fmax(repeat_size(track(c,part,whole)),1.0) + gap }
+            let grp:Vec<Track> = Vec.with_capacity(group.len())
+            for part in group {
+                let one = track(c,part,whole)
+                one.fit = fit
+                step += fmax(repeat_size(one),1.0) + gap
+                grp.push(one)
+            }
             let count = fmin(fmax(remaining / step,1.0),TRACK_LIMIT.to_f32()).floor().to_u32()
             for j in 0..count {
-                for part in group {
+                for one in grp {
                     if out.len() >= TRACK_LIMIT { break }
-                    let one = track(c,part,whole)
-                    one.fit = fit
                     out.push(one)
                 }
                 if out.len() >= TRACK_LIMIT { break }
             }
-        } else { out.push(track(c,t,whole)) }
+        } else {
+            out.push(pre[pi])
+            pi += 1
+        }
     }
 }
 

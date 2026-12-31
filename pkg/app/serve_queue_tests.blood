@@ -27,7 +27,7 @@ test "disconnecting from the middle and reusing a slot preserves FIFO order and 
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
         let cfg = config(cli.matches(service_spec(),["--workers","1","--in-flight","3"])?)?
         let pool = Pool.new(cfg.pool.clone())
-        let s = Server {cfg:move cfg,pool,poller:std.sys.Poll.open()?,scratch:std.bytes.Bytes.new()}
+        let s = Server {cfg:move cfg,pool,poller:std.sys.Poll.open()?,scratch:std.bytes.Bytes.new(),log_buf:std.bytes.Bytes.new()}
         defer { s.pool.stop(mut s.poller); std.sys.Poll.close(mut s.poller) ?? () }
         for i in 0..3 {
             s.clients.push(empty_client())

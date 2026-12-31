@@ -50,6 +50,7 @@ priv struct H2Stream {
     window: i64
     /// Our body, as far as it waits for the server's window.
     queue: std.bytes.Bytes
+    queue_at: u64 = 0
     closing: bool
     sent_end: bool = false
     answered: bool = false
@@ -76,6 +77,7 @@ pub struct H2 {
     priv held: std.bytes.Bytes
     priv block: Vec<H2Block> = []
     priv decoder: http.Hpack
+    priv hpack_buf: std.bytes.Bytes
     priv idle: u64 = 0
     priv resets: u64 = 0
 }
@@ -119,7 +121,7 @@ pub fn H2.open(stream_window: u32, conn_window: u32, mut out: std.bytes.Bytes) -
     }
     h2_frame(mut out, 4, 0, 0, s)
     if conn_window > H2_FIRST_WINDOW { h2_number(mut out, 8, 0, conn_window - H2_FIRST_WINDOW) }
-    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), decoder: http.Hpack.new() }
+    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), decoder: http.Hpack.new(), hpack_buf: std.bytes.Bytes.new() }
 }
 
 /// The server takes no new streams on this connection.
@@ -140,19 +142,19 @@ pub fn H2.request(mut h: H2, fields: Vec<http.H2Field>, end: bool, mut out: std.
     if h.draining() || h.streams.len() >= h.peer_streams { return .None }
     let id = h.next
     h.next += 2
-    let b = std.bytes.Bytes.new()
-    if h.table_reset { b.push_byte(0x20); h.table_reset = false }
-    http.hpack_encode_stateless(fields, mut b)
+    h.hpack_buf.clear()
+    if h.table_reset { h.hpack_buf.push_byte(0x20); h.table_reset = false }
+    http.hpack_encode_stateless(fields, mut h.hpack_buf)
     let at: u64 = 0
     while true {
-        let n = std.num.min(H2_FRAME, b.len() - at)
-        let last = at + n == b.len()
+        let n = std.num.min(H2_FRAME, h.hpack_buf.len() - at)
+        let last = at + n == h.hpack_buf.len()
         let flags: u8 = (if last { 4 } else { 0 }) | (if end && at == 0 { 1 } else { 0 })
-        h2_frame(mut out, if at == 0 { 1 } else { 9 }, flags, id, b.view_range(at, at + n))
+        h2_frame(mut out, if at == 0 { 1 } else { 9 }, flags, id, h.hpack_buf.view_range(at, at + n))
         at += n
         if last { break }
     }
-    h.streams.push(H2Stream { id, credit: h.stream_window, window: h.peer_window, queue: std.bytes.Bytes.new(), closing: end, sent_end: end })
+    h.streams.push(H2Stream { id, credit: h.stream_window, window: h.peer_window, queue: std.bytes.Bytes.new(), queue_at: 0, closing: end, sent_end: end })
     .Some(id)
 }
 
@@ -182,14 +184,25 @@ priv fn H2.flush(mut h: H2, mut out: std.bytes.Bytes) -> bool {
         more = false
         for i in 0..h.streams.len() {
             if h.streams[i].sent_end { continue }
-            let left = h.streams[i].queue.len()
+            let qlen = h.streams[i].queue.len()
+            let qat = h.streams[i].queue_at
+            let left = qlen - qat
             if left == 0 && !h.streams[i].closing { continue }
             let room = std.num.max(0, std.num.min(h.window, h.streams[i].window))
             let n = std.num.min(std.num.min(left, H2_FRAME), room.to_u64())
             if n == 0 && left > 0 { continue }
             let end = h.streams[i].closing && n == left
-            h2_frame(mut out, 0, if end { 1 } else { 0 }, h.streams[i].id, h.streams[i].queue.view_range(0, n))
-            h.streams[i].queue.consume(n)
+            h2_frame(mut out, 0, if end { 1 } else { 0 }, h.streams[i].id, h.streams[i].queue.view_range(qat, qat + n))
+            let next_at = qat + n
+            if next_at == qlen {
+                h.streams[i].queue.clear()
+                h.streams[i].queue_at = 0
+            } else if next_at >= 65_536 && next_at * 2 >= qlen {
+                h.streams[i].queue.consume(next_at)
+                h.streams[i].queue_at = 0
+            } else {
+                h.streams[i].queue_at = next_at
+            }
             h.streams[i].window -= n.to_i64()
             h.window -= n.to_i64()
             h.streams[i].sent_end = end

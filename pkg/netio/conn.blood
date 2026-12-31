@@ -633,29 +633,49 @@ priv fn Io.conn_read(mut io: Io, ci: u32)
     let total: u64 = 0
     while io.conns[c].live && io.conns[c].gen == gen && !io.conns[c].fd.is_empty_linear() && total < 1_048_576 {
         let plain = io.conns[c].stage == .Ready && io.conns[c].inner.is_empty() && io.conns[c].outer.is_empty()
+        if plain {
+            let rx = std.mem.replace(mut io.conns[c].rx, std.bytes.Bytes.new())
+            let got = read_packet(io.conns[c].fd, mut rx, READ_SIZE)
+            io.conns[c].rx = move rx
+            if got < 0 {
+                if total > 0 { io.conn_process(ci) }
+                if got == -2 && io.conns[c].live && io.conns[c].gen == gen { io.conn_eof(ci, "the connection broke") }
+                break
+            }
+            let n = got.to_u64()
+            if n == 0 {
+                if total > 0 { io.conn_process(ci) }
+                if io.conns[c].live && io.conns[c].gen == gen { io.conn_eof(ci, "") }
+                return
+            }
+            total += n
+            if n < 4096 || total >= 1_048_576 {
+                io.conn_process(ci)
+                break
+            }
+            continue
+        }
         io.net_in.clear()
         let got = read_packet(io.conns[c].fd, mut io.net_in, READ_SIZE)
         if got < 0 { if got == -2 { io.conn_eof(ci, "the connection broke") }; break }
         let n = got.to_u64()
         if n == 0 { io.conn_eof(ci, ""); return }
         total += n
-        if plain { io.conns[c].rx.push_bytes(io.net_in); io.conn_process(ci) } else {
-            let input = std.mem.replace(mut io.net_in, std.bytes.Bytes.new())
-            let fine = true
-            if !io.conns[c].outer.is_empty() {
-                let r = try io.conns[c].outer[0].feed(mut io.roots[0], input, mut io.conns[c].mid, mut io.conns[c].tx)
-                if r is .Err(e) {
-                    let _ = io.conn_send(c)
-                    io.conn_fail(ci, if e.kind == .Certificate { .Certificate } else { .Proxy }, "the connection to the proxy failed: ${e.message}")
-                    fine = false
-                }
-            } else if !io.conns[c].inner.is_empty() && io.conns[c].mid.is_empty() {
-                fine = io.conn_open_records(ci, input)
-            } else { io.conns[c].mid.push_bytes(input) }
-            io.net_in = move input
-            if !fine { return }
-            io.conn_advance(ci)
-        }
+        let input = std.mem.replace(mut io.net_in, std.bytes.Bytes.new())
+        let fine = true
+        if !io.conns[c].outer.is_empty() {
+            let r = try io.conns[c].outer[0].feed(mut io.roots[0], input, mut io.conns[c].mid, mut io.conns[c].tx)
+            if r is .Err(e) {
+                let _ = io.conn_send(c)
+                io.conn_fail(ci, if e.kind == .Certificate { .Certificate } else { .Proxy }, "the connection to the proxy failed: ${e.message}")
+                fine = false
+            }
+        } else if !io.conns[c].inner.is_empty() && io.conns[c].mid.is_empty() {
+            fine = io.conn_open_records(ci, input)
+        } else { io.conns[c].mid.push_bytes(input) }
+        io.net_in = move input
+        if !fine { return }
+        io.conn_advance(ci)
         if n < 4096 { break }
     }
     if io.conns[c].live && io.conns[c].gen == gen && io.conns[c].tx_at < io.conns[c].tx.len() { let _ = io.conn_flush(ci) }

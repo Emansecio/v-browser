@@ -28,7 +28,7 @@ const SPAN: u64 = 514
 const SHIFT: f32 = 4096.0
 
 /// A shuffled row of numbers and, for each, a direction in every channel.
-struct Grain { lattice: Vec<u32>, gx: Vec<[f32; 4]>, gy: Vec<[f32; 4]> }
+struct Grain { lattice: Vec<u32>, gx: Vec<simd<f32, 4>>, gy: Vec<simd<f32, 4>> }
 
 /// Where the lattice starts again, at one octave.
 @derive(Copy)
@@ -44,45 +44,58 @@ priv fn grain(seed: i32) -> Grain {
     let s: i64 = seed.to_i64()
     if s <= 0 { s = 0 - s % 2147483646 + 1 }
     if s > 2147483646 { s = 2147483646 }
-    let g = Grain { lattice: Vec.filled(SPAN, 0), gx: Vec.filled(SPAN, [0.0f32; 4]), gy: Vec.filled(SPAN, [0.0f32; 4]) }
+    let lattice: Vec<u32> = Vec.filled(SPAN, 0)
+    let raw_x: [[f32; 4]; 256] = [[0.0f32; 4]; 256]
+    let raw_y: [[f32; 4]; 256] = [[0.0f32; 4]; 256]
     for k in 0..4 {
         for i in 0..LATTICE {
-            g.lattice[i] = i.to_u32()
+            lattice[i] = i.to_u32()
             s = next_random(s)
             let x = (s % 512 - 256).to_f32() / 256.0
             s = next_random(s)
             let y = (s % 512 - 256).to_f32() / 256.0
             let l = std.f32.sqrt(x * x + y * y)
-            g.gx[i][k] = if l > 0.0 { x / l } else { 0.0 }
-            g.gy[i][k] = if l > 0.0 { y / l } else { 0.0 }
+            let inv_l = if l > 0.0 { 1.0 / l } else { 0.0 }
+            raw_x[i][k] = x * inv_l
+            raw_y[i][k] = y * inv_l
         }
     }
     let i = LATTICE - 1
     while i > 0 {
         s = next_random(s)
         let j = (s % 256).to_u64()
-        let t = g.lattice[i]
-        g.lattice[i] = g.lattice[j]
-        g.lattice[j] = t
+        let t = lattice[i]
+        lattice[i] = lattice[j]
+        lattice[j] = t
         i -= 1
     }
-    for i in 0..LATTICE + 2 {
-        g.lattice[LATTICE + i] = g.lattice[i]
-        let a = g.gx[i]
-        let b = g.gy[i]
-        g.gx[LATTICE + i] = a
-        g.gy[LATTICE + i] = b
+    let z4 = std.simd.f32x4.splat(0.0)
+    let gx: Vec<simd<f32, 4>> = Vec.filled(SPAN, z4)
+    let gy: Vec<simd<f32, 4>> = Vec.filled(SPAN, z4)
+    for idx in 0..LATTICE {
+        let vx = std.simd.f32x4.from_array(raw_x[idx])
+        let vy = std.simd.f32x4.from_array(raw_y[idx])
+        gx[idx] = vx
+        gy[idx] = vy
+        gx[LATTICE + idx] = vx
+        gy[LATTICE + idx] = vy
+        lattice[LATTICE + idx] = lattice[idx]
     }
-    g
+    for idx in 0..2 {
+        lattice[LATTICE * 2 + idx] = lattice[idx]
+        gx[LATTICE * 2 + idx] = gx[idx]
+        gy[LATTICE * 2 + idx] = gy[idx]
+    }
+    Grain { lattice, gx, gy }
 }
 
-@inline
+@inline(always)
 priv fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
-/// One octave at a point, for all four channels at once.
+/// One octave at a point, for all four channels at once via f32x4.
 @inline
 @overflow(wrap)
-priv fn noise_at(g: Grain, x: f32, y: f32, wrap: Option<Wrap>) -> [f32; 4] {
+priv fn noise_at(g: Grain, x: f32, y: f32, wrap: Option<Wrap>) -> simd<f32, 4> {
     let tx = x + SHIFT
     let ty = y + SHIFT
     let x0 = tx.to_i32()
@@ -105,9 +118,46 @@ priv fn noise_at(g: Grain, x: f32, y: f32, wrap: Option<Wrap>) -> [f32; 4] {
     let b10 = g.lattice[(j + v0).to_u64()].to_u64()
     let b01 = g.lattice[(i + v1).to_u64()].to_u64()
     let b11 = g.lattice[(j + v1).to_u64()].to_u64()
-    let sx = ease(rx)
-    let sy = ease(ry)
-    let out: [f32; 4] = [0.0; 4]
+    let sxf = std.simd.f32x4.splat(ease(rx))
+    let syf = std.simd.f32x4.splat(ease(ry))
+    let rxf = std.simd.f32x4.splat(rx)
+    let ryf = std.simd.f32x4.splat(ry)
+    let rxf1 = std.simd.f32x4.splat(rx - 1.0)
+    let ryf1 = std.simd.f32x4.splat(ry - 1.0)
+    let u = rxf * g.gx[b00] + ryf * g.gy[b00]
+    let v = rxf1 * g.gx[b10] + ryf * g.gy[b10]
+    let a = u + sxf * (v - u)
+    let p = rxf * g.gx[b01] + ryf1 * g.gy[b01]
+    let q = rxf1 * g.gx[b11] + ryf1 * g.gy[b11]
+    let b = p + sxf * (q - p)
+    a + syf * (b - a)
+}
+
+/// Cached bilinear cell coefficients for one octave along a horizontal scanline (constant y).
+@derive(Copy)
+struct OctRowCache {
+    cell_x: i32
+    li: u32
+    v0: u32
+    v1: u32
+    ry: f32
+    ry1: f32
+    sy: f32
+    cl0: simd<f32, 4>
+    cl1: simd<f32, 4>
+    cr0: simd<f32, 4>
+    cr1: simd<f32, 4>
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn reload_oct_cell(g: Grain, mut c: OctRowCache, x0: i32) {
+    let i = g.lattice[(x0 & 255).to_u64()]
+    let j = g.lattice[((x0 + 1) & 255).to_u64()]
+    let b00 = g.lattice[(i + c.v0).to_u64()].to_u64()
+    let b10 = g.lattice[(j + c.v0).to_u64()].to_u64()
+    let b01 = g.lattice[(i + c.v1).to_u64()].to_u64()
+    let b11 = g.lattice[(j + c.v1).to_u64()].to_u64()
     let ax = g.gx[b00]
     let ay = g.gy[b00]
     let bx = g.gx[b10]
@@ -116,16 +166,18 @@ priv fn noise_at(g: Grain, x: f32, y: f32, wrap: Option<Wrap>) -> [f32; 4] {
     let cy = g.gy[b01]
     let dx = g.gx[b11]
     let dy = g.gy[b11]
-    for k in 0..4 {
-        let u = rx * ax[k] + ry * ay[k]
-        let v = (rx - 1.0) * bx[k] + ry * by[k]
-        let a = u + sx * (v - u)
-        let p = rx * cx[k] + (ry - 1.0) * cy[k]
-        let q = (rx - 1.0) * dx[k] + (ry - 1.0) * dy[k]
-        let b = p + sx * (q - p)
-        out[k] = a + sy * (b - a)
-    }
-    out
+    let ryf = std.simd.f32x4.splat(c.ry)
+    let ry1f = std.simd.f32x4.splat(c.ry1)
+    let syf = std.simd.f32x4.splat(c.sy)
+    let u0 = ryf * ay
+    let p0 = ry1f * cy
+    let v0 = ryf * by - bx
+    let q0 = ry1f * dy - dx
+    c.cl0 = u0 + syf * (p0 - u0)
+    c.cl1 = ax + syf * (cx - ax)
+    c.cr0 = v0 + syf * (q0 - v0)
+    c.cr1 = bx + syf * (dx - bx)
+    c.cell_x = x0
 }
 
 /// The frequency nearest to `f` that has whole cycles in `len`.
@@ -136,11 +188,190 @@ priv fn whole_cycles(f: f32, len: f32) -> f32 {
     if lo > 0.0 && f / lo < hi / f { lo } else { hi }
 }
 
+@inline(always)
+priv fn write_noise_px(mut px: [u8], at: u64, sum: simd<f32, 4>, fractal: bool, linear: bool, tone: Vec<f32>) {
+    let s = if fractal {
+        (sum + std.simd.f32x4.splat(1.0)) * std.simd.f32x4.splat(0.5)
+    } else {
+        sum
+    }
+    let ch = std.simd.f32x4.to_array(s)
+    let a = clamp32(ch[3], 0.0, 1.0)
+    let aq = a * 255.0
+    if linear {
+        px[at] = (tone[(clamp32(ch[0], 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+        px[at + 1] = (tone[(clamp32(ch[1], 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+        px[at + 2] = (tone[(clamp32(ch[2], 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
+    } else {
+        px[at] = (clamp32(ch[0], 0.0, 1.0) * aq + 0.5).to_u8()
+        px[at + 1] = (clamp32(ch[1], 0.0, 1.0) * aq + 0.5).to_u8()
+        px[at + 2] = (clamp32(ch[2], 0.0, 1.0) * aq + 0.5).to_u8()
+    }
+    px[at + 3] = (aq + 0.5).to_u8()
+}
+
+/// Fast row-coherent fill for non-stitched noise with horizontal scanlines (dy_p == 0).
+@overflow(wrap)
+priv fn fill_noise_rows(mut b: Bitmap, g: Grain, n: Noise, x: i32, y: i32, octaves: i32, tone: Vec<f32>) {
+    let w = b.w.to_i32()
+    let h = b.h.to_i32()
+    let x1 = n.within.x + n.within.w
+    let y1 = n.within.y + n.within.h
+    let dx_p = n.inv.a
+    let q_off_x = 0.5 * (n.inv.a + n.inv.c)
+    let q_off_y = 0.5 * (n.inv.b + n.inv.d)
+    let z4 = std.simd.f32x4.splat(0.0)
+    let oc_init = OctRowCache {
+        cell_x: -2147483648, li: 0, v0: 0, v1: 0, ry: 0.0, ry1: 0.0, sy: 0.0
+        cl0: z4, cl1: z4, cr0: z4, cr1: z4
+    }
+    let cache: [OctRowCache; 10] = [oc_init; 10]
+    let step_u: [f32; 10] = [0.0; 10]
+    let amp: [simd<f32, 4>; 10] = [z4; 10]
+    let du = dx_p * n.fx
+    let k: f32 = 1.0
+    for oi in 0..octaves.to_u64() {
+        step_u[oi] = du
+        amp[oi] = std.simd.f32x4.splat(k)
+        du *= 2.0
+        k *= 0.5
+    }
+    // Check whether every pixel falls inside `within` so we can skip zeroing the whole buffer.
+    let stride = b.w.to_u64() * 4
+    let full_rows = false
+    if w > 0 && h > 0 {
+        let p_tl = n.inv.apply(x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let p_tr = n.inv.apply((x + w - 1).to_f32() + 0.5, y.to_f32() + 0.5)
+        let p_bl = n.inv.apply(x.to_f32() + 0.5, (y + h - 1).to_f32() + 0.5)
+        let p_br = n.inv.apply((x + w - 1).to_f32() + 0.5, (y + h - 1).to_f32() + 0.5)
+        full_rows = p_tl.x >= n.within.x && p_tr.x >= n.within.x && p_bl.x >= n.within.x && p_br.x >= n.within.x
+            && p_tl.x < x1 && p_tr.x < x1 && p_bl.x < x1 && p_br.x < x1
+            && p_tl.y >= n.within.y && p_bl.y >= n.within.y && p_tl.y < y1 && p_bl.y < y1
+    }
+    if !full_rows { fill_span(mut b.px, 0) }
+    for row in 0..h {
+        let p0 = n.inv.apply(x.to_f32() + 0.5, (y + row).to_f32() + 0.5)
+        if p0.y < n.within.y || p0.y >= y1 { continue }
+        let c0: i32 = 0
+        let c1: i32 = w
+        if !full_rows {
+            if dx_p > 0.0 {
+                let lo = ((n.within.x - p0.x) / dx_p).ceil().to_i32()
+                let hi = ((x1 - p0.x) / dx_p).ceil().to_i32()
+                if lo > c0 { c0 = lo }
+                if hi < c1 { c1 = hi }
+                while c0 < w && p0.x + c0.to_f32() * dx_p < n.within.x { c0 += 1 }
+                while c0 > 0 && p0.x + (c0 - 1).to_f32() * dx_p >= n.within.x { c0 -= 1 }
+                while c1 > c0 && p0.x + (c1 - 1).to_f32() * dx_p >= x1 { c1 -= 1 }
+            } else if dx_p < 0.0 {
+                let lo = ((x1 - p0.x) / dx_p).floor().to_i32()
+                let hi = ((n.within.x - p0.x) / dx_p).floor().to_i32() + 1
+                if lo > c0 { c0 = lo }
+                if hi < c1 { c1 = hi }
+                while c0 < w && p0.x + c0.to_f32() * dx_p >= x1 { c0 += 1 }
+                while c0 > 0 && p0.x + (c0 - 1).to_f32() * dx_p < x1 { c0 -= 1 }
+                while c1 > c0 && p0.x + (c1 - 1).to_f32() * dx_p < n.within.x { c1 -= 1 }
+            } else if p0.x < n.within.x || p0.x >= x1 {
+                continue
+            }
+            if c0 >= c1 { continue }
+        }
+        let u_cur: [f32; 10] = [0.0; 10]
+        let u_start = (p0.x + c0.to_f32() * dx_p + q_off_x) * n.fx
+        let v_start = (p0.y + q_off_y) * n.fy
+        let uf = u_start
+        let vf = v_start
+        for oi in 0..octaves.to_u64() {
+            u_cur[oi] = uf + SHIFT
+            let ty = vf + SHIFT
+            let y0 = ty.to_i32()
+            let ry = ty - y0.to_f32()
+            cache[oi].cell_x = -2147483648
+            cache[oi].v0 = (y0 & 255).to_u32()
+            cache[oi].v1 = ((y0 + 1) & 255).to_u32()
+            cache[oi].ry = ry
+            cache[oi].ry1 = ry - 1.0
+            cache[oi].sy = ease(ry)
+            uf *= 2.0
+            vf *= 2.0
+        }
+        let at = row.to_u64() * stride + c0.to_u64() * 4
+        let n_oct = octaves.to_u64()
+        if n.fractal && !n.linear {
+            for _ in c0..c1 {
+                let sum = z4
+                for oi in 0..n_oct {
+                    let tx = u_cur[oi]
+                    let x0 = tx.to_i32()
+                    if x0 != cache[oi].cell_x {
+                        reload_oct_cell(g, mut cache[oi], x0)
+                    }
+                    let rx = tx - x0.to_f32()
+                    let rxf = std.simd.f32x4.splat(rx)
+                    let sxf = std.simd.f32x4.splat(ease(rx))
+                    let l = cache[oi].cl0 + rxf * cache[oi].cl1
+                    let r = cache[oi].cr0 + rxf * cache[oi].cr1
+                    sum = sum + (l + sxf * (r - l)) * amp[oi]
+                    u_cur[oi] = tx + step_u[oi]
+                }
+                let ch = std.simd.f32x4.to_array((sum + std.simd.f32x4.splat(1.0)) * std.simd.f32x4.splat(0.5))
+                let a = clamp32(ch[3], 0.0, 1.0)
+                let aq = a * 255.0
+                b.px[at] = (clamp32(ch[0], 0.0, 1.0) * aq + 0.5).to_u8()
+                b.px[at + 1] = (clamp32(ch[1], 0.0, 1.0) * aq + 0.5).to_u8()
+                b.px[at + 2] = (clamp32(ch[2], 0.0, 1.0) * aq + 0.5).to_u8()
+                b.px[at + 3] = (aq + 0.5).to_u8()
+                at += 4
+            }
+        } else {
+            for _ in c0..c1 {
+                let sum = z4
+                for oi in 0..n_oct {
+                    let tx = u_cur[oi]
+                    let x0 = tx.to_i32()
+                    if x0 != cache[oi].cell_x {
+                        reload_oct_cell(g, mut cache[oi], x0)
+                    }
+                    let rx = tx - x0.to_f32()
+                    let rxf = std.simd.f32x4.splat(rx)
+                    let sxf = std.simd.f32x4.splat(ease(rx))
+                    let l = cache[oi].cl0 + rxf * cache[oi].cl1
+                    let r = cache[oi].cr0 + rxf * cache[oi].cr1
+                    let o = l + sxf * (r - l)
+                    if n.fractal {
+                        sum = sum + o * amp[oi]
+                    } else {
+                        sum = sum + std.simd.f32x4.abs(o) * amp[oi]
+                    }
+                    u_cur[oi] = tx + step_u[oi]
+                }
+                write_noise_px(mut b.px, at, sum, n.fractal, n.linear, tone)
+                at += 4
+            }
+        }
+    }
+}
+
 /// `x`, `y`: where the bitmap's corner is on the canvas.
 fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
-    fill_span(mut b.px, 0)
-    if n.octaves == 0 && !n.fractal || n.within.is_empty() || !finite2(n.fx, n.fy) { return }
+    if n.octaves == 0 && !n.fractal || n.within.is_empty() || !finite2(n.fx, n.fy) {
+        fill_span(mut b.px, 0)
+        return
+    }
     let g = grain(n.seed)
+    let tone: Vec<f32> = []
+    if n.linear {
+        tone = Vec.with_capacity(4097)
+        for i in 0..4097 {
+            tone.push(from_linear(i.to_f32() / 4096.0))
+        }
+    }
+    let octaves = imin(n.octaves.to_i32(), 10)
+    if !n.stitch && n.inv.b == 0.0 {
+        fill_noise_rows(mut b, g, n, x, y, octaves, tone)
+        return
+    }
+    fill_span(mut b.px, 0)
     let fx = n.fx
     let fy = n.fy
     let first: Option<Wrap> = .None
@@ -154,19 +385,13 @@ fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
         let h = to_px(th * fy + 0.5)
         first = .Some(Wrap { w, h, x: to_px(n.within.x * fx) + 4096 + w, y: to_px(n.within.y * fy) + 4096 + h })
     }
-    // Light to bytes, fine enough for the darkest steps.
-    let tone: Vec<f32> = Vec.with_capacity(4097)
-    for i in 0..4097 {
-        let v = i.to_f32() / 4096.0
-        tone.push(if n.linear { from_linear(v) } else { v })
-    }
     let x1 = n.within.x + n.within.w
     let y1 = n.within.y + n.within.h
-    let octaves = imin(n.octaves.to_i32(), 10)
     let dx_p = n.inv.a
     let dy_p = n.inv.b
     let q_off_x = 0.5 * (n.inv.a + n.inv.c)
     let q_off_y = 0.5 * (n.inv.b + n.inv.d)
+    let z4 = std.simd.f32x4.splat(0.0)
     let at: u64 = 0
     for row in 0..b.h.to_i32() {
         let p0 = n.inv.apply(x.to_f32() + 0.5, (y + row).to_f32() + 0.5)
@@ -182,35 +407,22 @@ fn fill_noise(mut b: Bitmap, n: Noise, x: i32, y: i32) {
             // Where browsers take the first sample.
             let u = (px + q_off_x) * fx
             let v = (py + q_off_y) * fy
-            let s0: f32 = 0.0
-            let s1: f32 = 0.0
-            let s2: f32 = 0.0
-            let s3: f32 = 0.0
+            let sum = z4
             let k: f32 = 1.0
             let wrap = first
             for _ in 0..octaves {
                 let o = noise_at(g, u, v, wrap)
                 if n.fractal {
-                    s0 += o[0] * k; s1 += o[1] * k; s2 += o[2] * k; s3 += o[3] * k
+                    sum = sum + o * std.simd.f32x4.splat(k)
                 } else {
-                    s0 += std.f32.abs(o[0]) * k; s1 += std.f32.abs(o[1]) * k
-                    s2 += std.f32.abs(o[2]) * k; s3 += std.f32.abs(o[3]) * k
+                    sum = sum + std.simd.f32x4.abs(o) * std.simd.f32x4.splat(k)
                 }
                 u *= 2.0
                 v *= 2.0
                 k *= 0.5
                 if wrap is .Some(s) { wrap = .Some(Wrap { w: s.w * 2, h: s.h * 2, x: s.x * 2 - 4096, y: s.y * 2 - 4096 }) }
             }
-            if n.fractal {
-                s0 = (s0 + 1.0) * 0.5; s1 = (s1 + 1.0) * 0.5
-                s2 = (s2 + 1.0) * 0.5; s3 = (s3 + 1.0) * 0.5
-            }
-            let a = clamp32(s3, 0.0, 1.0)
-            let aq = a * 255.0
-            b.px[at] = (tone[(clamp32(s0, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
-            b.px[at + 1] = (tone[(clamp32(s1, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
-            b.px[at + 2] = (tone[(clamp32(s2, 0.0, 1.0) * 4096.0 + 0.5).to_u64()] * aq + 0.5).to_u8()
-            b.px[at + 3] = (aq + 0.5).to_u8()
+            write_noise_px(mut b.px, at, sum, n.fractal, n.linear, tone)
             px += dx_p
             py += dy_p
             at += 4

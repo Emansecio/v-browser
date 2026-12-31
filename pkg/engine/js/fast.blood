@@ -68,8 +68,34 @@ priv fn leaf_value(leaf: u32, args: [Value]) -> Value {
     let b = leaf >> 16
     let x = if a >= 128 { Value.int((a - 128).to_i32()) } else if a < args.len() { args[a] } else { return EMPTY }
     let y = if b >= 128 { Value.int((b - 128).to_i32()) } else if b < args.len() { args[b] } else { return EMPTY }
+    let op = (leaf & 255) - BIN
+    if ((x.bits ^ INT_BITS) | (y.bits ^ INT_BITS)) >> 48 == 0 {
+        let li = x.bits.to_i32()
+        let ri = y.bits.to_i32()
+        match op {
+            0 => {
+                let s = li.to_i64() + ri.to_i64()
+                if s.to_i32().to_i64() == s { return Value.int(s.to_i32()) }
+            }
+            1 => {
+                let s = li.to_i64() - ri.to_i64()
+                if s.to_i32().to_i64() == s { return Value.int(s.to_i32()) }
+            }
+            2 => {
+                let s = li.to_i64() * ri.to_i64()
+                if s != 0 && s.to_i32().to_i64() == s { return Value.int(s.to_i32()) }
+            }
+            14 => return Value.bool(li == ri)
+            15 => return Value.bool(li != ri)
+            16 => return Value.bool(li < ri)
+            17 => return Value.bool(li <= ri)
+            18 => return Value.bool(li > ri)
+            19 => return Value.bool(li >= ri)
+            _ => {}
+        }
+    }
     if !x.is_number() || !y.is_number() { return EMPTY }
-    numeric((leaf & 255) - BIN, x.as_num(), y.as_num())
+    numeric(op, x.as_num(), y.as_num())
 }
 
 /// Only a normal object adding a plain inline slot, with no inherited

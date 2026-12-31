@@ -21,12 +21,15 @@ priv fn ax_hidden(h: web.Host, n: base.NodeId) -> bool { ax_gone(h, n) || !ax_vi
 
 /// Fast visibility check with pre-resolved atoms for tight DOM scan loops.
 priv fn ax_hidden_fast(h: web.Host, n: base.NodeId, inert_atom: Option<base.Atom>, has_inner_aria: bool) -> bool {
+    let s = css.style_id(h.view.styles, n, .None)
     let tag_atom = h.doc.at(n).name
-    if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && !ax_shown(h, n) { return true }
+    if !(tag_atom == base.atom.OPTION || tag_atom == base.atom.OPTGROUP) && (s == css.NO_STYLE || h.view.styles.pool[s].display is .None) { return true }
     if h.doc.attr(n, base.atom.ARIA_HIDDEN) == .Some("true") { return true }
     if has_inner_aria && web.inner_aria(h, n, "aria-hidden") == .Some("true") { return true }
     if inert_atom is .Some(ia) && h.doc.attr(n, ia).is_some() { return true }
-    !ax_visible(h, n)
+    if s == css.NO_STYLE { return false }
+    let t = h.view.styles.pool[s].text
+    t < h.view.styles.texts.len() && !(h.view.styles.texts[t].visibility is .Visible)
 }
 
 /// Out of the page with all that's in it.
@@ -89,11 +92,11 @@ priv struct AxLabels {
     values: Map<u32, str> = Map.new()
 }
 
-priv fn ax_labels(h: web.Host) -> AxLabels {
+priv fn ax_labels(h: web.Host, skip_tables: bool = false) -> AxLabels {
     let d: view dom.Document = h.doc
     let out = AxLabels {}
     let has_label = d.has_tag(base.atom.LABEL)
-    let has_table = d.has_tag(base.atom.TABLE)
+    let has_table = !skip_tables && d.has_tag(base.atom.TABLE)
     let owns_atom = d.atoms.find("aria-owns")
     let has_inner_aria = !h.html_api.inner_aria.is_empty()
     let owns = owns_atom.is_some() || has_inner_aria

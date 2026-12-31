@@ -61,7 +61,7 @@ fn apply_filter(move b: Bitmap, f: Filter, ox: i32 = 0, oy: i32 = 0) -> Bitmap {
         }
         .Offset { dx, dy } => shifted(b, dx, dy)
         .DropShadow { dx, dy, sigma, color } => {
-            if sigma < 24.0 && finite2(dx, dy) && is_whole(dx) && is_whole(dy) && b.w > 0 && b.h > 0 && color.a > 0 {
+            if finite2(dx, dy) && is_whole(dx) && is_whole(dy) && b.w > 0 && b.h > 0 && color.a > 0 {
                 let ix = to_px((dx + 0.5).floor())
                 let iy = to_px((dy + 0.5).floor())
                 let w = b.w.to_u64()

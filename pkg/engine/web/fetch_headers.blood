@@ -10,7 +10,8 @@ priv fn http_token(s: str) -> bool {
     if s.is_empty() { return false }
     for i in 0..s.len() {
         let c = s.byte(i)
-        if c < 33 || c > 126 || std.bytes.count_byte("()<>@,;:\\\"/[]?={}", c) > 0 { return false }
+        if c < 33 || c > 126 { return false }
+        if c is '(' | ')' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '[' | ']' | '?' | '=' | '{' | '}' { return false }
     }
     true
 }
@@ -47,7 +48,8 @@ priv fn no_cors_safe(n: str, v: str) -> bool {
     if n != "accept" && n != "content-type" { return false }
     for i in 0..v.len() {
         let b = v.byte(i)
-        if b < 32 && b != 9 || b == 127 || std.bytes.count_byte("\"():<>?@[\\]{}", b) != 0 { return false }
+        if b < 32 && b != 9 || b == 127 { return false }
+        if b is '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' { return false }
     }
     n == "accept" || mime_essence(v) is "text/plain" | "application/x-www-form-urlencoded" | "multipart/form-data"
 }

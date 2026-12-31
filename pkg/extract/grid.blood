@@ -177,6 +177,24 @@ priv fn reads_as_table(doc: dom.Document, styles: Option<view css.Styles>, tags:
     full >= 2 && regular * 3 >= used * 2 && heavy * 5 <= cells && menu * 5 < cells * 4
 }
 
+priv fn word_chars(s: str) -> u64 {
+    let total: u64 = 0
+    let in_word = false
+    let raw: [u8] = s
+    for b in raw {
+        let ws = b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12 || b == 11
+        if ws {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            total += 2
+        } else {
+            total += 1
+        }
+    }
+    total
+}
+
 /// Whether a table without titles only sets things beside each other, lines or not: columns of one long list in a single
 /// row, or in four rows of five a picture and what is said about it.
 priv fn sets_beside(doc: dom.Document, styles: Option<view css.Styles>, tags: [Tag], t: base.NodeId) -> bool {
@@ -201,7 +219,7 @@ priv fn sets_beside(doc: dom.Document, styles: Option<view css.Styles>, tags: [T
         let i = doc.next_in(at, at)
         while i.is_some() {
             let n: view dom.Node = doc.nodes[i.ix]
-            if n.kind is .Text { for w in n.text.split_whitespace() { chars += w.len() + 1 } }
+            if n.kind is .Text { chars += word_chars(n.text) }
             else if n.name == base.atom.BR { lines += 1 }
             i = doc.next_in(i, at)
         }
@@ -226,8 +244,7 @@ priv fn cell_weight(doc: dom.Document, styles: Option<view css.Styles>, tags: [T
     while at.is_some() {
         let n: view dom.Node = doc.nodes[at.ix]
         if n.kind is .Text {
-            let some: u64 = 0
-            for w in n.text.split_whitespace() { some += w.len() + 1 }
+            let some = word_chars(n.text)
             chars += some
             let up = n.parent
             let link = false

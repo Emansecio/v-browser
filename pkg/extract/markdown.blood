@@ -752,7 +752,7 @@ priv fn hang_links(mut k: Walk, doc: dom.Document, styles: Option<view css.Style
         if !doc.is_element(n, base.atom.A) || !doc.has_attr(n, base.atom.ARIA_LABEL) { n = next; continue }
         let name = attr_or(doc, n, base.atom.ARIA_LABEL).trim_view()
         let href = attr_or(doc, n, base.atom.HREF)
-        if name.is_empty() || href.is_empty() || href.byte(0) == '#' || !doc.text_content(n).trim().is_empty() { n = next; continue }
+        if name.is_empty() || href.is_empty() || href.byte(0) == '#' || has_non_ws_text(doc, n) { n = next; continue }
         let pictured = false
         let c = doc.next_in(n, n)
         while c.is_some() { if doc.is_element(c, base.atom.IMG) { pictured = true }; c = doc.next_in(c, n) }
@@ -1004,7 +1004,7 @@ priv fn said_beside(tags: [Tag], doc: dom.Document, n: base.NodeId, href: str) -
         while at.is_some() && left != 0 {
             left -= 1
             if at != n && doc.is_element(at, base.atom.A) && attr_or(doc, at, base.atom.HREF) == href {
-                if !doc.text_content(at).trim().is_empty() { return true }
+                if has_non_ws_text(doc, at) { return true }
                 let i = doc.next_in(at, at)
                 while i.is_some() { if doc.is_element(i, base.atom.IMG) { return true }; i = doc.next_in(i, at) }
             }
@@ -1021,7 +1021,7 @@ priv fn said_beside(tags: [Tag], doc: dom.Document, n: base.NodeId, href: str) -
 priv fn heading_has_text(tags: [Tag], doc: dom.Document, n: base.NodeId) -> bool {
     let p = doc.nodes[n.ix].parent
     while p.is_some() {
-        if tag_of(tags, doc.nodes[p.ix]) is .Heading { return !doc.text_content(p).trim().is_empty() }
+        if tag_of(tags, doc.nodes[p.ix]) is .Heading { return has_non_ws_text(doc, p) }
         p = doc.nodes[p.ix].parent
     }
     false

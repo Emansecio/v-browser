@@ -18,16 +18,50 @@ priv fn jpeg_channels(b: [u8]) -> u8 {
 priv fn pixels(mut w: Writer, bm: raster.Bitmap) -> u64 {
     let count = bm.w.to_u64()*bm.h.to_u64()
     if count == 0 || count > 67_108_864 || count*4 > bm.px.len() { return 0 }
-    let rgb_data: Vec<u8> = Vec.with_capacity(count*3)
+    let opaque = true
+    let j: u64 = 3
+    while j < count * 4 {
+        if bm.px[j] != 255 { opaque = false; break }
+        j += 4
+    }
+    let rgb_data: Vec<u8> = []
     let alpha: Vec<u8> = []
-    for i in 0..count {
-        let a = bm.px[i*4+3]
-        if a < 255 && alpha.is_empty() { alpha = Vec.filled(i,255) }
-        if a < 255 || !alpha.is_empty() { alpha.push(a) }
-        for j in 0..3 {
-            let v = bm.px[i*4+j]
-            if a == 255 || a == 0 { rgb_data.push(v) }
-            else { rgb_data.push(std.num.min(255u32,(v.to_u32()*255+a.to_u32()/2)/a.to_u32()).to_u8()) }
+    if opaque {
+        rgb_data = Vec.zeroed_u8(count * 3 + 4)
+        let sh = std.simd.u8x16.from_array([0,1,2,4,5,6,8,9,10,12,13,14,0,0,0,0])
+        let si: u64 = 0
+        let di: u64 = 0
+        while si + 16 <= count * 4 {
+            let p = std.simd.u8x16.swizzle(std.simd.u8x16.load(bm.px, si), sh)
+            std.simd.u8x16.store(p, mut rgb_data, di)
+            si += 16
+            di += 12
+        }
+        while si < count * 4 {
+            rgb_data[di] = bm.px[si]
+            rgb_data[di + 1] = bm.px[si + 1]
+            rgb_data[di + 2] = bm.px[si + 2]
+            si += 4
+            di += 3
+        }
+        rgb_data.truncate(count * 3)
+    } else {
+        rgb_data = Vec.with_capacity(count * 3)
+        for i in 0..count {
+            let a = bm.px[i*4+3]
+            if a < 255 && alpha.is_empty() { alpha = Vec.filled(i,255) }
+            if a < 255 || !alpha.is_empty() { alpha.push(a) }
+            if a == 255 || a == 0 {
+                rgb_data.push(bm.px[i*4])
+                rgb_data.push(bm.px[i*4+1])
+                rgb_data.push(bm.px[i*4+2])
+            } else {
+                let ad = a.to_u32()
+                let half = ad / 2
+                rgb_data.push(std.num.min(255u32,(bm.px[i*4].to_u32()*255+half)/ad).to_u8())
+                rgb_data.push(std.num.min(255u32,(bm.px[i*4+1].to_u32()*255+half)/ad).to_u8())
+                rgb_data.push(std.num.min(255u32,(bm.px[i*4+2].to_u32()*255+half)/ad).to_u8())
+            }
         }
     }
     let common = "/Type /XObject /Subtype /Image /Width ${bm.w} /Height ${bm.h} /BitsPerComponent 8"

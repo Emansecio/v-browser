@@ -42,8 +42,10 @@ pub enum HeadStep {
 priv fn head_end(rx: [u8], from: u64) -> Option<u64> {
     let i = if from > 3 { from - 3 } else { 0 }
     while i + 4 <= rx.len() {
-        if rx[i] == '\r' && rx[i + 1] == '\n' && rx[i + 2] == '\r' && rx[i + 3] == '\n' { return .Some(i + 4) }
-        i += 1
+        let r = std.bytes.find_byte(rx, i, rx.len() - 3, '\r')
+        if r >= rx.len() - 3 { return .None }
+        if rx[r + 1] == '\n' && rx[r + 2] == '\r' && rx[r + 3] == '\n' { return .Some(r + 4) }
+        i = r + 1
     }
     .None
 }

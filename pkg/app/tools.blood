@@ -182,13 +182,34 @@ priv fn tool_schema_compact(t: Tool, omit_browser: bool) -> str {
 /// e-ref passed as selector, scroll direction, fill text->value, stringified
 /// numbers/booleans, benign extra fields) into canonical tool args so any model
 /// (small or large) succeeds with near-zero validation errors.
+priv fn tool_has_field(t: Tool, key: view str) -> bool {
+    if key == "browser" || key == "timeoutMs" { return true }
+    if t.fields == "" || key == "" { return false }
+    let fb: [u8] = t.fields
+    let kb: [u8] = key
+    let n = fb.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && fb[i] == ' ' { i += 1 }
+        let start = i
+        while i < n && fb[i] != ' ' { i += 1 }
+        let end = i
+        if end > start && fb[end - 1] == '!' { end -= 1 }
+        if end - start == kb.len() {
+            let eq = true
+            for j in 0..kb.len() { if fb[start + j] != kb[j] { eq = false; break } }
+            if eq { return true }
+        }
+    }
+    false
+}
+
 priv fn tool_is_clean(t: Tool, args: std.json.Value, forgiving: bool) -> bool {
     if !forgiving || !args.is_object() { return true }
     let keys = j_keys(args)
     if keys.is_empty() { return true }
-    let fields = tool_keys(t)
     for raw_k in keys {
-        if !fields.contains(raw_k) && !fields.contains("$raw_k!") { return false }
+        if !tool_has_field(t, raw_k) { return false }
         let .Some(x) = args.get_view(raw_k) else { return false }
         let ty = tool_type(raw_k)
         if (ty == "integer" && x.as_i64().is_none())
@@ -329,15 +350,22 @@ priv fn tool_normalize(t: Tool, args: std.json.Value, forgiving: bool) -> std.js
 
 priv fn tool_validate(t: Tool, args: std.json.Value, allow_fallback: bool = false) -> str {
     if !args.is_object() { return "Expected an arguments object." }
-    let fields = tool_keys(t)
-    for f in fields {
-        if f.ends_with("!") {
-            let k: view str = f[..f.len() - 1]
-            if !j_has(args,k) { return "Missing required argument: $k." }
+    if t.fields != "" {
+        let fb: [u8] = t.fields
+        let fn_len = fb.len()
+        let fi: u64 = 0
+        while fi < fn_len {
+            while fi < fn_len && fb[fi] == ' ' { fi += 1 }
+            let start = fi
+            while fi < fn_len && fb[fi] != ' ' { fi += 1 }
+            if fi > start && fb[fi - 1] == '!' {
+                let k: view str = t.fields[start..fi - 1]
+                if !j_has(args, k) { return "Missing required argument: $k." }
+            }
         }
     }
     for k in j_keys(args) {
-        if k.ends_with("!") || !fields.contains(k) && !fields.contains("$k!") { return "Unknown argument. Check tools/list for the accepted fields." }
+        if k.ends_with("!") || !tool_has_field(t, k) { return "Unknown argument. Check tools/list for the accepted fields." }
         let .Some(x) = args.get_view(k) else { continue }
         let ty = tool_type(k)
         if ty == "integer" {

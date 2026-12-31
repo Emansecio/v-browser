@@ -132,8 +132,8 @@ priv fn sparse_png(w: u32, h: u32, pixels: [u8]) -> Option<Vec<u8>> {
 
 /// Very flat screens benefit from the run encoder. Cap its speculative
 /// work on normal screens, where dynamic DEFLATE is more compact.
-priv fn delivery_png(move map:raster.Bitmap,transparent:bool) -> Vec<u8> fails { image.Error } {
-    if !transparent && map.w >= 512 {
+priv fn delivery_png(move map:raster.Bitmap,transparent:bool,codec:ShotCodec = .Fast) -> Vec<u8> fails { image.Error } {
+    if !transparent && map.w >= 512 && !(codec is .Filter) {
         let small = sparse_limited(map.w,map.h,map.px,map.px.len()/2048)
         if move small is .Some(bytes) { return move bytes }
     }

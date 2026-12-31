@@ -55,7 +55,8 @@ priv fn capture_b64(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str needs
 
 priv fn finish_shot_b64(c: Cdp, format: str, v: std.json.Value, quality: f64, move m: raster.Bitmap) -> str needs { std.tasks.Tasks } fails { CdpError } {
     if !(format is "jpeg" | "webp") && m.px.len() <= 67108864 {
-        let bytes = delivery_png(move m,c.transparent) catch { _ => fail cdp_fail("Unable to capture screenshot") }
+        let codec = shot_codec(m.px)
+        let bytes = delivery_png(move m,c.transparent,codec) catch { _ => fail cdp_fail("Unable to capture screenshot") }
         return std.enc.base64_str(bytes, .Standard)
     }
     let raster.Bitmap { w, h, px } = move m

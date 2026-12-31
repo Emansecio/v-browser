@@ -10,8 +10,10 @@ priv fn lcd_mask(q: raster.Path, m: base.Affine) -> raster.Mask {
     let offset = a.x.to_i64() - left.to_i64()*3
     if offset < 0 || offset > 8 { return raster.Mask { x:0,y:0,w:0,h:0,a:[] } }
     let width = ((a.w + offset.to_u32() + 4)/3)*3
-    let out: Vec<u8> = Vec.with_capacity(width.to_u64()*a.h.to_u64())
+    let total_out = width.to_u64() * a.h.to_u64()
+    let out: Vec<u8> = Vec.zeroed_u8(total_out)
     let row = Vec.filled<u32>(width.to_u64()+6,0)
+    let di: u64 = 0
     for y in 0..a.h.to_u64() {
         let start = y*a.w.to_u64()
         for i in 0..a.w.to_u64() { row[i+offset.to_u64()+3] = a.a[start+i].to_u32() }
@@ -22,7 +24,8 @@ priv fn lcd_mask(q: raster.Path, m: base.Affine) -> raster.Mask {
             let v = 4*(row[i]+row[i+6]) + 24*(row[i+1]+row[i+5])
                 + 64*(row[i+2]+row[i+4]) + 88*row[i+3]
             // Discard tails below half a coverage step.
-            out.push(if v < 4*256 { 0 } else { std.num.min(255u32,v >> 8).to_u8() })
+            if v >= 4*256 { out[di] = std.num.min(255u32,v >> 8).to_u8() }
+            di += 1
         }
     }
     raster.Mask { x:left,y:a.y,w:width,h:a.h,a:move out }
@@ -64,9 +67,15 @@ priv fn lcd_row(mut dst: [u8], src: [u8], ink: base.Color) {
         let g = src[i+1]
         let b = src[i+2]
         if (r | g | b) != 0 {
-            dst[at] = channel(dst[at],ink.r,r)
-            dst[at+1] = channel(dst[at+1],ink.g,g)
-            dst[at+2] = channel(dst[at+2],ink.b,b)
+            if r == 255 && g == 255 && b == 255 {
+                dst[at] = ink.r
+                dst[at+1] = ink.g
+                dst[at+2] = ink.b
+            } else {
+                dst[at] = channel(dst[at],ink.r,r)
+                dst[at+1] = channel(dst[at+1],ink.g,g)
+                dst[at+2] = channel(dst[at+2],ink.b,b)
+            }
         }
         at += 4
         i += 3

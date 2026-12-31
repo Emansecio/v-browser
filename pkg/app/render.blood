@@ -358,10 +358,15 @@ priv fn inspect_dest(d: net.Dest) -> str {
     }
 }
 
-priv fn inspect_headers_json(hs: Vec<net.Header>) -> str {
-    let parts: Vec<str> = []
-    for h in hs { parts.push("${q(h.name)}:${q(h.value)}") }
-    "{${std.text.join(parts, ",")}}"
+priv fn push_inspect_headers(mut out: std.bytes.Bytes, hs: Vec<net.Header>) {
+    out.push_byte('{')
+    for i in 0..hs.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, hs[i].name)
+        out.push_byte(':')
+        std.json.push_str(mut out, hs[i].value)
+    }
+    out.push_byte('}')
 }
 
 priv fn inspect_output(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } {
@@ -372,92 +377,154 @@ priv fn inspect_output(mut page: web.Page, job: Job) -> Output needs { std.tasks
             web.ScriptError { message } => { eval_err = message.clone(); "null" }
         }
     }
-    let dialogs: Vec<str> = []
-    for d in page.host.tools.dialogs {
-        dialogs.push("{\"type\":${q(d.kind)},\"message\":${q(d.message)},\"defaultValue\":${q(d.fallback)}}")
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let at = page.loaded()
+    out.push_str("{\"url\":")
+    std.json.push_str(mut out, at.url)
+    out.push_str(",\"status\":")
+    out.push_str("${at.status}")
+    out.push_str(",\"title\":")
+    std.json.push_str(mut out, page.title())
+    out.push_str(",\"dialogs\":[")
+    for i in 0..page.host.tools.dialogs.len() {
+        let d = page.host.tools.dialogs[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"type\":")
+        std.json.push_str(mut out, d.kind)
+        out.push_str(",\"message\":")
+        std.json.push_str(mut out, d.message)
+        out.push_str(",\"defaultValue\":")
+        std.json.push_str(mut out, d.fallback)
+        out.push_byte('}')
     }
-    let console: Vec<str> = []
-    let blocked_net: Vec<str> = []
+    out.push_str("],\"console\":[")
+    let c_count: u64 = 0
+    let blocked_urls: Vec<(str, str, str)> = []
     let events = std.mem.take(mut page.host.tools.events)
-    for ev in events {
-        match ev {
+    for ev in move events {
+        match move ev {
             .Console { doc, kind, args, .. } => {
-                let parts: Vec<str> = []
-                if page.open_heap(doc) is .Some(h) {
-                    for a in args {
-                        let v = page.runtimes[h.ix].rooted(a)
-                        parts.push(page.runtimes[h.ix].describe(v))
-                        page.runtimes[h.ix].unroot(a)
+                if c_count < 256 {
+                    let parts = ""
+                    if page.open_heap(doc) is .Some(h) {
+                        for ai in 0..args.len() {
+                            if ai > 0 { parts.push(" ") }
+                            let v = page.runtimes[h.ix].rooted(args[ai])
+                            parts.push(page.runtimes[h.ix].describe(v))
+                            page.runtimes[h.ix].unroot(args[ai])
+                        }
+                        page.close_heap(h)
                     }
-                    page.close_heap(h)
-                }
-                if console.len() < 256 {
-                    console.push("{\"level\":${q(kind)},\"text\":${q(std.text.join(parts, " "))}}")
+                    if c_count > 0 { out.push_byte(',') }
+                    out.push_str("{\"level\":")
+                    std.json.push_str(mut out, kind)
+                    out.push_str(",\"text\":")
+                    std.json.push_str(mut out, parts)
+                    out.push_byte('}')
+                    c_count += 1
                 }
             }
             .Exception { doc, value, text, promise, .. } => {
-                let msg = text.clone()
-                if page.open_heap(doc) is .Some(h) {
-                    let v = page.runtimes[h.ix].rooted(value)
-                    let desc = page.runtimes[h.ix].describe(v)
-                    if !desc.is_empty() { msg = desc }
-                    page.runtimes[h.ix].unroot(value)
-                    page.close_heap(h)
-                }
-                if console.len() < 256 {
-                    let lvl = if promise { "unhandledrejection" } else { "exception" }
-                    console.push("{\"level\":\"$lvl\",\"text\":${q(msg)}}")
+                if c_count < 256 {
+                    let msg = move text
+                    if page.open_heap(doc) is .Some(h) {
+                        let v = page.runtimes[h.ix].rooted(value)
+                        let desc = page.runtimes[h.ix].describe(v)
+                        if !desc.is_empty() { msg = desc }
+                        page.runtimes[h.ix].unroot(value)
+                        page.close_heap(h)
+                    }
+                    if c_count > 0 { out.push_byte(',') }
+                    out.push_str(if promise { "{\"level\":\"unhandledrejection\",\"text\":" } else { "{\"level\":\"exception\",\"text\":" })
+                    std.json.push_str(mut out, msg)
+                    out.push_byte('}')
+                    c_count += 1
                 }
             }
             .Log { level, text, .. } => {
-                if console.len() < 256 { console.push("{\"level\":${q(level)},\"text\":${q(text)}}") }
+                if c_count < 256 {
+                    if c_count > 0 { out.push_byte(',') }
+                    out.push_str("{\"level\":")
+                    std.json.push_str(mut out, level)
+                    out.push_str(",\"text\":")
+                    std.json.push_str(mut out, text)
+                    out.push_byte('}')
+                    c_count += 1
+                }
             }
             .Refused { url, kind, why, .. } => {
-                if blocked_net.len() < 128 {
-                    blocked_net.push("{\"method\":\"GET\",\"url\":${q(url)},\"status\":0,\"type\":${q(kind)},\"size\":0,\"headers\":{},\"responseHeaders\":{},\"error\":${q(why)}}")
+                if blocked_urls.len() < 128 {
+                    blocked_urls.push((move url, move kind, move why))
                 }
             }
             _ => {}
         }
     }
+    out.push_str("],\"network\":[")
     let reqs: Vec<InspectReq> = []
     let by_id: Map<u64, u64> = Map.new()
     let notes = std.mem.take(mut page.host.io.tap.notes)
-    for n in notes {
-        match n {
+    for n in move notes {
+        match move n {
             .Start { id, req, .. } => {
                 if reqs.len() < 512 {
                     by_id.insert(id.raw, reqs.len())
                     reqs.push(InspectReq {
-                        id: id.raw, method: req.method.clone(), url: req.url.clone()
-                        kind: inspect_dest(req.dest), headers: req.headers.clone()
+                        id: id.raw, method: move req.method, url: move req.url
+                        kind: inspect_dest(req.dest), headers: move req.headers
                     })
                 }
             }
             .Head { id, head, .. } => {
                 if by_id.lookup(id.raw) is .Some(ix) {
                     reqs[ix].status = head.status
-                    reqs[ix].response_headers = head.headers.clone()
+                    reqs[ix].response_headers = move head.headers
                 }
             }
             .EncodedSize { id, bytes } => {
                 if by_id.lookup(id.raw) is .Some(ix) { reqs[ix].size = bytes }
             }
             .Failed { id, message, .. } => {
-                if by_id.lookup(id.raw) is .Some(ix) { reqs[ix].error = message.clone() }
+                if by_id.lookup(id.raw) is .Some(ix) { reqs[ix].error = move message }
             }
             _ => {}
         }
     }
-    let network: Vec<str> = []
-    for r in reqs {
-        network.push("{\"method\":${q(r.method)},\"url\":${q(r.url)},\"status\":${r.status},\"type\":${q(r.kind)},\"size\":${r.size},\"headers\":${inspect_headers_json(r.headers)},\"responseHeaders\":${inspect_headers_json(r.response_headers)},\"error\":${q(r.error)}}")
+    for i in 0..reqs.len() {
+        if i > 0 { out.push_byte(',') }
+        let r = reqs[i]
+        out.push_str("{\"method\":")
+        std.json.push_str(mut out, r.method)
+        out.push_str(",\"url\":")
+        std.json.push_str(mut out, r.url)
+        out.push_str(",\"status\":${r.status},\"type\":")
+        std.json.push_str(mut out, r.kind)
+        out.push_str(",\"size\":${r.size},\"headers\":")
+        push_inspect_headers(mut out, r.headers)
+        out.push_str(",\"responseHeaders\":")
+        push_inspect_headers(mut out, r.response_headers)
+        out.push_str(",\"error\":")
+        std.json.push_str(mut out, r.error)
+        out.push_byte('}')
     }
-    for b in blocked_net { network.push(b.clone()) }
-    let at = page.loaded()
-    let err_json = if eval_err.is_empty() { "null" } else { q(eval_err) }
-    let body = "{\"url\":${q(at.url)},\"status\":${at.status},\"title\":${q(page.title())},\"dialogs\":[${std.text.join(dialogs, ",")}],\"console\":[${std.text.join(console, ",")}],\"network\":[${std.text.join(network, ",")}],\"eval\":$eval_json,\"error\":$err_json}\n"
-    text_output("application/json", body)
+    let n_count = reqs.len()
+    for b in blocked_urls {
+        if n_count > 0 { out.push_byte(',') }
+        out.push_str("{\"method\":\"GET\",\"url\":")
+        std.json.push_str(mut out, b.0)
+        out.push_str(",\"status\":0,\"type\":")
+        std.json.push_str(mut out, b.1)
+        out.push_str(",\"size\":0,\"headers\":{},\"responseHeaders\":{},\"error\":")
+        std.json.push_str(mut out, b.2)
+        out.push_byte('}')
+        n_count += 1
+    }
+    out.push_str("],\"eval\":")
+    out.push_str(eval_json)
+    out.push_str(",\"error\":")
+    if eval_err.is_empty() { out.push_str("null") } else { std.json.push_str(mut out, eval_err) }
+    out.push_str("}\n")
+    Output { content_type: "application/json", body: std.bytes.Bytes.into_vec(move out) }
 }
 
 priv fn left(until: u64) -> u64 {
@@ -491,7 +558,7 @@ priv fn shoot(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } 
     if job.format is .Png && map.px.len() <= 67108864 && (o.transparent || !(codec is .Spans)) {
         let w = map.w
         let h = map.h
-        let bytes = delivery_png(move map,o.transparent) catch { _ => fail web.LoadError { kind:.Unsupported,message:"the picture could not be encoded" } }
+        let bytes = delivery_png(move map,o.transparent,codec) catch { _ => fail web.LoadError { kind:.Unsupported,message:"the picture could not be encoded" } }
         page.host.clock.mark("encode")
         return Output { content_type:"image/png", body:move bytes, width:w, height:h }
     }

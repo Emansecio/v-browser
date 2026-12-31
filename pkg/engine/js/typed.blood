@@ -344,7 +344,16 @@ priv fn read_bits(rt: Runtime, span: ByteSpan, pos: u64, width: u64, le: bool) -
 }
 
 priv fn write_bits(mut rt: Runtime, span: ByteSpan, pos: u64, width: u64, le: bool, raw: u64) {
-    if le && width == 4 { std.bytes.store_u32_le_slice(mut rt.buffers[span.index], span.off + pos, raw.to_u32()); return }
+    if le {
+        let at = span.off + pos
+        match width {
+            1 => { rt.buffers[span.index][at] = raw.to_u8(); return }
+            2 => { std.bytes.store_u16_le_slice(mut rt.buffers[span.index], at, raw.to_u16()); return }
+            4 => { std.bytes.store_u32_le_slice(mut rt.buffers[span.index], at, raw.to_u32()); return }
+            8 => { std.bytes.store_u64_le_slice(mut rt.buffers[span.index], at, raw); return }
+            _ => {}
+        }
+    }
     for i in 0..width {
         let shift = if le { i } else { width - 1 - i }
         rt.buffers[span.index][span.off + pos + i] = (raw >> (8 * shift)).to_u8()

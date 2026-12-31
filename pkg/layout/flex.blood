@@ -337,13 +337,17 @@ priv fn flexible(mut c:Ctx,from:u64,to:u64,room:f32) {
         hypo -= a.before + a.after + a.target
     }
     let grow = hypo > 0.0
+    if hypo == 0.0 { return }
     let initial = free
+    let any_open = false
     for j in from..to {
         let a = c.flex[j]
         let frozen = if grow { c.st(a.b).grow == 0.0 || a.basis > a.target } else { c.st(a.b).shrink == 0.0 || a.basis < a.target }
         c.flex[j].frozen = frozen
+        if !frozen { any_open = true }
         initial -= if frozen { a.target } else { a.basis }
     }
+    if !any_open { return }
     loop {
         let left = free
         let sum:f32 = 0.0

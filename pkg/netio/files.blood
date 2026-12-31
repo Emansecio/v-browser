@@ -140,6 +140,19 @@ priv fn font_config(c: Config, path: str, mut dirs: Vec<str>, mut seen: Set<str>
     }
 }
 
+priv fn ext_ci(name: view str, ext: str) -> bool {
+    let nb: [u8] = name
+    let eb: [u8] = ext
+    if nb.len() < eb.len() { return false }
+    let off = nb.len() - eb.len()
+    for i in 0..eb.len() {
+        let c = nb[off + i]
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        if c != eb[i] { return false }
+    }
+    true
+}
+
 priv fn list_fonts(c: Config, mut watch: Watch) -> Vec<FontFile> needs { std.sys.Fs } {
     let dirs = c.font_dirs.clone()
     let seen: Set<str> = Set.new()
@@ -159,9 +172,9 @@ priv fn list_fonts(c: Config, mut watch: Watch) -> Vec<FontFile> needs { std.sys
         let items = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { watch.valid = false; continue } }
         for item in items {
             if item.name.starts_with(".") { continue }
-            let n = net.lower(item.name)
-            let supported = n.ends_with(".ttf") || n.ends_with(".otf") || n.ends_with(".ttc") || n.ends_with(".otc") || n.ends_with(".woff") || n.ends_with(".woff2")
-                || n.ends_with(".pfb") || n.ends_with(".pfa") || n.ends_with(".t1") || n.ends_with(".dfont")
+            let n: view str = item.name
+            let supported = ext_ci(n, ".ttf") || ext_ci(n, ".otf") || ext_ci(n, ".ttc") || ext_ci(n, ".otc") || ext_ci(n, ".woff") || ext_ci(n, ".woff2")
+                || ext_ci(n, ".pfb") || ext_ci(n, ".pfa") || ext_ci(n, ".t1") || ext_ci(n, ".dfont")
             // Recheck ambiguous entries and symlinks. Skip the stat only for
             // ordinary files we know we could not use (e.g. X11 bitmaps).
             if !supported && item.kind is .File { continue }

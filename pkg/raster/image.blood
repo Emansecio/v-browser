@@ -311,20 +311,38 @@ priv fn bilinear_row(s: Shader, t: Texture, b: Bitmap, u0: f32, v0: f32, n: u64,
     let u_start = u0 - 0.5
     let du = s.inv.a
     let m: u32 = 0x00ff00ff
+    // Compute the branch-free interior range where x_lo <= floor(u) < x_hi.
+    // Falls back to exact float check if coordinates are huge or du == 0.
+    let i_lo: u64 = 0
+    let i_hi: u64 = 0
+    if du > 0.0 && u_start.abs() < 1000000.0 && (u_start + n.to_f32() * du).abs() < 1000000.0 && x_lo < x_hi {
+        let f_lo = x_lo.to_f32()
+        let f_hi = x_hi.to_f32()
+        let lo_est = ((f_lo - u_start) / du).ceil()
+        let hi_est = ((f_hi - u_start) / du).ceil()
+        if lo_est > 0.0 { i_lo = std.num.min(n, lo_est.to_u64()) }
+        if hi_est > 0.0 { i_hi = std.num.min(n, hi_est.to_u64()) } else { i_hi = 0 }
+        while i_lo < n && to_px((u_start + i_lo.to_f32() * du).floor()) < x_lo { i_lo += 1 }
+        while i_lo > 0 && to_px((u_start + (i_lo - 1).to_f32() * du).floor()) >= x_lo { i_lo -= 1 }
+        while i_hi < n && to_px((u_start + i_hi.to_f32() * du).floor()) < x_hi { i_hi += 1 }
+        while i_hi > i_lo && to_px((u_start + (i_hi - 1).to_f32() * du).floor()) >= x_hi { i_hi -= 1 }
+    }
     if !is_linear {
-        let have = false
-        let prev_ix: i32 = 0
-        let a: u32 = 0
-        let b0: u32 = 0
-        let c: u32 = 0
-        let d: u32 = 0
-        for i in 0..n {
+        for i in 0..i_lo {
             let u = u_start + i.to_f32() * du
-            let uf = u.floor()
-            let ix = to_px(uf)
-            let px: u32 = if ix >= x_lo && ix < x_hi {
-                if !have || ix != prev_ix {
-                    if have && ix == prev_ix + 1 {
+            std.bytes.store_u32_le_slice(mut out, i * 4, bilinear(b, t, u, v))
+        }
+        if i_lo < i_hi {
+            let prev_ix: i32 = -1
+            let a: u32 = 0
+            let b0: u32 = 0
+            let c: u32 = 0
+            let d: u32 = 0
+            for i in i_lo..i_hi {
+                let u = u_start + i.to_f32() * du
+                let ix = u.to_i32()
+                if ix != prev_ix {
+                    if prev_ix >= 0 && ix == prev_ix + 1 {
                         let ux = (ix + 1).to_u32().to_u64() * 4
                         a = b0
                         c = d
@@ -340,36 +358,39 @@ priv fn bilinear_row(s: Shader, t: Texture, b: Bitmap, u0: f32, v0: f32, n: u64,
                         d = (p1 >> 32).to_u32()
                     }
                     prev_ix = ix
-                    have = true
                 }
-                let wx = ((u - uf) * 256.0 + 0.5).to_u32()
-                if wy == 0 {
+                let wx = ((u - ix.to_f32()) * 256.0 + 0.5).to_u32()
+                let px: u32 = if wy == 0 {
                     mix_px(a, b0, wx)
                 } else if wy == 256 {
                     mix_px(c, d, wx)
                 } else {
                     mix_px(mix_px(a, b0, wx), mix_px(c, d, wx), wy)
                 }
-            } else {
-                bilinear(b, t, u, v)
+                std.bytes.store_u32_le_slice(mut out, i * 4, px)
             }
-            std.bytes.store_u32_le_slice(mut out, i * 4, px)
+        }
+        for i in i_hi..n {
+            let u = u_start + i.to_f32() * du
+            std.bytes.store_u32_le_slice(mut out, i * 4, bilinear(b, t, u, v))
         }
         return true
     }
-    let have = false
-    let prev_ix: i32 = 0
-    let lrb: u32 = 0
-    let lga: u32 = 0
-    let rrb: u32 = 0
-    let rga: u32 = 0
-    for i in 0..n {
+    for i in 0..i_lo {
         let u = u_start + i.to_f32() * du
-        let uf = u.floor()
-        let ix = to_px(uf)
-        let px: u32 = if ix >= x_lo && ix < x_hi {
-            if !have || ix != prev_ix {
-                if have && ix == prev_ix + 1 {
+        std.bytes.store_u32_le_slice(mut out, i * 4, bilinear(b, t, u, v))
+    }
+    if i_lo < i_hi {
+        let prev_ix: i32 = -1
+        let lrb: u32 = 0
+        let lga: u32 = 0
+        let rrb: u32 = 0
+        let rga: u32 = 0
+        for i in i_lo..i_hi {
+            let u = u_start + i.to_f32() * du
+            let ix = u.to_i32()
+            if ix != prev_ix {
+                if prev_ix >= 0 && ix == prev_ix + 1 {
                     lrb = rrb; lga = rga
                     let (nr, ng) = vblend_lin(b, row0, row1, ix + 1, wy, w0)
                     rrb = nr; rga = ng
@@ -379,15 +400,16 @@ priv fn bilinear_row(s: Shader, t: Texture, b: Bitmap, u0: f32, v0: f32, n: u64,
                     lrb = lr; lga = lg; rrb = rr; rga = rg
                 }
                 prev_ix = ix
-                have = true
             }
-            let ii = ((u - uf) * 16.0).to_u32()
+            let ii = ((u - ix.to_f32()) * 16.0).to_u32()
             let i0 = 16 - ii
-            (((lrb * i0 + rrb * ii) >> 8) & m) | ((lga * i0 + rga * ii) & 0xff00ff00)
-        } else {
-            bilinear(b, t, u, v)
+            let px = (((lrb * i0 + rrb * ii) >> 8) & m) | ((lga * i0 + rga * ii) & 0xff00ff00)
+            std.bytes.store_u32_le_slice(mut out, i * 4, px)
         }
-        std.bytes.store_u32_le_slice(mut out, i * 4, px)
+    }
+    for i in i_hi..n {
+        let u = u_start + i.to_f32() * du
+        std.bytes.store_u32_le_slice(mut out, i * 4, bilinear(b, t, u, v))
     }
     true
 }

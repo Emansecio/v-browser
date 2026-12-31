@@ -193,10 +193,15 @@ priv fn class_flags(doc: dom.Document) -> Vec<ClassFlag> {
 priv fn flags_of(doc: dom.Document, n: base.NodeId, known: [ClassFlag], ignore_mathjax: bool = false) -> u8 {
     if known.len() == 0 { return 0 }
     let cs: [base.Atom] = doc.nodes[n.ix].classes
+    if cs.len() == 0 { return 0 }
     let f: u8 = 0
     for i in 0..cs.len() {
+        let a = cs[i]
         for j in 0..known.len() {
-            if known[j].atom == cs[i] && !(ignore_mathjax && doc.atoms.text(cs[i]) == "MathJax") { f |= known[j].flag }
+            if known[j].atom == a {
+                if ignore_mathjax && doc.atoms.text(a) == "MathJax" { break }
+                f |= known[j].flag
+            }
         }
     }
     f

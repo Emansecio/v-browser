@@ -27,7 +27,7 @@ pub fn FontDb.shape(mut db: FontDb, text: str, f: FaceId, o: ShapeOptions) -> Ru
     let cache = text.len() <= 256 && o.features.is_empty() && o.lang.len() <= 32
     if cache {
         for w in db.words {
-            if w.run.face == f && w.opts.size == o.size && w.opts.rtl == o.rtl && w.text == text
+            if w.text.len() == text.len() && w.run.face == f && w.opts.size == o.size && w.opts.rtl == o.rtl && w.text == text
                 && w.opts.lang == o.lang && w.opts.letter_spacing == o.letter_spacing
                 && w.opts.word_spacing == o.word_spacing && w.opts.ligatures == o.ligatures
                 && w.opts.spacing_trim == o.spacing_trim && w.opts.kerning == o.kerning { return w.run.clone() }
@@ -36,7 +36,7 @@ pub fn FontDb.shape(mut db: FontDb, text: str, f: FaceId, o: ShapeOptions) -> Ru
     let ok = db_ready(mut db,f)
     let run = shape_uncached(mut db,text,f,o,ok)
     if ok && cache && run.glyphs.len() <= 256 {
-        if db.words.len() == 32 { db.words.clear() }
+        if db.words.len() >= 32 { db.words.clear() }
         db.words.push(CachedRun { text: base.own(text), opts: o.clone(), run: run.clone() })
     }
     run

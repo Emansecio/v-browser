@@ -19,10 +19,33 @@ priv fn resources(p: Pdf) -> str {
     "<< /Font << $list >> /XObject << ${p.objects} >> /Shading << ${p.shading} >> /ExtGState << ${p.gs} >> >>"
 }
 priv fn matrix(m: base.Affine) -> str {
-    "${num(m.a)} ${num(m.b)} ${num(m.c)} ${num(m.d)} ${num(m.e)} ${num(m.f)} cm\n"
+    let s = ""
+    push_num(mut s, m.a); s.push(" ")
+    push_num(mut s, m.b); s.push(" ")
+    push_num(mut s, m.c); s.push(" ")
+    push_num(mut s, m.d); s.push(" ")
+    push_num(mut s, m.e); s.push(" ")
+    push_num(mut s, m.f); s.push(" cm\n")
+    s
 }
-priv fn rect(r: base.Rect) -> str { "${num(r.x)} ${num(r.y)} ${num(r.w)} ${num(r.h)} re\n" }
-priv fn xy(q: base.Point) -> str { "${num(q.x)} ${num(q.y)}" }
+priv fn push_xy(mut s: str, q: base.Point) {
+    push_num(mut s, q.x)
+    s.push(" ")
+    push_num(mut s, q.y)
+}
+priv fn rect(r: base.Rect) -> str {
+    let s = ""
+    push_num(mut s, r.x); s.push(" ")
+    push_num(mut s, r.y); s.push(" ")
+    push_num(mut s, r.w); s.push(" ")
+    push_num(mut s, r.h); s.push(" re\n")
+    s
+}
+priv fn xy(q: base.Point) -> str {
+    let s = ""
+    push_xy(mut s, q)
+    s
+}
 priv fn path(mut s: str, a: raster.Path) {
     let i: u64 = 0
     let prev = base.Point { x:0.0,y:0.0 }
@@ -33,14 +56,20 @@ priv fn path(mut s: str, a: raster.Path) {
         let q = a.pts[i]
         let end = a.pts[i+count-1]
         match v {
-            .Move => s.push("${xy(q)} m\n")
-            .Line => s.push("${xy(q)} l\n")
+            .Move => { push_xy(mut s, q); s.push(" m\n") }
+            .Line => { push_xy(mut s, q); s.push(" l\n") }
             .Quad => {
                 let c = base.Point { x:(prev.x+2.0*q.x)/3.0, y:(prev.y+2.0*q.y)/3.0 }
                 let d = base.Point { x:(end.x+2.0*q.x)/3.0, y:(end.y+2.0*q.y)/3.0 }
-                s.push("${xy(c)} ${xy(d)} ${xy(end)} c\n")
+                push_xy(mut s, c); s.push(" ")
+                push_xy(mut s, d); s.push(" ")
+                push_xy(mut s, end); s.push(" c\n")
             }
-            .Cubic => s.push("${xy(q)} ${xy(a.pts[i+1])} ${xy(end)} c\n")
+            .Cubic => {
+                push_xy(mut s, q); s.push(" ")
+                push_xy(mut s, a.pts[i+1]); s.push(" ")
+                push_xy(mut s, end); s.push(" c\n")
+            }
             .Close => {}
         }
         i += count
@@ -48,7 +77,11 @@ priv fn path(mut s: str, a: raster.Path) {
     }
 }
 priv fn rgb(c: base.Color) -> str {
-    "${num(c.r.to_f32()/255.0)} ${num(c.g.to_f32()/255.0)} ${num(c.b.to_f32()/255.0)}"
+    let s = ""
+    push_num(mut s, c.r.to_f32()/255.0); s.push(" ")
+    push_num(mut s, c.g.to_f32()/255.0); s.push(" ")
+    push_num(mut s, c.b.to_f32()/255.0)
+    s
 }
 priv fn opacity(mut p: Pdf, mut s: str, a: f32, blend: raster.Blend) {
     let mode = match blend {

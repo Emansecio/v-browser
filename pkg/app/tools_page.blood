@@ -632,18 +632,29 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     if !child_frames.is_empty() {
         out.push("Frames: ${std.text.join(child_frames, " ")} (pass frame:N to target)\n")
     }
-    if (p.host.doc.has_tag(base.atom.DIALOG) || p.host.doc.atoms.find("aria-modal").is_some())
-        && (try css.parse_selector("dialog[open], [aria-modal=\"true\"]")) is .Ok(msel) {
-        let modals = css.query(p.host.doc, p.host.doc.root, msel, true)
-        for m in modals {
-            let boxes = web.node_boxes(mut p.host, m)
-            let vis = false
-            for b in boxes { if b.w > 0.5 && b.h > 0.5 { vis = true; break } }
-            if !vis { continue }
-            let al = p.host.doc.attr(m, base.atom.ARIA_LABEL) ?? ""
-            let summary = if al != "" { base.own(al) } else { base.own(web.collapse(p.host.doc.text_content(m)).trim()) }
-            out.push("Modal/Dialog open: ${tool_short(summary, 140)}\n")
-            break
+    let has_dialog = p.host.doc.has_tag(base.atom.DIALOG)
+    let modal_atom = p.host.doc.atoms.find("aria-modal")
+    if has_dialog || modal_atom.is_some() {
+        let open_atom = p.host.doc.atoms.find("open")
+        let m = p.host.doc.root
+        while m.is_some() {
+            let node = p.host.doc.at(m)
+            if node.kind is .Element {
+                let is_modal = (has_dialog && node.name == base.atom.DIALOG && open_atom is .Some(oa) && p.host.doc.attr(m, oa).is_some())
+                    || (modal_atom is .Some(ma) && p.host.doc.attr(m, ma) == .Some("true"))
+                if is_modal {
+                    let boxes = web.node_boxes(mut p.host, m)
+                    let vis = false
+                    for b in boxes { if b.w > 0.5 && b.h > 0.5 { vis = true; break } }
+                    if vis {
+                        let al = p.host.doc.attr(m, base.atom.ARIA_LABEL) ?? ""
+                        let summary = if al != "" { base.own(al) } else { base.own(web.collapse(p.host.doc.text_content(m)).trim()) }
+                        out.push("Modal/Dialog open: ${tool_short(summary, 140)}\n")
+                        break
+                    }
+                }
+            }
+            m = p.host.doc.next_in(m, p.host.doc.root)
         }
     }
     let js_errs: u64 = 0
@@ -665,7 +676,8 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
         && c.tools.snap_doc_ver == doc_ver && c.tools.snap_content_ver == content_ver
         && c.tools.snap_styles_ver == styles_ver && c.tools.snap_vw == vw && c.tools.snap_vh == vh
 
-    let challenge = if snap_unchanged { c.tools.snap_challenge.clone() } else { tool_interstitial_alert(p) }
+    let is_http = url.starts_with("http://") || url.starts_with("https://")
+    let challenge = if snap_unchanged { c.tools.snap_challenge.clone() } else if is_http { tool_interstitial_alert(p) } else { "" }
     if challenge != "" {
         out.push("Challenge: $challenge\n")
     }

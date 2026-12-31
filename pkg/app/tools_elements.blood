@@ -295,7 +295,8 @@ priv fn tool_tree(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,limit_ov
         p.host.enter(doc)
         p.host.ensure_style()
         // Compute AxLabels ONCE per frame and share with both scanning and row formatting.
-        let labels = ax_labels(p.host)
+        let skip_tables = name == "elements" && j_str(args, "role") == ""
+        let labels = ax_labels(p.host, skip_tables)
         let nodes = tool_scan_with(p.host,labels,args,name,max_nodes)?
         if nodes.is_empty() { continue }
         let h = p.open_heap(doc) ?? fail no_window()
@@ -320,13 +321,14 @@ priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<(base.Nod
             num = c.tools.refs.len()
             c.frames[frame].tool_nums.insert(n.ix, num)
         }
-        let name = ax_text(rt.host,labels,n)
+        let name = ax_text_with_role(rt.host,labels,n,role)
         let tag_atom = rt.host.doc.at(n).name
         let tag = rt.host.doc.atoms.text(tag_atom)
+        let from_fallback = false
         if name == "" && !(tag_atom == base.atom.INPUT || tag_atom == base.atom.SELECT || tag_atom == base.atom.TEXTAREA || tag_atom == base.atom.FORM || tag_atom == base.atom.IFRAME) {
             let k = rt.host.doc.at(n).first
             while k.is_some() && name.len() < 160 {
-                if rt.host.doc.at(k).kind is .Text { name.push(tool_short(rt.host.doc.at(k).text,160)) }
+                if rt.host.doc.at(k).kind is .Text { name.push(tool_short(rt.host.doc.at(k).text,160)); from_fallback = true }
                 k = rt.host.doc.at(k).next
             }
         }
@@ -334,7 +336,8 @@ priv fn tool_rows_with(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<(base.Nod
         let at = rt.host.doc.at(n).parent
         while at.is_some() && level < 10 { at = rt.host.doc.at(at).parent; level += 1 }
         for _x in 0u32..level { text.push(" ") }
-        text.push("e$num $role ${q(tool_short(web.collapse(name),160))}")
+        let shown = if from_fallback { web.collapse(name) } else { name }
+        text.push("e$num $role ${q(tool_short(shown,160))}")
         let has_attrs = !rt.host.doc.at(n).attrs.is_empty()
         let ty_lo = ""
         if has_attrs {

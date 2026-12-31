@@ -123,23 +123,26 @@ priv fn copy_code(mut b: Bits, lut: [u16; 286], len: u32, dist: u32) {
 }
 
 @overflow(wrap)
-priv fn quick_zlib(src: [u8]) -> Vec<u8> {
+priv fn quick_zlib_into(src: [u8], mut vec: Vec<u8>) -> u64 {
+    let start_len = vec.len()
     let lut: [u16; 286] = [0u16; 286]
     for s in 0u32..286 { lut[s.to_u64()] = fixed_entry(s) }
-    let b = Bits { out: std.bytes.Bytes.with_capacity(src.len()/16+64) }
+    let out = std.bytes.Bytes.from_vec(move vec)
+    let b = Bits { out: move out }
     b.out.push_byte(0x78)
     b.out.push_byte(1)
     put(mut b,3,3)
     let table = Vec.filled(32768,0u32)
+    let n_src = src.len()
     let i: u64 = 0
-    while i+4 <= src.len() {
+    while i+4 <= n_src {
         let word = std.bytes.load_u32_le(src,i)
         let slot = (word*0x9e3779b1u32)>>17
         let prev = table[slot].to_u64()
         table[slot] = i.to_u32()
         if prev < i && i-prev <= 32768 && std.bytes.load_u32_le(src,prev) == word {
             let n: u64 = 4
-            let cap = std.num.min(src.len()-i,258)
+            let cap = std.num.min(n_src-i,258)
             while n+8 <= cap {
                 let diff = std.bytes.load_u64_le(src,prev+n) ^ std.bytes.load_u64_le(src,i+n)
                 if diff != 0 { n += diff.trailing_zeros()/8; break }
@@ -153,7 +156,7 @@ priv fn quick_zlib(src: [u8]) -> Vec<u8> {
             i += 1
         }
     }
-    while i < src.len() { fixed_code(mut b,lut,src[i].to_u32()); i += 1 }
+    while i < n_src { fixed_code(mut b,lut,src[i].to_u32()); i += 1 }
     fixed_code(mut b,lut,256)
     while b.used > 0 {
         b.out.push_byte(b.bits.to_u8())
@@ -162,7 +165,14 @@ priv fn quick_zlib(src: [u8]) -> Vec<u8> {
         b.used -= 8
     }
     b.out.push_u32_be(std.compress.deflate.adler32(src))
-    b.out.into_vec()
+    vec = b.out.into_vec()
+    vec.len() - start_len
+}
+
+priv fn quick_zlib(src: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(src.len()/16+64)
+    let _ = quick_zlib_into(src, mut v)
+    v
 }
 
 priv fn png_chunk(mut out: std.bytes.Bytes, tag: str, data: [u8]) {

@@ -41,6 +41,7 @@ priv struct Server {
     serial: u64 = 0, connections: u64 = 0, queued: u64 = 0
     requests: u64 = 0, failures: u64 = 0, duration_us: u64 = 0
     stopping: u64 = 0
+    log_buf: std.bytes.Bytes
 }
 
 /// Individual request/response limits are not enough when hundreds of peers stop reading.
@@ -170,7 +171,7 @@ priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs
     s.clients[i].phase = .Writing
     s.clients[i].deadline = std.perf.now_ns() + s.cfg.io_ns
     s.clients[i].head = .None
-    s.clients[i].body = std.bytes.Bytes.new()
+    if s.clients[i].body.cap() <= 65_536 { s.clients[i].body.clear() } else { s.clients[i].body = std.bytes.Bytes.new() }
     s.clients[i].job = ""
     if s.stopping != 0 { s.clients[i].close = true }
     let close = s.clients[i].close
@@ -188,7 +189,12 @@ priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs
     s.duration_us += us
     if status >= 400 { s.failures += 1 }
     flush_client(mut s, i)
-    std.sys.Stdio.eprintln("{\"request_id\":\"$id\",\"status\":$status,\"duration_us\":$us}")
+    s.log_buf.push_str("{\"request_id\":\"$id\",\"status\":$status,\"duration_us\":$us}\n")
+    if s.log_buf.len() >= 16_384 {
+        let end = s.log_buf.len() - 1
+        std.sys.Stdio.eprintln(std.text.from_utf8_slice(s.log_buf.view_range(0, end)) ?? "")
+        s.log_buf.clear()
+    }
 }
 
 priv fn reject(mut s: Server, i: u64, status: u16, code: str, why: str) needs { std.sys.Host, std.sys.ProcSys, Sys } {
@@ -439,6 +445,11 @@ priv fn run_server(mut s: Server, listener: std.os.Fd, signals: std.sys.SignalWa
             pause = std.num.min(pause,s.next_sample.saturating_sub(now))
         }
         pause = std.num.min(pause, s.pool.pause() ?? 500_000_000)
+        if !s.log_buf.is_empty() {
+            let end = s.log_buf.len() - 1
+            std.sys.Stdio.eprintln(std.text.from_utf8_slice(s.log_buf.view_range(0, end)) ?? "")
+            s.log_buf.clear()
+        }
         let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(std.num.min(pause, 500_000_000)))?
         for e in events {
             let tag = e.token.raw
@@ -449,6 +460,11 @@ priv fn run_server(mut s: Server, listener: std.os.Fd, signals: std.sys.SignalWa
                 if i < s.clients.len() && s.clients[i].tag == tag { client_event(mut s, i, e) }
             }
         }
+    }
+    if !s.log_buf.is_empty() {
+        let end = s.log_buf.len() - 1
+        std.sys.Stdio.eprintln(std.text.from_utf8_slice(s.log_buf.view_range(0, end)) ?? "")
+        s.log_buf.clear()
     }
 }
 
@@ -464,7 +480,7 @@ priv fn serve(move cfg: ServerConfig) -> u8 needs { std.sys.Host, std.os.Libc, s
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
     let pool = Pool.new(cfg.pool.clone())
-    let s = Server { cfg: move cfg, pool, poller: std.sys.Poll.open()?, scratch: std.bytes.Bytes.zeroed(65536) }
+    let s = Server { cfg: move cfg, pool, poller: std.sys.Poll.open()?, scratch: std.bytes.Bytes.zeroed(65536), log_buf: std.bytes.Bytes.with_capacity(4096) }
     defer {
         for i in 0..s.clients.len() { drop_client(mut s, i) }
         s.pool.stop(mut s.poller)

@@ -13,13 +13,23 @@ priv const SORT_SHORT: u64 = 16
 
 priv struct Tim {
     f: Value
+    leaf: u32 = 0
     gallop: u64 = SORT_MIN_GALLOP
     /// Start and length of what is sorted and waits to be merged, and the depth of the border behind it.
     runs: Vec<(u64, u64, u64)> = []
+    scratch: Vec<Value> = []
 }
 
 /// Below zero when `x` goes before `y`.
-priv fn sort_order(mut rt: Runtime, f: Value, x: Value, y: Value) -> f64 fails { Throw } {
+@inline
+priv fn sort_order(mut rt: Runtime, f: Value, leaf: u32, x: Value, y: Value) -> f64 fails { Throw } {
+    if leaf != 0 {
+        let r = leaf_value(leaf, [x, y])
+        if !r.is_empty() {
+            if r.is_int() { return r.as_int().to_f64() }
+            if r.is_number() { let v = r.as_num(); return if v.is_nan() { 0.0 } else { v } }
+        }
+    }
     let result = rt.call_rooted(f, UNDEFINED, [x, y])?
     let v = rt.to_number(result)?
     if v.is_nan() { 0.0 } else { v }
@@ -29,8 +39,9 @@ priv fn sort_order(mut rt: Runtime, f: Value, x: Value, y: Value) -> f64 fails {
 priv fn tim_sort(mut rt: Runtime, f: Value, mut a: Vec<Value>) fails { Throw } {
     let n = a.len()
     if n < 2 { return }
-    let t = Tim { f }
-    if n < SORT_SHORT { insert_sorted(mut rt, f, mut a, 0, 0, n)?; return }
+    let leaf = leaf_fn(rt, f)
+    let t = Tim { f, leaf }
+    if n < SORT_SHORT { insert_sorted(mut rt, f, leaf, mut a, 0, 0, n)?; return }
     // The shortest run is a share of the whole; what doesn't divide evenly is spread over the runs.
     let shift: u64 = 0
     while n >> shift >= SORT_MIN_MERGE { shift += 1 }
@@ -41,10 +52,10 @@ priv fn tim_sort(mut rt: Runtime, f: Value, mut a: Vec<Value>) fails { Throw } {
         rest += n
         let least = rest >> shift
         rest -= least << shift
-        let len = count_run(mut rt, f, mut a, low, n)?
+        let len = count_run(mut rt, f, leaf, mut a, low, n)?
         if len < least {
             let force = std.num.min(least, n - low)
-            insert_sorted(mut rt, f, mut a, low, low + len, low + force)?
+            insert_sorted(mut rt, f, leaf, mut a, low, low + len, low + force)?
             len = force
         }
         // Neighbours are merged by how deep the border between them lies in a halving of the whole ("powersort").
@@ -81,11 +92,11 @@ priv fn border_depth(start: u64, len: u64, next: u64, n: u64) -> u64 {
 }
 
 /// How far what starts at `low` is in order already; a strictly falling stretch is turned round.
-priv fn count_run(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, high: u64) -> u64 fails { Throw } {
+priv fn count_run(mut rt: Runtime, f: Value, leaf: u32, mut a: Vec<Value>, low: u64, high: u64) -> u64 fails { Throw } {
     if low + 1 == high { return 1 }
-    let falls = sort_order(mut rt, f, a[low + 1], a[low])? < 0.0
+    let falls = sort_order(mut rt, f, leaf, a[low + 1], a[low])? < 0.0
     let at = low + 2
-    while at < high && (sort_order(mut rt, f, a[at], a[at - 1])? < 0.0) == falls { at += 1 }
+    while at < high && (sort_order(mut rt, f, leaf, a[at], a[at - 1])? < 0.0) == falls { at += 1 }
     if falls {
         let l = low
         let r = at - 1
@@ -100,14 +111,14 @@ priv fn count_run(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, high: 
     at - low
 }
 
-priv fn insert_sorted(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, start: u64, high: u64) fails { Throw } {
+priv fn insert_sorted(mut rt: Runtime, f: Value, leaf: u32, mut a: Vec<Value>, low: u64, start: u64, high: u64) fails { Throw } {
     for i in (if start == low { start + 1 } else { start })..high {
         let pivot = a[i]
         let l = low
         let r = i
         while l < r {
             let mid = l + ((r - l) >> 1)
-            if sort_order(mut rt, f, pivot, a[mid])? < 0.0 { r = mid } else { l = mid + 1 }
+            if sort_order(mut rt, f, leaf, pivot, a[mid])? < 0.0 { r = mid } else { l = mid + 1 }
         }
         let k = i
         while k > l { a[k] = a[k - 1]; k -= 1 }
@@ -119,15 +130,15 @@ priv fn next_offset(offset: u64, most: u64) -> u64 { std.num.min(offset * 2 + 1,
 
 /// Where `key` goes in the `len` sorted values from `base`, before those equal to it (`left`) or after them. The search
 /// starts at `hint` and doubles its steps.
-priv fn gallop(mut rt: Runtime, f: Value, a: Vec<Value>, key: Value, base: u64, len: u64, hint: u64, left: bool) -> u64 fails { Throw } {
+priv fn gallop(mut rt: Runtime, f: Value, leaf: u32, a: Vec<Value>, key: Value, base: u64, len: u64, hint: u64, left: bool) -> u64 fails { Throw } {
     let last: u64 = 0
     let offset: u64 = 1
     // Whether `key` lies to the right of the value at `i`.
-    let right = beyond(mut rt, f, a[base + hint], key, left)?
+    let right = beyond(mut rt, f, leaf, a[base + hint], key, left)?
     if right {
         let most = len - hint
         while offset < most {
-            if !beyond(mut rt, f, a[base + hint + offset], key, left)? { break }
+            if !beyond(mut rt, f, leaf, a[base + hint + offset], key, left)? { break }
             last = offset
             offset = next_offset(offset, most)
         }
@@ -136,7 +147,7 @@ priv fn gallop(mut rt: Runtime, f: Value, a: Vec<Value>, key: Value, base: u64, 
     } else {
         let most = hint + 1
         while offset < most {
-            if beyond(mut rt, f, a[base + hint - offset], key, left)? { break }
+            if beyond(mut rt, f, leaf, a[base + hint - offset], key, left)? { break }
             last = offset
             offset = next_offset(offset, most)
         }
@@ -148,13 +159,13 @@ priv fn gallop(mut rt: Runtime, f: Value, a: Vec<Value>, key: Value, base: u64, 
     }
     while last < offset {
         let mid = last + ((offset - last) >> 1)
-        if beyond(mut rt, f, a[base + mid], key, left)? { last = mid + 1 } else { offset = mid }
+        if beyond(mut rt, f, leaf, a[base + mid], key, left)? { last = mid + 1 } else { offset = mid }
     }
     offset
 }
 
-priv fn beyond(mut rt: Runtime, f: Value, x: Value, key: Value, left: bool) -> bool fails { Throw } {
-    if left { sort_order(mut rt, f, x, key)? < 0.0 } else { !(sort_order(mut rt, f, key, x)? < 0.0) }
+priv fn beyond(mut rt: Runtime, f: Value, leaf: u32, x: Value, key: Value, left: bool) -> bool fails { Throw } {
+    if left { sort_order(mut rt, f, leaf, x, key)? < 0.0 } else { !(sort_order(mut rt, f, leaf, key, x)? < 0.0) }
 }
 
 priv fn merge_at(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, i: u64) fails { Throw } {
@@ -163,26 +174,28 @@ priv fn merge_at(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, i: u64) fails {
     t.runs[i] = (from, la + lb, border)
     let _ = t.runs.remove(i + 1) catch { _ => (0u64, 0u64, 0u64) }
     // What is at its place already at either end stays out of it.
-    let skip = gallop(mut rt, t.f, a, a[base], from, la, 0, false)?
+    let skip = gallop(mut rt, t.f, t.leaf, a, a[base], from, la, 0, false)?
     from += skip
     la -= skip
     if la == 0 { return }
-    lb = gallop(mut rt, t.f, a, a[from + la - 1], base, lb, lb - 1, true)?
+    lb = gallop(mut rt, t.f, t.leaf, a, a[from + la - 1], base, lb, lb - 1, true)?
     if lb == 0 { return }
     if la <= lb { merge_low(mut rt, mut t, mut a, from, la, base, lb)? } else { merge_high(mut rt, mut t, mut a, from, la, base, lb)? }
 }
 
-priv fn piece(a: Vec<Value>, from: u64, n: u64) -> Vec<Value> {
-    let out: Vec<Value> = Vec.with_capacity(n)
-    for i in from..from + n { out.push(a[i]) }
-    out
+priv fn fill_scratch(mut dst: Vec<Value>, a: Vec<Value>, from: u64, n: u64) {
+    dst.clear()
+    if dst.cap() < n { dst.reserve(n - dst.cap()) }
+    for i in from..from + n { dst.push(a[i]) }
 }
 
 /// Merge neighbours, the left one no longer than the right: it is copied out, and the result grows from the left.
 priv fn merge_low(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, left: u64, base: u64, right: u64) fails { Throw } {
     let la = left
     let lb = right
-    let temp = piece(a, from, la)
+    let temp = std.mem.take(mut t.scratch)
+    fill_scratch(mut temp, a, from, la)
+    defer { t.scratch = move temp }
     let dest = from
     let i: u64 = 0
     let j = base
@@ -196,7 +209,7 @@ priv fn merge_low(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, lef
     let again = false
     while lb > 0 && la > 1 {
         if !galloping {
-            if sort_order(mut rt, t.f, a[j], temp[i])? < 0.0 {
+            if sort_order(mut rt, t.f, t.leaf, a[j], temp[i])? < 0.0 {
                 a[dest] = a[j]
                 j += 1
                 lb -= 1
@@ -222,7 +235,7 @@ priv fn merge_low(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, lef
         }
         again = false
         t.gallop = std.num.max(1u64, t.gallop - 1)
-        wins = gallop(mut rt, t.f, temp, a[j], i, la, 0, false)?
+        wins = gallop(mut rt, t.f, t.leaf, temp, a[j], i, la, 0, false)?
         for k in 0..wins { a[dest + k] = temp[i + k] }
         dest += wins
         i += wins
@@ -233,7 +246,7 @@ priv fn merge_low(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, lef
         j += 1
         lb -= 1
         if lb == 0 { break }
-        losses = gallop(mut rt, t.f, a, temp[i], j, lb, 0, true)?
+        losses = gallop(mut rt, t.f, t.leaf, a, temp[i], j, lb, 0, true)?
         for k in 0..losses { a[dest + k] = a[j + k] }
         dest += losses
         j += losses
@@ -256,7 +269,9 @@ priv fn merge_low(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, lef
 priv fn merge_high(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, left: u64, base: u64, right: u64) fails { Throw } {
     let la = left
     let lb = right
-    let temp = piece(a, base, lb)
+    let temp = std.mem.take(mut t.scratch)
+    fill_scratch(mut temp, a, base, lb)
+    defer { t.scratch = move temp }
     let dest = base + lb
     let i = from + la
     let j = lb
@@ -271,7 +286,7 @@ priv fn merge_high(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, le
     while la > 0 && lb > 1 {
         if !galloping {
             dest -= 1
-            if sort_order(mut rt, t.f, temp[j - 1], a[i - 1])? < 0.0 {
+            if sort_order(mut rt, t.f, t.leaf, temp[j - 1], a[i - 1])? < 0.0 {
                 i -= 1
                 a[dest] = a[i]
                 la -= 1
@@ -296,7 +311,7 @@ priv fn merge_high(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, le
         }
         again = false
         t.gallop = std.num.max(1u64, t.gallop - 1)
-        wins = la - gallop(mut rt, t.f, a, temp[j - 1], from, la, la - 1, false)?
+        wins = la - gallop(mut rt, t.f, t.leaf, a, temp[j - 1], from, la, la - 1, false)?
         for _k in 0..wins { dest -= 1; i -= 1; a[dest] = a[i] }
         la -= wins
         if la == 0 { break }
@@ -305,7 +320,7 @@ priv fn merge_high(mut rt: Runtime, mut t: Tim, mut a: Vec<Value>, from: u64, le
         a[dest] = temp[j]
         lb -= 1
         if lb == 1 { break }
-        losses = lb - gallop(mut rt, t.f, temp, a[i - 1], 0, lb, lb - 1, true)?
+        losses = lb - gallop(mut rt, t.f, t.leaf, temp, a[i - 1], 0, lb, lb - 1, true)?
         for _k in 0..losses { dest -= 1; j -= 1; a[dest] = temp[j] }
         lb -= losses
         if lb <= 1 { break }
