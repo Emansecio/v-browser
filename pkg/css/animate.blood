@@ -286,14 +286,12 @@ pub fn can_animate(p: u16) -> bool {
         | prop.ANIMATION_PLAY_STATE | prop.ANIMATION_TIMING_FUNCTION | prop.ANIMATION_COMPOSITION | prop.ANIMATION_TIMELINE | prop.ANIMATION_RANGE_START | prop.ANIMATION_RANGE_END
         | prop.TRANSITION_PROPERTY | prop.TRANSITION_DURATION | prop.TRANSITION_DELAY | prop.TRANSITION_TIMING_FUNCTION | prop.TRANSITION_BEHAVIOR)
 }
-priv fn has_important(e: Engine, d: dom.Document, n: base.NodeId, hits: [Hit], pseudo: Pseudo, p: u16) -> bool {
+priv fn has_important(e: Engine, hits: [Hit], pseudo: Pseudo, inline_block: Option<Block>, p: u16) -> bool {
     for h in hits {
         if h.pseudo != pseudo || h.r.phases & 4 == 0 { continue }
         if block_important(rule_at(e,h.r).block, p) { return true }
     }
-    if pseudo is .None && attribute(d, n, "style") is .Some(v) {
-        if v.contains("!") { return block_important(parse_declarations(v), p) }
-    }
+    if inline_block is .Some(b) { return block_important(b, p) }
     false
 }
 priv fn block_important(b: Block, p: u16) -> bool {
@@ -312,8 +310,11 @@ priv fn animated(e: Engine, mut doc: dom.Document, n: base.NodeId, hits: [Hit], 
     if fields.is_empty() && vars.is_empty() { return id }
     let forced = false
     for i in 0..list.len() { if list[i].transition { forced = true } }
+    let inline_block: Option<Block> = if !forced && pseudo is .None {
+        if attribute(doc, n, "style") is .Some(v) && v.contains("!") { .Some(parse_declarations(v)) } else { .None }
+    } else { .None }
     for f in move fields {
-        if !forced && has_important(e, doc, n, hits, pseudo, f.id) { continue }
+        if !forced && has_important(e, hits, pseudo, inline_block, f.id) { continue }
         write_field(mut plain.props, f.id, f.v)
     }
     if !vars.is_empty() {

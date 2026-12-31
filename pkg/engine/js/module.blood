@@ -153,7 +153,6 @@ priv fn record_module(mut rt: Runtime, move tree: js.ast.Program, url: str, json
         else { rt.modules.entries[id].explicit.insert(rt.units[unit].keys[e.name].bits, i.to_u32()) }
     }
     if json {
-        js.json.validate(src) catch { js.json.Bad { at } => fail rt.syntax_error("Invalid JSON module at byte $at") }
         let value = json_parse(mut rt, src, UNDEFINED)?
         rt.define_flags(env, js.sym.DEFAULT, value, 0)
     }

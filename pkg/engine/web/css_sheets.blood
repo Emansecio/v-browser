@@ -652,7 +652,7 @@ pub fn StyleSheetList_item(mut rt: js.Runtime, this: Handle, index: u32) -> Hand
     sheet_handle(mut rt, id)
 }
 pub fn LinkStyle_sheet(mut rt: js.Runtime, this: base.NodeId) -> Handle {
-    sync_owners(mut rt.host)
+    if rt.host.view.styles.version != rt.host.doc.version || !rt.host.view.styled { sync_owners(mut rt.host) }
     for i in 0..rt.host.view.sheets.len() {
         let s: view SheetSlot = rt.host.view.sheets[i]
         if s.owner == this && !s.dead && s.depth == 0 && s.state is .Done {

@@ -63,7 +63,7 @@ priv fn read_event(mut r: Reader, d: dom.Document, st: Option<view css.Styles>, 
             if r.prune && noise(d, n) { continue }
             if e.tag is .Dialog && st.is_none() && !d.has_attr(n, base.atom.OPEN) { continue }
             let v = shows(d, st, n, e.tag, known)
-            if v is .Mark && !d.text_content(n).trim().is_empty() { r.mark = true }
+            if v is .Mark && has_non_ws_text(d, n) { r.mark = true }
             if v is .No | .Mark { continue }
             e.mute = v is .Invisible
         } else if !(x.kind is .Document | .Fragment) { continue }

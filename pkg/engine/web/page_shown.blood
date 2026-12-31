@@ -81,11 +81,19 @@ priv fn page_shows(mut h: Host) -> Sight {
     let screen = base.Rect { x: h.view.scroll.x, y: h.view.scroll.y, w: h.view.size.w, h: h.view.size.h }
     let area = std.f32.max(1.0, screen.w * screen.h)
     let sign = false
+    let has_cover = false
+    let cover_area = area * 0.8
+    let last_owner: u32 = layout.NONE
+    let last_owner_in = false
     for b in 0..h.view.tree.boxes.len().to_u32() {
         let x: view layout.LBox = h.view.tree.boxes[b]
         if x.style >= h.view.styles.pool.len() { continue }
-        let t = h.view.styles.pool[x.style].text
+        let st: view css.ComputedStyle = h.view.styles.pool[x.style]
+        let t = st.text
         if t < h.view.styles.texts.len() && !(h.view.styles.texts[t].visibility is .Visible) { continue }
+        if !has_cover && st.position is .Fixed | .Absolute && x.w * x.h >= cover_area {
+            has_cover = true
+        }
         if !(x.kind is .Text) && !sign && x.node.is_some() && x.pseudo is .None && loading(h.doc, x.node) {
             let r = h.view.tree.page_rect(b).intersect(screen)
             sign = r.w >= 4.0 && r.h >= 4.0
@@ -96,13 +104,19 @@ priv fn page_shows(mut h: Host) -> Sight {
             let owner = line_owner(h, b)
             if owner == layout.NONE { continue }
             let count = (x.text_to - x.text_from).to_u64()
-            if h.view.tree.page_rect(owner).intersect(screen).is_empty() { out.below += count } else { out.letters += count }
+            let visible = if owner == last_owner { last_owner_in } else {
+                let yes = !h.view.tree.page_rect(owner).intersect(screen).is_empty()
+                last_owner = owner
+                last_owner_in = yes
+                yes
+            }
+            if !visible { out.below += count } else { out.letters += count }
         } else {
             let r = h.view.tree.page_rect(b).intersect(screen)
             if !r.is_empty() { out.pictures += r.w * r.h / area }
         }
     }
-    out.bare = sign || out.letters < SAYS && out.pictures < 0.15 || under_cover(mut h, area)
+    out.bare = sign || out.letters < SAYS && out.pictures < 0.15 || (has_cover && under_cover(mut h, area))
     out
 }
 
@@ -133,20 +147,60 @@ priv fn own_site(a: str, b: str) -> bool {
     x != "" && y != "" && (x == y || x.ends_with(".$y") || y.ends_with(".$x"))
 }
 
+/// True when trimmed text content under `root` is strictly fewer than `limit` bytes,
+/// stopping traversal immediately once `limit` bytes are observed.
+priv fn text_shorter_than(d: dom.Document, root: base.NodeId, limit: u64) -> bool {
+    let total: u64 = 0
+    let seen_non_ws = false
+    let pending_ws: u64 = 0
+    let stack: Vec<base.NodeId> = [root]
+    while !stack.is_empty() {
+        let n = stack.remove(stack.len() - 1) ?? break
+        let nd: view dom.Node = d.at(n)
+        if nd.kind is .Text | .CData {
+            let b: [u8] = nd.text
+            for k in 0..b.len() {
+                let c = b[k]
+                if c <= 32 {
+                    if seen_non_ws { pending_ws += 1 }
+                } else {
+                    if seen_non_ws { total += pending_ws; pending_ws = 0 }
+                    seen_non_ws = true
+                    total += 1
+                    if total >= limit { return false }
+                }
+            }
+        } else {
+            let c = nd.last
+            while c.is_some() {
+                stack.push(c)
+                c = d.at(c).prev
+            }
+        }
+    }
+    true
+}
+
 /// Something without words that lies over nearly all of the screen.
 priv fn under_cover(mut h: Host, area: f32) -> bool {
     let hits: u32 = 0
+    let left: u32 = 12
+    let cover_area = area * 0.8
     for j in 0u32..3 {
         for i in 0u32..4 {
+            if hits >= 8 || hits + left < 8 { return hits >= 8 }
+            left -= 1
             let n = hit_test(mut h, h.view.size.w * (i.to_f32() + 0.5) / 4.0, h.view.size.h * (j.to_f32() + 0.5) / 3.0)
             let at = n
             for _ in 0..24 {
                 if at.is_none() || at.ix >= h.view.tree.of_node.len() { break }
                 let b = h.view.tree.of_node[at.ix]
                 if b != layout.NONE && h.view.tree.boxes[b].style < h.view.styles.pool.len() {
-                    let r = h.view.tree.page_rect(b)
                     let fixed = h.view.styles.pool[h.view.tree.boxes[b].style].position is .Fixed | .Absolute
-                    if fixed && r.w * r.h >= area * 0.8 && h.doc.text_content(at).trim_view().len() < 40 { hits += 1; break }
+                    if fixed {
+                        let r = h.view.tree.page_rect(b)
+                        if r.w * r.h >= cover_area && text_shorter_than(h.doc, at, 40) { hits += 1; break }
+                    }
                 }
                 at = h.doc.at(at).parent
             }

@@ -25,10 +25,12 @@ priv fn json_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
     if id == 3 { return Value.bool(rt.is_state(arg, RAW_JSON)) }
     let text = rt.to_string(arg)?
     let b = rt.to_wtf8(text)
-    js.json.validate(b) catch { js.json.Bad { .. } => { let said = json_message(b); fail rt.syntax_error(said) } }
     if id == 2 {
-        let t = json_token(mut rt, b, 0)?
-        if t.start != 0 || t.end != b.len() || t.kind is .Object | .Array { fail rt.syntax_error("Expected a JSON primitive") }
+        let t = js.json.scan(b, 0) catch { js.json.Bad { .. } => { let said = json_message(b); fail rt.syntax_error(said) } }
+        if t.start != 0 || t.end != b.len() || t.kind is .Eof | .Object | .Array | .EndObject | .EndArray | .Colon | .Comma {
+            let said = json_message(b)
+            fail rt.syntax_error(if t.kind is .Object | .Array { "Expected a JSON primitive" } else { said })
+        }
         let raw = rt.new_state_object(NULL, RAW_JSON, [text])
         let k = rt.key("rawJSON")
         rt.define_flags(raw, k, text, ENUMERABLE)
@@ -48,39 +50,93 @@ priv struct JsonPlace { holder: u32, key: u64 }
 @derive(Copy)
 priv struct JsonSource { value: Value, start: u64, end: u64 }
 
-/// The grammar is already checked. Build directly into the JS heap, keeping
-/// only open containers, and only retain source ranges if there's a reviver.
+@derive(Copy, Eq)
+priv enum JsonState { Value, Key, FirstKey, FirstItem, Colon, After, Done }
+
+/// Single-pass JSON validator + JS heap builder (same grammar FSM as js.json.validate).
+/// Keeps only open containers, and only retains source ranges if there's a reviver.
 priv fn json_parse(mut rt: Runtime, b: [u8], reviver: Value, response: u64 = 0) -> Value fails { Throw } {
     let revive = rt.is_callable(reviver)
     let sources: Map<JsonPlace, JsonSource> = []
     let root = rt.new_object()
     let empty = rt.key("")
     let stack: Vec<Value> = []
+    let expect: Vec<js.json.Kind> = []
+    let state: JsonState = .Value
     let holder = root
     let key = empty
     let scratch: Vec<u16> = []
     let at: u64 = 0
-    while at < b.len() {
-        let t = json_token(mut rt, b, at)?
+    while true {
+        let t = js.json.scan(b, at) catch { js.json.Bad { .. } => { let said = json_message(b); fail rt.syntax_error(said) } }
         at = t.end
-        let array = rt.class_of(holder) == CLASS_ARRAY
-        if !array && holder != root && key.bits == 0 && t.kind is .String && !t.escaped {
-            let slice = b[t.start + 1..t.end - 1]
-            let (h, ok) = hash_ascii(slice)
-            if ok {
-                key = key_ascii_bytes(mut rt, slice, h).1
+        match state {
+            .Done => {
+                if t.kind == .Eof { break }
+                let said = json_message(b)
+                fail rt.syntax_error(said)
+            }
+            .After => {
+                let top = expect[expect.len() - 1]
+                if t.kind == .Comma {
+                    state = if top == .EndObject { .Key } else { .Value }
+                    continue
+                }
+                if t.kind != top { let said = json_message(b); fail rt.syntax_error(said) }
+                expect.truncate(expect.len() - 1)
+                holder = stack.pop() ?? root
+                state = if expect.is_empty() { .Done } else { .After }
                 continue
             }
+            .Colon => {
+                if t.kind != .Colon { let said = json_message(b); fail rt.syntax_error(said) }
+                state = .Value
+                continue
+            }
+            .Key | .FirstKey => {
+                if t.kind == .String {
+                    state = .Colon
+                    if !t.escaped {
+                        let slice = b[t.start + 1..t.end - 1]
+                        let (h, ok) = hash_ascii(slice)
+                        if ok {
+                            key = key_ascii_bytes(mut rt, slice, h).1
+                            continue
+                        }
+                        key = rt.key_of(rt.str_wtf8(slice))
+                    } else {
+                        scratch.clear()
+                        js.json.unquote(b[t.start..t.end], mut scratch) catch { js.json.Bad { .. } => fail rt.syntax_error("Invalid string") }
+                        key = rt.key_of(rt.str_utf16(scratch))
+                    }
+                    continue
+                }
+                if state != .FirstKey || t.kind != .EndObject { let said = json_message(b); fail rt.syntax_error(said) }
+                expect.truncate(expect.len() - 1)
+                holder = stack.pop() ?? root
+                state = if expect.is_empty() { .Done } else { .After }
+                continue
+            }
+            .Value | .FirstItem => {
+                if t.kind == .EndArray && state == .FirstItem {
+                    expect.truncate(expect.len() - 1)
+                    holder = stack.pop() ?? root
+                    state = if expect.is_empty() { .Done } else { .After }
+                    continue
+                }
+                if !(t.kind is .Object | .Array | .Null | .True | .False | .Number | .String) {
+                    let said = json_message(b)
+                    fail rt.syntax_error(said)
+                }
+            }
         }
+        let array = !expect.is_empty() && expect[expect.len() - 1] == .EndArray
         let v = match t.kind {
-            .Eof => break
-            .Comma | .Colon => continue
-            .EndObject | .EndArray => { holder = stack.pop() ?? root; continue }
             .Object => rt.new_object()
             .Array => rt.new_array([])
             .Null => NULL, .True => TRUE, .False => FALSE
             .Number => Value.num(js.num.decimal_value(b, t.start, t.end))
-            .String => {
+            _ => {
                 if !t.escaped { rt.str_wtf8(b[t.start + 1..t.end - 1]) } else {
                     scratch.clear()
                     js.json.unquote(b[t.start..t.end], mut scratch) catch { js.json.Bad { .. } => fail rt.syntax_error("Invalid string") }
@@ -92,7 +148,6 @@ priv fn json_parse(mut rt: Runtime, b: [u8], reviver: Value, response: u64 = 0) 
             key = Key.index(rt.array_len(holder.ix()))
             rt.array_push(holder, v)
         } else {
-            if holder != root && key.bits == 0 { key = rt.key_of(v); continue }
             rt.define(holder, key, v)
         }
         if response != 0 && v.is_string() { rt.tag_response(v, response) }
@@ -100,7 +155,16 @@ priv fn json_parse(mut rt: Runtime, b: [u8], reviver: Value, response: u64 = 0) 
             sources.insert(JsonPlace { holder: holder.ix(), key: key.bits }, JsonSource { value: v, start: t.start, end: t.end })
         }
         key = Key { bits: 0 }
-        if v.is_object() { stack.push(holder); holder = v }
+        if t.kind is .Object | .Array {
+            if expect.len() >= 1048576 { let said = json_message(b); fail rt.syntax_error(said) }
+            let obj = t.kind == .Object
+            expect.push(if obj { .EndObject } else { .EndArray })
+            stack.push(holder)
+            holder = v
+            state = if obj { .FirstKey } else { .FirstItem }
+        } else {
+            state = if expect.is_empty() { .Done } else { .After }
+        }
         if rt.debt >= rt.heap_limit { rt.poll()? }
     }
     if !revive { return rt.get(root, empty)? }

@@ -144,7 +144,7 @@ priv fn enter(mut k: Walk, doc: dom.Document, styles: Option<view css.Styles>, m
     if vis is .Mark {
         let m = hidden_math(doc, n)
         if m.is_some() { let display = math_block(k, doc, m); put_math(mut k.w, doc, m, display) }
-        else if k.w.mid && !k.w.br && !doc.text_content(n).trim().is_empty() { k.w.space = true }
+        else if k.w.mid && !k.w.br && has_non_ws_text(doc, n) { k.w.space = true }
         return false
     }
     if styles.is_some() {

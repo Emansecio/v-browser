@@ -54,15 +54,31 @@ pub fn render_with(mut cache: Cache, tree: layout.Tree, doc: dom.Document, style
     render_jobs(mut cache,tree,doc,styles,mut db,images,o,false,{ _,_,mut _out => () })
 }
 
+/// Validate tree/doc/style links and build a reusable Scene once for multi-band or multi-page output.
+pub fn build_scene(tree: layout.Tree, doc: dom.Document, styles: css.Styles) -> Option<Scene> {
+    if tree.boxes.is_empty() || !valid_links(tree, doc, styles) { return .None }
+    .Some(build(tree, doc, styles))
+}
+
+/// Like `render_with`, reusing an already-built `Scene` across vertical bands or repeated paints.
+pub fn render_with_scene(mut cache: Cache, scene: Scene, tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images, o: Options) -> raster.Bitmap {
+    render_jobs_scene(mut cache, .Some(scene), tree, doc, styles, mut db, images, o, false, { _,_,mut _out => () })
+}
+
 /// Give the caller a bounded visible decode batch. A scheduler may opt out
 /// of any job. Only exact-size requests can consume a result at draw time.
 pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.Styles,mut db:fonts.FontDb,images:Images,o:Options,
+    parallel:bool,schedule:(Images,Vec<DecodeJob>,mut Vec<Decoded>) -> ()) -> raster.Bitmap {
+    render_jobs_scene(mut cache, .None, tree, doc, styles, mut db, images, o, parallel, schedule)
+}
+
+priv fn render_jobs_scene(mut cache:Cache, prebuilt:Option<view Scene>, tree:layout.Tree,doc:dom.Document,styles:css.Styles,mut db:fonts.FontDb,images:Images,o:Options,
     parallel:bool,schedule:(Images,Vec<DecodeJob>,mut Vec<Decoded>) -> ()) -> raster.Bitmap {
     let scale = if o.scale > 0.01 && o.scale < 100.0 { o.scale } else { 1.0 }
     let w = clamp3(std.f32.ceil(o.clip.w * scale - 0.01), 1.0, 65_535.0).to_u32()
     let h = clamp3(std.f32.ceil(o.clip.h * scale - 0.01), 1.0, 131_072.0).to_u32()
     if w.to_u64() * h.to_u64() > MAX_PIXELS { h = (MAX_PIXELS / w.to_u64()).to_u32() }
-    if !valid_links(tree,doc,styles) {
+    if prebuilt.is_none() && !valid_links(tree,doc,styles) {
         let c = raster.Canvas.new(w,h)
         c.fill_rect(rect(0.0,0.0,w.to_f32(),h.to_f32()),o.backdrop)
         return c.finish()
@@ -74,7 +90,14 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
         raster.Canvas.over(raster.Bitmap { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) })
     } else { raster.Canvas.new(w, h) }
     canvas.bound_work()
-    let scene = build(tree, doc, styles)
+    let owned_scene: Option<Scene> = if prebuilt.is_none() { .Some(build(tree, doc, styles)) } else { .None }
+    let scene: view Scene = match prebuilt {
+        .Some(sc) => sc
+        .None => match owned_scene {
+            .Some(sc) => sc
+            .None => return canvas.finish()
+        }
+    }
     let v = View { tree, doc, css: styles, images, scene, scale }
     let p = Painter {
         c: Device { canvas: move canvas }, cache: std.mem.replace(mut cache, Cache.new()), m: base.IDENTITY

@@ -224,8 +224,15 @@ priv fn ax_given(h: web.Host, l: AxLabels, n: base.NodeId) -> str {
     let all = if h.doc.attr(n, base.atom.ROLE) is .Some(v) { base.own(v) }
         else if has_inner { web.inner_aria(h, n, "role") ?? return "" }
         else { return "" }
-    for r in lower_ascii(all).replace("\n", " ").replace("\t", " ").split(" ") {
-        let name = r.trim()
+    let lowered = lower_ascii(all)
+    let lb: [u8] = lowered
+    let pos: u64 = 0
+    while pos < lb.len() {
+        while pos < lb.len() && lb[pos] <= 32 { pos += 1 }
+        let start = pos
+        while pos < lb.len() && lb[pos] > 32 { pos += 1 }
+        if pos == start { break }
+        let name: view str = lowered[start..pos]
         if !aria_role(name) { continue }
         match name {
             "none" | "presentation" => { return if web.takes_focus(h.doc, n) || has_aria(h, n, GLOBAL_ARIA) { "" } else { "none" } }

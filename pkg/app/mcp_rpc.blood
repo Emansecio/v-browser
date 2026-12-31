@@ -176,8 +176,8 @@ priv fn mcp_receive(mut f: Front, i:u64, headers:str, bytes:[u8]) needs { std.sy
     let strict = f.cfg.tool_policy.strict_security
     let args = if pv_opt is .Some(pv) {
         if pv.get_view("arguments") is .Some(av) { tool_normalize(tool, av, !strict) }
-        else { std.json.Value.parse("{}") ?? .Null }
-    } else { std.json.Value.parse("{}") ?? .Null }
+        else { let empty = std.json.object(); std.json.ObjectBuilder.finish(move empty) }
+    } else { let empty = std.json.object(); std.json.ObjectBuilder.finish(move empty) }
     let why = tool_validate(tool,args,!strict)
     if why != "" { mcp_failure(mut f,i,id,why,modern); return }
     if modern && !pipe { key = j_str(args,"browser") }

@@ -81,6 +81,15 @@ priv struct ToolPage {
     snap_loader: str = ""
     snap_frame: u64 = std.u64.MAX
     snap_selector: str = ""
+    snap_doc: u32 = std.u32.MAX
+    snap_url: str = ""
+    snap_doc_ver: u64 = 0
+    snap_content_ver: u64 = 0
+    snap_styles_ver: u64 = 0
+    snap_vw: i32 = 0
+    snap_vh: i32 = 0
+    snap_challenge: str = ""
+    snap_has_fp: bool = false
     snap_elems_raw: str = ""
     snap_elems_parsed: bool = false
     snap_elems: Map<str, str> = Map.new()
@@ -647,7 +656,16 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     if js_errs > 0 || net_errs > 0 {
         out.push("Alerts: $js_errs JS error(s), $net_errs failed network request(s) (call console/network for details)\n")
     }
-    let challenge = tool_interstitial_alert(p)
+    let doc_ver = p.host.doc.version
+    let content_ver = p.host.doc.content_version
+    let styles_ver = p.host.view.styles.version
+    let layout_clean = !p.host.view.layout_dirty
+    let snap_unchanged = can_delta && c.tools.snap_has_fp && layout_clean
+        && c.tools.snap_doc == target_doc && c.tools.snap_url == url
+        && c.tools.snap_doc_ver == doc_ver && c.tools.snap_content_ver == content_ver
+        && c.tools.snap_styles_ver == styles_ver && c.tools.snap_vw == vw && c.tools.snap_vh == vh
+
+    let challenge = if snap_unchanged { c.tools.snap_challenge.clone() } else { tool_interstitial_alert(p) }
     if challenge != "" {
         out.push("Challenge: $challenge\n")
     }
@@ -655,7 +673,16 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
         out.push("Notice: ${c.tools.stopped_loop}\n")
         c.tools.stopped_loop = ""
     }
-    let elem_args: std.json.Value = if j_has(args, "frame") { std.json.Value.parse("{\"frame\":$f_ix}") ?? .Null } else { .Null }
+    if snap_unchanged {
+        out.push("\nElements: (unchanged)\n\nContent: (unchanged)\n")
+        p.host.enter(p.top)
+        return out
+    }
+    let elem_args: std.json.Value = if j_has(args, "frame") {
+        let obj = std.json.object()
+        obj.push("frame", j_at(args, "frame"))
+        std.json.ObjectBuilder.finish(move obj)
+    } else { .Null }
     let elems = tool_tree(mut c,mut p,"elements",elem_args,3500)?
     let has_elems = elems != "No matches. Check tree or try a different locator."
     let now_trunc = has_elems && elems.len() > 3500
@@ -749,6 +776,16 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
         c.tools.snap_md_raw = move md
         c.tools.snap_md_parsed = false
     }
+    p.host.enter(target_doc)
+    c.tools.snap_doc = target_doc
+    c.tools.snap_url = url
+    c.tools.snap_doc_ver = p.host.doc.version
+    c.tools.snap_content_ver = p.host.doc.content_version
+    c.tools.snap_styles_ver = p.host.view.styles.version
+    c.tools.snap_vw = vw
+    c.tools.snap_vh = vh
+    c.tools.snap_challenge = challenge
+    c.tools.snap_has_fp = !p.host.view.layout_dirty
 
     p.host.enter(p.top)
     out

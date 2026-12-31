@@ -2,6 +2,15 @@ namespace app
 
 /// The page is finished. Drain any outstanding events ahead of the cookie snapshot; none of
 /// them are needed by the caller. A missing reply leaves the previous jar untouched.
+priv fn cookie_json_fits(cookies: Vec<net.Cookie>, limit: u64) -> bool {
+    let bound: u64 = 2
+    for ck in cookies {
+        bound += 224 + (ck.name.len() + ck.value.len() + ck.domain.len() + ck.path.len() + ck.partition.len() + ck.source_scheme.len() + ck.same_site.len()) * 6
+        if bound > limit { return std.json.encode<Vec<net.Cookie>>(cookies).len() <= limit }
+    }
+    true
+}
+
 priv fn snapshot_jar(mut io: net.Handle) -> Option<Vec<net.Cookie>> {
     let want = io.fresh_id()
     io.send(.AllCookies(want))
@@ -11,7 +20,7 @@ priv fn snapshot_jar(mut io: net.Handle) -> Option<Vec<net.Cookie>> {
         if now >= until { return .None }
         let .Some(event) = io.next(until - now) else { return .None }
         if event is .CookieList { id, cookies } && id == want {
-            if std.json.encode<Vec<net.Cookie>>(cookies).len() > 262_144 { return .None }
+            if !cookie_json_fits(cookies, 262_144) { return .None }
             return .Some(cookies.clone())
         }
     }

@@ -37,24 +37,34 @@ priv fn unsafe_field(s: str) -> bool {
     false
 }
 
-priv fn valid_cookie(c: Cookie) -> bool {
+priv fn valid_cookie_inner(c: Cookie, lower_name: view str, domain_ok: bool) -> bool {
     if c.name.len() + c.value.len() > 4096 || (c.name.is_empty() && c.value.is_empty()) || c.name.contains("=") || unsafe_field(c.name) || unsafe_field(c.value) { return false }
     if !c.path.starts_with("/") || c.path.len() > 1024 || unsafe_field(c.path) { return false }
     if c.domain.is_empty() || c.domain.len() > 254 || c.domain.starts_with(".") || c.domain.contains("..") || unsafe_field(c.domain) { return false }
-    if !c.host_only && (suffix(c.domain) == 0 || host_ip(c.domain) is .Some(_)) { return false }
+    if !c.host_only && !domain_ok && (suffix(c.domain) == 0 || host_ip(c.domain) is .Some(_)) { return false }
     if (c.partition != "" || c.same_site == "None") && !c.secure { return false }
     if c.partition != "" && cookie_site(c.partition) != c.partition { return false }
-    // A cookie without a name must not pass for one with a protected name: only its value is sent.
-    let n = net.lower(if c.name.is_empty() { c.value } else { c.name })
-    if c.name.is_empty() { return !(n.starts_with("__host-") || n.starts_with("__secure-") || n.starts_with("__http-")) }
-    if n.starts_with("__host-") && (!c.host_only || c.path != "/" || !c.secure) { return false }
-    if n.starts_with("__secure-") && !c.secure { return false }
-    if (n.starts_with("__http-") || n.starts_with("__host-http-")) && (!c.http_only || !c.secure) { return false }
+    if c.name.is_empty() {
+        let nv = net.lower(c.value)
+        return !(nv.starts_with("__host-") || nv.starts_with("__secure-") || nv.starts_with("__http-"))
+    }
+    if lower_name.starts_with("__host-") && (!c.host_only || c.path != "/" || !c.secure) { return false }
+    if lower_name.starts_with("__secure-") && !c.secure { return false }
+    if (lower_name.starts_with("__http-") || lower_name.starts_with("__host-http-")) && (!c.http_only || !c.secure) { return false }
     true
+}
+
+priv fn valid_cookie(c: Cookie) -> bool {
+    let lower_name = if c.name.is_empty() { "" } else { net.lower(c.name) }
+    valid_cookie_inner(c, lower_name, false)
 }
 
 pub fn Jar.put(mut jar: Jar, move c: Cookie, now: i64) {
     if !valid_cookie(c) { return }
+    jar.put_valid(move c, now)
+}
+
+priv fn Jar.put_valid(mut jar: Jar, move c: Cookie, now: i64) {
     jar.list.retain({ x => !stale(x, now) })
     let count: u64 = 0
     let first = jar.list.len()
@@ -177,13 +187,15 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
             c.cross_site_ancestor = ancestor
         }
     }
-    if net.lower(c.name).starts_with("__host-") && (!root || !domain.is_empty()) { return }
+    let lower_name = if c.name.is_empty() { "" } else { net.lower(c.name) }
+    if lower_name.starts_with("__host-") && (!root || !domain.is_empty()) { return }
+    let domain_ok = false
     if !domain.is_empty() {
         if domain.starts_with(".") { domain = net.own(domain[1..]) }
         if domain.is_empty() || domain.ends_with(".") || !matches_domain(u.host, domain) { return }
         if suffix(domain) == 0 || host_ip(domain) is .Some(_) {
             if domain != u.host { return }
-        } else { c.domain = move domain; c.host_only = false }
+        } else { c.domain = move domain; c.host_only = false; domain_ok = true }
     }
     if age is .Some(a) { c.expires = .Some(now + std.num.clamp(a, 0, 34560000)) }
     if c.expires is .Some(e) && e > now + 34560000 { c.expires = .Some(now + 34560000) }
@@ -196,7 +208,8 @@ pub fn Jar.set_line(mut jar: Jar, u: std.url.Url, line: str, src: CookieFrom, re
         if src == .Script && old.http_only && c.domain == old.domain && c.path == old.path { return }
         if !secure && old.secure && (matches_domain(c.domain, old.domain) || matches_domain(old.domain, c.domain)) && matches_path(c.path, old.path) { return }
     }
-    jar.put(move c, now)
+    if !valid_cookie_inner(c, lower_name, domain_ok) { return }
+    jar.put_valid(move c, now)
 }
 
 pub fn Jar.header(jar: Jar, u: std.url.Url, rel: SiteRel, nav: bool, now: i64, script: bool = false, top: str = "", ancestor: bool = false) -> str {

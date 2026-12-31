@@ -255,6 +255,44 @@ priv fn wraps_block(doc: dom.Document, styles: Option<view css.Styles>, n: base.
     false
 }
 
+priv fn has_non_ws_text(doc: dom.Document, root: base.NodeId) -> bool {
+    let stack: Vec<base.NodeId> = [root]
+    while !stack.is_empty() {
+        let n = stack.remove(stack.len() - 1) ?? break
+        let nd: view dom.Node = doc.at(n)
+        if nd.kind is .Text | .CData {
+            if !nd.text.trim_view().is_empty() { return true }
+        } else {
+            let c = nd.last
+            while c.is_some() {
+                stack.push(c)
+                c = doc.at(c).prev
+            }
+        }
+    }
+    false
+}
+
+priv fn bounded_text_content(doc: dom.Document, root: base.NodeId, limit: u64) -> Option<str> {
+    let out = ""
+    let stack: Vec<base.NodeId> = [root]
+    while !stack.is_empty() {
+        let n = stack.remove(stack.len() - 1) ?? break
+        let nd: view dom.Node = doc.at(n)
+        if nd.kind is .Text | .CData {
+            if out.len() + nd.text.len() > limit { return .None }
+            out.push(nd.text)
+        } else {
+            let c = nd.last
+            while c.is_some() {
+                stack.push(c)
+                c = doc.at(c).prev
+            }
+        }
+    }
+    .Some(out)
+}
+
 /// Whether what stands right before or after `n` has the same text, `own`.
 priv fn said_next_to(doc: dom.Document, n: base.NodeId, own: str) -> bool {
     let s = own.trim()
@@ -262,7 +300,9 @@ priv fn said_next_to(doc: dom.Document, n: base.NodeId, own: str) -> bool {
     for side in [doc.at(n).prev, doc.at(n).next] {
         let at = side
         while at.is_some() && doc.at(at).kind is .Text && doc.at(at).text.trim().is_empty() { at = if side == doc.at(n).prev { doc.at(at).prev } else { doc.at(at).next } }
-        if at.is_some() && doc.text_content(at).trim() == s { return true }
+        if at.is_some() {
+            if bounded_text_content(doc, at, s.len() + 64) is .Some(t) && t.trim() == s { return true }
+        }
     }
     false
 }
@@ -272,8 +312,7 @@ priv fn said_next_to(doc: dom.Document, n: base.NodeId, own: str) -> bool {
 /// screen readers.
 priv fn decorative(doc: dom.Document, styles: Option<view css.Styles>, n: base.NodeId, known: [ClassFlag]) -> bool {
     if flags_of(doc, n, known) & CF_ICON != 0 { return true }
-    let own = doc.text_content(n)
-    if own.len() > 400 { return false }
+    let .Some(own) = bounded_text_content(doc, n, 400) else { return false }
     let words = false
     for c in own.chars() {
         let x: u32 = c

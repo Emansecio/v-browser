@@ -27,7 +27,6 @@ pub fn Runtime.bytes_object(mut rt: Runtime, move data: Vec<u8>, array: bool) ->
 }
 
 pub fn Runtime.read_json(mut rt: Runtime, text: str) -> Value fails { Throw } {
-    js.json.validate(text) catch { js.json.Bad { .. } => { let said = json_message(text); fail rt.syntax_error(said) } }
     json_parse(mut rt, text, UNDEFINED)?
 }
 
@@ -87,9 +86,14 @@ pub fn Runtime.rebind_view(mut rt: Runtime, original: Value, incoming: Value, of
 pub fn Runtime.read_json_bytes(mut rt: Runtime, data: [u8], response: u64 = 0) -> Value fails { Throw } {
     let offset:u64 = if std.bytes.starts_with(data,b"\xef\xbb\xbf") { 3 } else { 0 }
     let b = data[offset..]
-    if !std.bytes.is_valid_utf8(b) { return rt.read_json(std.text.from_utf8_lossy(b))? }
-    js.json.validate(b) catch { js.json.Bad { .. } => { let said = json_message(b); fail rt.syntax_error(said) } }
-    json_parse(mut rt,b,UNDEFINED,response)?
+    let parsed = try json_parse(mut rt, b, UNDEFINED, response)
+    match parsed {
+        .Ok(v) => v
+        .Err(e) => {
+            if !std.bytes.is_valid_utf8(b) { return rt.read_json(std.text.from_utf8_lossy(b))? }
+            fail e
+        }
+    }
 }
 
 /// Only fresh strings from the response decoder. Empty and one-unit strings

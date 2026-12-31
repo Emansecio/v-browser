@@ -46,6 +46,13 @@ pub fn repeated_boxes(tree: layout.Tree, doc: dom.Document, styles: css.Styles) 
     for pin in tree.pins { if pin.fixed { found = true; break } }
     if !found || tree.boxes.is_empty() || !valid_links(tree, doc, styles) { return [] }
     let sc = build(tree,doc,styles)
+    repeated_boxes_in(sc, tree, styles)
+}
+
+pub fn repeated_boxes_in(sc: Scene, tree: layout.Tree, styles: css.Styles) -> Vec<bool> {
+    let found = false
+    for pin in tree.pins { if pin.fixed { found = true; break } }
+    if !found || tree.boxes.is_empty() { return [] }
     let selected = Vec.filled(sc.items.len(),false)
     for i in sc.items[0].kids {
         let b = sc.items[i].box
@@ -69,26 +76,40 @@ pub fn print_part(tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut 
                   clip: base.Rect, backgrounds: bool, repeated: [bool], overlay: bool) -> Vec<Draw> {
     if tree.boxes.is_empty() || !valid_links(tree, doc, styles) { return [] }
     let scene = build(tree, doc, styles)
+    print_part_in(mut scene, tree, doc, styles, mut db, images, clip, backgrounds, repeated, overlay)
+}
+
+pub fn print_part_in(mut scene: Scene, tree: layout.Tree, doc: dom.Document, styles: css.Styles, mut db: fonts.FontDb, images: Images,
+                     clip: base.Rect, backgrounds: bool, repeated: [bool], overlay: bool) -> Vec<Draw> {
+    if tree.boxes.is_empty() { return [] }
+    if repeated.is_empty() && overlay { return [] }
+    let orig_kids: Vec<u32> = []
+    let swapped = false
     if !repeated.is_empty() {
         let kids: Vec<u32> = []
         for i in scene.items[0].kids {
             let b = scene.items[i].box
             if (b < repeated.len() && repeated[b]) == overlay { kids.push(i) }
         }
-        scene.items[0].kids = move kids
-    } else if overlay { return [] }
-    let v = View { tree, doc, css: styles, images, scene, scale: 1.0 }
-    let p = Painter {
-        c: Device { canvas: raster.Canvas.new(1,1), record: true, economy: !backgrounds }, cache: Cache.new()
-        m: base.IDENTITY, cull: clip, states: [], depth: 0, text_mask: false
+        orig_kids = std.mem.replace(mut scene.items[0].kids, move kids)
+        swapped = true
     }
-    if overlay {
-        for i in scene.items[0].kids { paint_item(mut p,mut db,v,i,0) }
-    } else {
-        paint_canvas(mut p, mut db, v, clip)
-        paint_item(mut p, mut db, v, 0, 0)
+    let ops = {
+        let v = View { tree, doc, css: styles, images, scene, scale: 1.0 }
+        let p = Painter {
+            c: Device { canvas: raster.Canvas.new(1,1), record: true, economy: !backgrounds }, cache: Cache.new()
+            m: base.IDENTITY, cull: clip, states: [], depth: 0, text_mask: false
+        }
+        if overlay {
+            for i in v.scene.items[0].kids { paint_item(mut p, mut db, v, i, 0) }
+        } else {
+            paint_canvas(mut p, mut db, v, clip)
+            paint_item(mut p, mut db, v, 0, 0)
+        }
+        move p.c.ops
     }
-    move p.c.ops
+    if swapped { scene.items[0].kids = move orig_kids }
+    ops
 }
 
 pub fn Device.save(mut c: Device) {

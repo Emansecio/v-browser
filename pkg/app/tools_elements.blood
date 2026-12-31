@@ -91,6 +91,10 @@ priv fn tool_scan(h:web.Host,args:std.json.Value,kind:str,max_out:u64 = 10000) -
     nodes
 }
 
+priv fn tool_maybe_interactive_tag(tag: view str) -> bool {
+    tag is "a" | "area" | "button" | "usermedia" | "geolocation" | "input" | "textarea" | "select" | "summary"
+}
+
 priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,max_out:u64 = 10000) -> Vec<(base.NodeId, str)> fails { DriverError } {
     let d: view dom.Document = h.doc
     let sel = j_str(args,"selector")
@@ -99,6 +103,7 @@ priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,m
     let text = lower_ascii(j_str(args,"text"))
     let inert_a = d.atoms.find("inert")
     let has_inner = !h.html_api.inner_aria.is_empty()
+    let has_focusgroup = d.atoms.find("focusgroup").is_some()
     let matches: Set<u32> = Set.new()
     let parsed_sel: Option<css.SelectorList> = .None
     if sel != "" {
@@ -145,6 +150,16 @@ priv fn tool_scan_with(h:web.Host,labels:AxLabels,args:std.json.Value,kind:str,m
         if kind == "forms" {
             let tag = d.at(n).name
             if !(tag == base.atom.FORM || tag == base.atom.INPUT || tag == base.atom.SELECT || tag == base.atom.OPTION || tag == base.atom.TEXTAREA || tag == base.atom.BUTTON || tag == base.atom.LABEL) { continue }
+        }
+        if kind == "elements" && role == "" && !has_inner && !has_focusgroup {
+            let tag_v: view str = tag_view(d, n)
+            if !tool_maybe_interactive_tag(tag_v) {
+                if d.at(n).attrs.is_empty() { continue }
+                if !d.has_attr(n, base.atom.ROLE) && !d.has_attr(n, base.atom.TABINDEX)
+                    && !d.has_attr(n, base.atom.ONCLICK) && !d.has_attr(n, base.atom.CONTENTEDITABLE) {
+                    continue
+                }
+            }
         }
         let r = ax_role(h,labels,n)
         if r == "none" || role != "" && role != r { continue }
@@ -503,13 +518,34 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
             if !j_has(args,"value") { fail invalid_arg("Provide value or secret.") }
         }
         if ty == "file" { fail invalid_arg("Use upload with supplied bytes.") }
+        let cannot_clear = tag == "input" && ty is "button" | "hidden" | "submit" | "image" | "checkbox" | "radio" | "reset"
+        let disabled = web.control_disabled(p.host.doc, n)
+        let readonly = attr_of(p.host.doc, n, "readonly").is_some()
+        let editable = web.ElementContentEditable_is_content_editable(p.host.doc, n)
+        control_scroll(mut p, at_node)
+        p.host.enter(p.top)
+        if cannot_clear || disabled || readonly || !(tag is "input" | "textarea") && !editable {
+            fail wd_error("invalid element state", "Not editable")
+        }
+        let _ = element_center(mut p, at_node)?
         let desired = if secret != "" { secret } else { value }
-        let _ = try element_input(mut c,mut p,at_node,"clear",.Null)
         follow_focus(mut p, a.doc)
         let h = p.open_heap(a.doc) ?? fail no_window()
         c.touched = true
-        web.user_focus(mut p.runtimes[h.ix],n)
-        web.user_text(mut p.runtimes[h.ix],desired)
+        web.user_focus(mut p.runtimes[h.ix], n)
+        let was_nonempty = if tag == "textarea" {
+            let cur = web.HTMLTextAreaElement_value(p.runtimes[h.ix], n)
+            if cur != "" { web.HTMLTextAreaElement_set_value(mut p.runtimes[h.ix], n, ""); true } else { false }
+        } else if editable && !(tag is "input" | "textarea") {
+            let cur = p.runtimes[h.ix].host.doc.text_content(n)
+            if cur != "" { web.set_text_content(mut p.runtimes[h.ix], n, ""); true } else { false }
+        } else {
+            let cur = web.HTMLInputElement_value(p.runtimes[h.ix], n)
+            if cur != "" { let _ = try web.HTMLInputElement_set_value(mut p.runtimes[h.ix], n, ""); true } else { false }
+        }
+        if desired != "" {
+            web.user_text(mut p.runtimes[h.ix], desired)
+        }
         // Verify that standard text inputs/textareas actually received the full value;
         // fall back to native set_value + composed input/change events if focus was stolen.
         if (tag == "input" || tag == "textarea") && !(ty is "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file") {
@@ -521,7 +557,12 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
                 let _ = web.fire_event(mut p.runtimes[h.ix], target, "input", true, false, true)
                 let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false)
             } else {
-                let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false)
+                if was_nonempty && desired == "" {
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "input", true, false, true)
+                }
+                if was_nonempty || desired != "" {
+                    let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false)
+                }
             }
         }
         p.close_heap(h)

@@ -491,11 +491,21 @@ priv fn area_covers(shape: str, coords: str, x: f32, y: f32) -> bool {
 /// Who hears of a pointer at a point: as `hit_test`, but text in a slot belongs to the slot, so that what
 /// is around the slot hears it too.
 pub fn pointer_hit(mut h: Host, x: f32, y: f32) -> base.NodeId {
-    let n = hit_test(mut h, x, y)
+    let list = hits_at(mut h, x, y)
+    let n = base.NO_NODE
+    let top_i = list.len()
+    while top_i > 0 {
+        top_i -= 1
+        if !hit_visible(h, list[top_i].box) { continue }
+        let at = h.view.tree.boxes[list[top_i].box].node
+        if at.is_none() { continue }
+        n = if h.doc.at(at).kind is .Element { at } else { h.doc.at(at).parent }
+        while n.is_some() && !(h.doc.at(n).kind is .Element) { n = h.doc.at(n).parent }
+        break
+    }
     let area = map_area(mut h, n, x, y)
     if area.is_some() { return area }
     if n.is_none() || h.doc.shadows == 0 || h.doc.at(n).shadow.is_none() { return n }
-    let list = hits_at(mut h, x, y)
     let i = list.len()
     while i > 0 {
         i -= 1

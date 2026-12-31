@@ -188,7 +188,8 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
     }
     for k in 0..i.req.headers.len() { add_header(mut out, i.req.headers[k]) }
     for h in i.config.headers {
-        if !client_reserved(net.lower(h.name), i.h2) { add_header(mut out, h, true) }
+        let low = net.lower(h.name)
+        if !client_reserved(low, i.h2) { add_header_lower(mut out, low, h, true) }
     }
     out
 }
@@ -197,7 +198,10 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
 priv fn client_reserved(name: str, h2: bool) -> bool { header_reserved(name) && name != "origin" && (name != "connection" || h2) }
 
 priv fn add_header(mut out: Vec<net.Header>, h: net.Header, client: bool = false) {
-    let name = net.lower(h.name)
+    add_header_lower(mut out, net.lower(h.name), h, client)
+}
+
+priv fn add_header_lower(mut out: Vec<net.Header>, move name: str, h: net.Header, client: bool) {
     if !header_ok(h) || header_reserved(name) && !client || has_header(out, name) { return }
     if h.value.is_empty() && (name == "referer" || name == "origin" || name == "accept" || name == "user-agent") { return }
     out.push(net.Header { name: move name, value: net.own(h.value) })

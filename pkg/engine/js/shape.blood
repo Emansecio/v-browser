@@ -207,10 +207,16 @@ pub fn Runtime.shape_with(mut rt: Runtime, shape: u32, key: Key, flags: u32) -> 
 }
 
 priv fn copy_table(mut rt: Runtime, from: u32, count: u32) -> u32 {
-    let t = PropTable { props: Vec.with_capacity(count.to_u64() + 4), index: [], live: 0, marked: false }
+    let idx_cap: u64 = 0
+    if count > 8 {
+        idx_cap = 32
+        while count.to_u64() * 2 > idx_cap { idx_cap *= 2 }
+    }
+    let t = PropTable { props: Vec.with_capacity(count.to_u64() + 4), index: if idx_cap > 0 { Vec.filled(idx_cap, 0) } else { [] }, live: count, marked: false }
     for i in 0u32..count {
         let p = rt.tables[from].props[i]
-        push_prop(mut t, p)
+        t.props.push(p)
+        if idx_cap > 0 && p.key != 0 { index_prop(mut t, p.key, i) }
     }
     rt.tables.push(move t)
     charge_metadata(mut rt, count.to_u64() * 16 + 80)

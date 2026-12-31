@@ -4,8 +4,12 @@
 namespace net
 
 priv fn reusable_policy(a:Config,b:Config) -> bool {
+    reusable_policy_with(a,b,[])
+}
+
+priv fn reusable_policy_with(a:Config,b:Config,env_ca:[str]) -> bool {
     !a.insecure && !b.insecure && a.proxy.is_none() && b.proxy.is_none() && !a.split_proxy && !b.split_proxy &&
-    a.ca_files.is_empty() && b.ca_files.is_empty() && a.headers.is_empty() && b.headers.is_empty() &&
+    a.ca_files == env_ca && b.ca_files == env_ca && a.headers.is_empty() && b.headers.is_empty() &&
     a.allow_private == b.allow_private && a.allow_file == b.allow_file && a.http2 == b.http2 &&
     a.user_agent == b.user_agent && a.accept_language == b.accept_language &&
     a.referer_policy == b.referer_policy && a.partition_storage == b.partition_storage &&
@@ -17,7 +21,7 @@ priv fn reusable_policy(a:Config,b:Config) -> bool {
 /// could generate a page event may survive. In particular do not carry a
 /// connecting socket, WebSocket, proxy tunnel or partially read HTTP body.
 priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
-    let policy_ok = reusable_policy(io.config,io.config) && io.groups.len() < 512
+    let policy_ok = reusable_policy_with(io.config,io.config,io.env_ca_files) && io.groups.len() < 512
     let save_session = ticket != 0 && policy_ok
     // Keep clean idle keep-alive sockets and DNS entries across stateless serve turns
     // when the network policy is standard and reusable; cookies (io.jar) and HTTP cache
@@ -61,7 +65,11 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
 
 priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
     needs { std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Fs } {
-    let same_policy = reusable_policy(io.config,config)
+    // Worker CA env vars are captured once before fork; merge before policy comparison.
+    for ca in io.env_ca_files {
+        if !config.ca_files.contains(ca) { config.ca_files.push(ca.clone()) }
+    }
+    let same_policy = reusable_policy_with(io.config,config,io.env_ca_files)
     let hit = previous != 0 && previous == io.parked && same_policy
     if !same_policy {
         for i in 0..io.conns.len_linear() {

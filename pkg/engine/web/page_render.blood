@@ -760,11 +760,16 @@ priv fn bands_once(mut h: Host, clip: base.Rect, backdrop: base.Color) -> raster
     let stride = w.to_u64() * 4
     let px: Vec<u8> = Vec.with_capacity((stride + 1) * rows.to_u64())
     let band = std.num.min(16_777_216u32 / w, 65536)
+    let .Some(scene) = paint.build_scene(h.view.tree, h.doc, h.view.styles) else {
+        let c = raster.Canvas.new(w, rows)
+        c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: w.to_f32(), h: rows.to_f32() }, backdrop)
+        return c.finish()
+    }
     let start: u32 = 0
     while start < rows {
         let n = std.num.min(rows - start, band)
         let r = base.Rect { x: clip.x, y: clip.y + start.to_f32() / scale, w: clip.w, h: n.to_f32() / scale }
-        let part = paint.render_with(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, screen_paint(r,scale,backdrop,h.o.print,h.o.lcd_text))
+        let part = paint.render_with_scene(mut h.paint_cache, scene, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, screen_paint(r,scale,backdrop,h.o.print,h.o.lcd_text))
         if part.w != w || part.h != n { return raster.Bitmap { w: 0, h: 0, px: [] } }
         px.append_copy(part.px)
         start += n

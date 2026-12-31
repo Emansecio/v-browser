@@ -46,7 +46,7 @@ priv const PH_FLOATS: u8 = 2
 priv const PH_FORE: u8 = 4
 priv const PH_OUTLINES: u8 = 8
 
-priv struct Scene {
+pub struct Scene {
     spatial: Map<u32,Spatial> = Map.new()
     projections: Map<u32,Projection> = Map.new()
     override_of: Vec<u32> = []

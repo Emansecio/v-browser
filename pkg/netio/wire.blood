@@ -313,20 +313,21 @@ priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys
                 io.conns[c].chunks = ch
                 match fed {
                     .Err(e) => {
-                        if j != NONE && !out.is_empty() { io.job_body(j, out) }
+                        if j != NONE && !out.is_empty() { io.job_body_owned(j, move out) }
                         if io.conns[c].live && io.conns[c].gen == gen { io.conn_fail(ci, .Protocol, e.why) }
                         return
                     }
                     .Ok(n) => {
                         at += n
+                        let out_len = out.len()
                         if j != NONE {
                             let i = j.to_u64()
-                            io.jobs[i].encoded = io.jobs[i].encoded.saturating_add(n.saturating_sub(out.len()))
+                            io.jobs[i].encoded = io.jobs[i].encoded.saturating_add(n.saturating_sub(out_len))
                         }
-                        if j != NONE && !out.is_empty() { io.job_body(j, out, !ch.done()) }
+                        if j != NONE && out_len > 0 { io.job_body_owned(j, move out, !ch.done()) }
                         if !io.conns[c].live || io.conns[c].gen != gen { return }
                         if j == NONE {
-                            io.conns[c].draining += out.len()
+                            io.conns[c].draining += out_len
                             if io.conns[c].draining > DRAIN_MAX { io.conn_shut(ci, true); return }
                         }
                         if ch.done() { io.h1_done(ci) }
@@ -421,7 +422,7 @@ priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.By
             let j = io.h2_job(c, stream)
             if j == NONE { return }
             let defer_flush = end || more_rx
-            io.job_body(j, bytes, !defer_flush)
+            io.job_body_owned(j, move bytes, !defer_flush)
             if !end && more_rx && !to_flush.contains(j) { to_flush.push(j) }
             // The body may have been too large, and the job gone.
             if io.conns[c].live && end && io.h2_job(c, stream) == j {
