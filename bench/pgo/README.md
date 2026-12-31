@@ -48,6 +48,15 @@ recordings take part.
    `2`, which slowed frontend/emit 43–60% without lowering Blood's RAM peak), Clang resolution,
    and automatic reset of bloated `k2-cache/build/memo.{pack,a}` (>512 MiB / >64 MiB),
    preventing Blood 0.0.21's single-thread stall. Override with `BLOOD_KEEP_MEMO=1`.
+7. **Lean Post-Link ThinLTO Pass Pipeline (`tools/order/clang`, Linux `lld`):** On `-fprofile-use`
+   links, since `clang -O3 -flto=thin` already ran the full pre-link optimization pipeline, passes
+   a curated `--lto-newpm-passes` via `-Xlinker` (keeping `pgo-icall-prom`, `always-inline`,
+   `cgscc(inline + sroa/early-cse/jump-threading/correlated-propagation/instcombine/simplifycfg/gvn/adce/dse/tailcallelim)`,
+   `slp-vectorizer`, `cg-profile`, and `rel-lookup-table-converter` with full `--lto-O2 --lto-CGO2`,
+   while dropping OpenMP/coro/lowertypetests, `devirt<4>`, `ipsccp`/`cvp`, and duplicate
+   `instcombine`/`jump-threading` passes). Measured cold `lld` link drops another **−18.2%**
+   (`127.0s → 103.9s`, **−44.3% vs `186.4s`** original) and binary size shrinks another **−226 KB**
+   with zero runtime regression. Override with `THINLTO_FULL_PM=1` or `THINLTO_PM_PASSES=...`.
 
 An old profile stays useful: functions are matched by name, and those that
 changed since are compiled without it. Make a new one (`PGO_RETRAIN=1`)

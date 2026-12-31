@@ -108,11 +108,11 @@ PY
 
 compute_build_fingerprint() {
   local t_hash=$1 prof_path=$2
-  python3 - "$t_hash" "$prof_path" "${ORDER_LIST:-$PWD/tools/order/functions.txt}" "$BLOOD_CPU" "$ORDER_CLANG" "${THINLTO_IMPORT_LIMIT:-10}" "${THINLTO_IMPORT_HOT_MULT:-40}" <<'PY'
+  python3 - "$t_hash" "$prof_path" "${ORDER_LIST:-$PWD/tools/order/functions.txt}" "$BLOOD_CPU" "$ORDER_CLANG" "${THINLTO_IMPORT_LIMIT:-10}" "${THINLTO_IMPORT_HOT_MULT:-40}" "${THINLTO_FULL_PM:-0}" "${THINLTO_PM_PASSES:-}" <<'PY'
 import hashlib, pathlib, sys
-t_hash, prof_p, order_p, cpu, cc, imp_lim, imp_hot = sys.argv[1:8]
+t_hash, prof_p, order_p, cpu, cc, imp_lim, imp_hot, full_pm, pm_passes = sys.argv[1:10]
 h = hashlib.sha256()
-h.update(f"pgo-out-v2\0{t_hash}\0{cpu}\0{cc}\0{imp_lim}\0{imp_hot}\0".encode())
+h.update(f"pgo-out-v3\0{t_hash}\0{cpu}\0{cc}\0{imp_lim}\0{imp_hot}\0{full_pm}\0{pm_passes}\0".encode())
 for p_str in (prof_p, order_p):
     p = pathlib.Path(p_str)
     if p.is_file():

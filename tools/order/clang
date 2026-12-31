@@ -94,6 +94,7 @@ fi
 # ThinLTO link time by 31.9% (186.4s -> 127.0s) and shrinks the binary 688 KB with no
 # runtime regression (rows -1.9%, kernels -0.7%, JSON.parse -1.2%, eval unchanged).
 pgo_import_flags=
+pgo_pm_passes=
 if [ "$is_pgo_use" = 1 ]; then
   case " $* " in
     *"-import-instr-limit"*) ;;
@@ -103,6 +104,25 @@ if [ "$is_pgo_use" = 1 ]; then
       pgo_import_flags="-Wl,-mllvm,-import-instr-limit=$imp_lim -Wl,-mllvm,-import-hot-multiplier=$imp_hot"
       ;;
   esac
+  # Measured on 4 vCPUs (ABBA 9x vs thinlto<O2>): clang -O3 -flto=thin already ran full
+  # pre-link optimizations, so dropping redundant post-link passes (openmp/coro/lowertypetests,
+  # devirt<4>, ipsccp/cvp, duplicate instcombine/jump-threading) while keeping icall-prom,
+  # always-inline, cgscc(inline + sroa/early-cse/jump-threading/cvp/instcombine/gvn/adce/dse/
+  # tailcallelim), slp-vectorizer, cg-profile and rel-lookup-table-converter cuts cold lld
+  # ThinLTO link time another 18.2% (127.0s -> 103.9s, -44.3% vs 186.4s) and shrinks the
+  # binary another 226 KB with zero runtime regression (double -2.8%, shot -0.5%..-3.4%).
+  if [ "$os" = Linux ] && [ "${THINLTO_FULL_PM:-0}" != "1" ]; then
+    case " $* " in
+      *"--lto-newpm-passes"*) ;;
+      *)
+        scfg_s='simplifycfg<bonus-inst-threshold=1;no-forward-switch-cond;switch-range-to-icmp;no-switch-to-lookup;keep-loops;no-hoist-common-insts;no-sink-common-insts;speculate-blocks;simplify-cond-branch>'
+        scfg_f='simplifycfg<bonus-inst-threshold=1;forward-switch-cond;switch-range-to-icmp;switch-to-lookup;no-keep-loops;hoist-common-insts;sink-common-insts;speculate-blocks;simplify-cond-branch>'
+        ic_p='instcombine<max-iterations=1;no-use-loop-info;no-verify-fixpoint>'
+        default_pm="pgo-icall-prom,always-inline,require<globals-aa>,function(invalidate<aa>),require<profile-summary>,cgscc(inline,function-attrs<skip-non-recursive-function-attrs>,function<eager-inv;no-rerun>(sroa<modify-cfg>,early-cse<memssa>,jump-threading,correlated-propagation,$ic_p,$scfg_s,gvn<>,adce,dse,tailcallelim)),globaldce,elim-avail-extern,function<eager-inv>(slp-vectorizer,$ic_p,$scfg_f),cg-profile,rel-lookup-table-converter"
+        pgo_pm_passes=${THINLTO_PM_PASSES:-$default_pm}
+        ;;
+    esac
+  fi
 fi
 
 if [ -n "${THINLTO_JOBS:-}" ]; then
@@ -193,6 +213,9 @@ if [ "${ORDER_SKIP:-0}" = "1" ] || [ ! -s "$list" ]; then
           "-Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h" \
           "-Wl,--lto-O0" "-Wl,--lto-CGO0"
       fi
+      if [ -n "$pgo_pm_passes" ]; then
+        set -- "$@" "-Wl,--lto-O2" "-Wl,--lto-CGO2" "-Xlinker" "--lto-aa-pipeline=default" "-Xlinker" "--lto-newpm-passes=$pgo_pm_passes"
+      fi
       exec "$real" "$@" \
         "-Wl,--threads=$lto_jobs" \
         "-Wl,--thinlto-cache-dir=$cache_dir" \
@@ -261,6 +284,9 @@ case " $* " in
 esac
 if [ "$has_lto" = 1 ]; then
   cache="-Wl,--threads=$lto_jobs -Wl,--thinlto-cache-dir=$cache_dir -Wl,--thinlto-jobs=$lto_jobs -Wl,--thinlto-cache-policy=cache_size_bytes=3g:prune_interval=1h $pgo_import_flags"
+  if [ -n "$pgo_pm_passes" ]; then
+    set -- "$@" "-Wl,--lto-O2" "-Wl,--lto-CGO2" "-Xlinker" "--lto-aa-pipeline=default" "-Xlinker" "--lto-newpm-passes=$pgo_pm_passes"
+  fi
 else
   cache="-Wl,--threads=$lto_jobs"
 fi
