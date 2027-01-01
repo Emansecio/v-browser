@@ -29,7 +29,7 @@ priv fn bidi_message(mut f: Front, i: u64, body: [u8]) needs { std.sys.Host, std
 }
 
 priv fn bidi_command(mut f: Front, i: u64, id: i64, op: str, v: std.json.Value) -> Option<str> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { DriverError } {
-    if op == "session.status" { return .Some("{\"ready\":${f.peers[i].driver == ""},\"message\":\"blood-browser\"}") }
+    if op == "session.status" { return .Some("{\"ready\":${f.peers[i].driver == ""},\"message\":\"Chrome is ready\"}") }
     if op == "session.new" {
         if f.peers[i].driver != "" { fail wd_error("session not created", "Already connected") }
         if f.calls.len() >= MAX_CALLS { fail wd_error("session not created","Command limit") }

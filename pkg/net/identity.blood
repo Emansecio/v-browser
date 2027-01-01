@@ -1,16 +1,63 @@
 /// Shared by request headers, CDP and navigator. Use the frozen desktop
 /// compatibility strings even on ARM; don't probe the CPU from page code.
 ///
-/// The string names this browser, at the end. What stands before it is what sites read to choose between their
-/// current scripts and the ones for browsers of ten years ago; without a `Chrome/` version many give the old
-/// ones or none. The client hints (`Sec-CH-UA`, `navigator.userAgentData`) say `blood-browser` and nothing else.
+/// The strings name Chrome, at the version of the current stable release (bump `CHROME_*` with each
+/// stable; Chrome for Testing's `last-known-good-versions.json` has the number). Sites read the
+/// `Chrome/` version to choose between their current scripts and the ones for browsers of ten years
+/// ago; without a `Chrome/` version many give the old ones or none. The client hints (`Sec-CH-UA`,
+/// `navigator.userAgentData`) say the same, down to the GREASE brand Chrome derives from its major
+/// version, and no surface carries a name of this browser.
 namespace net
+
+pub const CHROME_MAJOR: u16 = 159
+pub const CHROME_FULL_VERSION: str = "159.0.8154.113"
+/// The V8 and blink revisions of that release, for CDP's `Browser.getVersion` and `/json/version`.
+pub const CHROME_V8_VERSION: str = "15.9.128.73"
+pub const CHROME_REVISION: str = "d5259508ce2741a8a95a777bc5322901f84ffbf2"
 
 pub const DEFAULT_PLATFORM: str = if std.os.target() is .MacOs { "MacIntel" } else { "Linux x86_64" }
 pub const DEFAULT_UA_PLATFORM: str = if std.os.target() is .MacOs { "macOS" } else { "Linux" }
 pub const DEFAULT_CH_PLATFORM: str = if std.os.target() is .MacOs { "\"macOS\"" } else { "\"Linux\"" }
+/// `getHighEntropyValues`: the kernel version Chrome reports for the platform, and the ISA.
+pub const DEFAULT_UA_PLATFORM_VERSION: str = if std.os.target() is .MacOs { "27.0.1" } else { "6.8.0" }
+pub const DEFAULT_UA_ARCHITECTURE: str = if std.os.target() is .MacOs { "arm" } else { "x86" }
+pub const DEFAULT_VENDOR: str = "Google Inc."
 pub const DEFAULT_USER_AGENT: str = if std.os.target() is .MacOs {
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 blood-browser/0.1"
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 } else {
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 blood-browser/0.1"
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 }
+
+/// Chromium's GREASE brand: two of these characters, picked by the major version, inside "Not" and "A...Brand".
+priv const GREASE_CHARS: [str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"]
+priv const GREASE_VERSIONS: [str; 3] = ["8", "99", "24"]
+
+pub fn grease_brand(major: u16) -> str {
+    let first = GREASE_CHARS[(major % 11).to_u64()]
+    let second = GREASE_CHARS[((major + 1) % 11).to_u64()]
+    "Not${first}A${second}Brand"
+}
+
+pub fn grease_version(major: u16) -> str { GREASE_VERSIONS[(major % 3).to_u64()] }
+
+/// The brands in Chrome's order: the product, its GREASE brand, Chromium.
+pub fn brand_list(major: u16, full: bool) -> Vec<(str, str)> {
+    let product = if full { CHROME_FULL_VERSION } else { "$major" }
+    let grease = if full { "${grease_version(major)}.0.0.0" } else { grease_version(major) }
+    [("Google Chrome", product.clone()), (grease_brand(major), grease), ("Chromium", product)]
+}
+
+priv fn quoted(entries: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if i > 0 { out.push(", ") }
+        out.push("\"${e.0}\";v=\"${e.1}\"")
+    }
+    out
+}
+
+/// `Sec-CH-UA` for the current Chrome.
+pub fn sec_ch_ua() -> str { quoted(brand_list(CHROME_MAJOR, false)) }
+/// `Sec-CH-UA-Full-Version-List` for the current Chrome.
+pub fn sec_ch_ua_full_version_list() -> str { quoted(brand_list(CHROME_MAJOR, true)) }

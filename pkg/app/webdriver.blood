@@ -122,6 +122,7 @@ priv fn driver_config(args: [str], secret: str) -> CdpConfig fails { ApiError } 
     }
     let cfg = cdp_config(a, secret)?
     cfg.webdriver = true
+    cfg.page.webdriver = true
     cfg.driver_base = prefix
     cfg.max_sessions = std.num.min(sessions,cfg.max_clients)
     if cfg.max_clients == 0 { fail bad("--max-clients must be positive") }
@@ -336,7 +337,7 @@ priv fn driver_frame(mut f: Front, t: u64, body: [u8]) needs { std.sys.Host, std
 
 priv fn classic(mut f: Front, i: u64, method: str, path: str, v: std.json.Value, host: str) -> Option<str> needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } fails { DriverError } {
     let op = "$method $path"
-    if op == "GET /status" { return .Some("{\"ready\":${f.drivers.len() < f.cfg.max_sessions},\"message\":\"blood-browser\"}") }
+    if op == "GET /status" { return .Some("{\"ready\":${f.drivers.len() < f.cfg.max_sessions},\"message\":\"Chrome is ready\"}") }
     if op == "GET /shutdown" && f.cfg.standalone { f.quit = true; return .Some("null") }
     if op == "POST /session" { return .Some(driver_new(mut f, j_at(v, "capabilities"), false, host)?) }
     let parts = path.split("/")

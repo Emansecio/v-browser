@@ -147,7 +147,7 @@ priv fn tracing_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, 
             if c.trace.stream {
                 c.next_stream += 1
                 let name = "${c.next_stream}"
-                c.streams.insert(name.clone(), std.bytes.of_str("{\"traceEvents\":[$body],\"metadata\":{\"product\":\"blood-browser $VERSION\",\"trace-config\":${q(c.trace.config)}}}"))
+                c.streams.insert(name.clone(), std.bytes.of_str("{\"traceEvents\":[$body],\"metadata\":{\"product\":\"$CDP_PRODUCT\",\"trace-config\":${q(c.trace.config)}}}"))
                 c.emit_to(to, "Tracing.tracingComplete", "{\"dataLossOccurred\":false,\"stream\":\"$name\",\"traceFormat\":\"json\",\"streamCompression\":\"none\"}")
             } else {
                 c.emit_to(to, "Tracing.dataCollected", "{\"value\":[$body]}")

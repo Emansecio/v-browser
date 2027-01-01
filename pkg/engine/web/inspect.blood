@@ -123,8 +123,11 @@ pub linear struct Tools {
     pub frame_names: Map<u32, str> = Map.new()
     /// A phone or tablet.
     pub mobile: bool = false
-    /// What `navigator.webdriver` and `hardwareConcurrency` say.
+    /// Whether `hardwareConcurrency` reports `cores` rather than the machine.
     pub automated: bool = true
+    /// What `navigator.webdriver` says. Only the WebDriver server turns it on: a browser driven over CDP or MCP
+    /// without `--enable-automation` says false, and so does Chrome.
+    pub webdriver: bool = false
     pub cores: u64 = 8
     /// `document.cookie` is empty and keeps nothing.
     pub no_cookies: bool = false
