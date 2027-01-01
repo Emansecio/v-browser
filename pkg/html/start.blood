@@ -257,21 +257,25 @@ priv fn start_template(mut p: Parser, mut doc: dom.Document) {
     p.templates.push(.InTemplate)
     let host = top(p)
     let host_is_root = p.open.len() == 1
-    let mode = ""
+    let mode: u8 = 0
     for i in 0..p.attrs.len() {
-        if p.attrs[i].name == base.atom.SHADOWROOTMODE { mode = lowered(p.attrs[i].value) }
+        if p.attrs[i].name == base.atom.SHADOWROOTMODE {
+            if std.text.eq_ignore_ascii_case(p.attrs[i].value, "open") { mode = 1 }
+            else if std.text.eq_ignore_ascii_case(p.attrs[i].value, "closed") { mode = 2 }
+            else { mode = 0 }
+        }
     }
-    if (mode == "open" || mode == "closed") && p.o.shadow_roots && !host_is_root && doc.nodes[host.node.ix].shadow.is_none()
+    if mode != 0 && p.o.shadow_roots && !host_is_root && doc.nodes[host.node.ix].shadow.is_none()
         && may_host_shadow(doc, host) {
         let flags = dom.F_SHADOW_DECLARATIVE
-        if mode == "closed" { flags = flags | dom.F_SHADOW_CLOSED }
+        if mode == 2 { flags = flags | dom.F_SHADOW_CLOSED }
         for i in 0..p.attrs.len() {
             let a = p.attrs[i].name
             if a == base.atom.SHADOWROOTDELEGATESFOCUS { flags = flags | dom.F_SHADOW_DELEGATES_FOCUS }
             if a == base.atom.SHADOWROOTSERIALIZABLE { flags = flags | dom.F_SHADOW_SERIALIZABLE }
             if doc.atoms.text(a) == "shadowrootcustomelementregistry" { flags |= dom.F_NULL_REGISTRY | dom.F_REGISTRY_MARK }
             if a == base.atom.SHADOWROOTCLONABLE { flags = flags | dom.F_SHADOW_CLONABLE }
-            if a == base.atom.SHADOWROOTSLOTASSIGNMENT && lowered(p.attrs[i].value) == "manual" {
+            if a == base.atom.SHADOWROOTSLOTASSIGNMENT && std.text.eq_ignore_ascii_case(p.attrs[i].value, "manual") {
                 flags = flags | dom.F_SHADOW_MANUAL_SLOTS
             }
         }
@@ -313,7 +317,7 @@ priv fn merge_attrs(mut p: Parser, mut doc: dom.Document, n: base.NodeId) {
 
 priv fn attr_is(p: Parser, name: base.Atom, want: str) -> bool {
     for i in 0..p.attrs.len() {
-        if p.attrs[i].name == name { return lowered(p.attrs[i].value) == want }
+        if p.attrs[i].name == name { return std.text.eq_ignore_ascii_case(p.attrs[i].value, want) }
     }
     false
 }

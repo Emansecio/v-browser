@@ -60,15 +60,17 @@ priv fn table_parts(c:Ctx,b:u32) -> Table {
         }
         at = c.t.boxes[at].next
     }
-    for r in body_rows { t.rows.push(r) }
-    for r in foot_rows { t.rows.push(r) }
+    if t.rows.is_empty() { t.rows = move body_rows } else { for r in body_rows { t.rows.push(r) } }
+    if t.rows.is_empty() { t.rows = move foot_rows } else { for r in foot_rows { t.rows.push(r) } }
+    t.cells.reserve(t.rows.len())
     let busy:Vec<u32> = []
     let end:u32 = 0
     for i in 0..t.rows.len().to_u32() {
         let r = t.rows[i]
         if i >= end {
+            let rp = c.t.boxes[r].parent
             end = i + 1
-            while end < t.rows.len() && c.t.boxes[t.rows[end]].parent == c.t.boxes[r].parent { end += 1 }
+            while end < t.rows.len() && c.t.boxes[t.rows[end]].parent == rp { end += 1 }
         }
         let x = c.t.boxes[r].first
         let col:u32 = 0
@@ -151,7 +153,7 @@ pub fn Ctx.table_intrinsic(mut c:Ctx,b:u32) -> (f32,f32) {
     // Intrinsic measurement often immediately precedes layout. For
     // definite or auto cell tracks neither slot assignment nor column
     // contributions change with the containing width.
-    if t.independent && t.columns.is_empty() && !t.cells.is_empty() {
+    if !t.cells.is_empty() {
         c.measured_tables.insert(b,move t)
     }
     (lo,fmax(hi,lo))
@@ -182,22 +184,48 @@ priv fn captions(mut c:Ctx,t:Table,b:u32,w:f32,top:f32,bottom:bool) -> f32 {
 /// Reuse plain_line for a single fitting run and cache as for layout_box.
 priv fn natural_cell(mut c:Ctx,b:u32,w:f32,cw:f32,ch:f32) -> bool {
     if c.w[b].measure != NONE || !c.has(b,W_INLINE) || c.has(b,W_BUTTON) { return false }
-    let l = c.st(b)
+    let l: view LStyle = c.st(b)
     if l.trim != 0 || l.pct_edges || !(l.height is .Auto) || !(l.min_height is .Auto) || !(l.max_height is .None) ||
         l.aspect > 0.0 || l.contain & 17 != 0 || !(c.tx(b).mode is .HorizontalTb) { return false }
     let q = c.ifcs[c.w[b].ifc]
-    if q.to - q.from != 1 || c.items[q.from].box != c.t.boxes[b].first { return false }
+    let span = q.to - q.from
+    if (span != 1 && span != 3) || c.items[q.from].box != c.t.boxes[b].first { return false }
     let top = c.top_edge(b)
     let f = Bfc { y:top }
     let k = Cont { b,bx:0.0,x:c.left_edge(b),w:fmax(w - c.bp_x(b),0.0),ph:std.f32.NAN,resolved:true,top:0.0 }
     if !plain_line(mut c,mut f,mut k,q) { return false }
     c.t.boxes[b].w = w
-    c.settle(b,0.0,0.0)
+    let li = c.t.boxes[b].lines_from
+    let line: view Line = c.t.lines[li]
+    let base = line.y + line.baseline
+    for j in line.from..line.to {
+        let fr: view Frag = c.t.frags[j]
+        let fb = fr.box
+        c.t.boxes[fb].x = fr.x
+        c.t.boxes[fb].y = fr.y
+        c.t.boxes[fb].w = fr.w
+        c.t.boxes[fb].h = fr.h
+        c.t.boxes[fb].origin = b
+    }
+    c.t.boxes[b].baseline = base
+    c.t.boxes[b].last_baseline = base
     let bp = c.bp_y(b)
     let content = (fmax(f.y,top) - top) + bp
     let out = within(content,(bp,std.f32.INFINITY))
     c.t.boxes[b].h = out
     remember(mut c,b,Cached { w,h:std.f32.NAN,cw,ch,def:false,out,content })
+    true
+}
+
+priv fn empty_cell(mut c:Ctx,b:u32,w:f32) -> bool {
+    if c.w[b].measure != NONE || c.t.boxes[b].first != NONE || c.has(b,W_BUTTON) { return false }
+    let l: view LStyle = c.st(b)
+    if l.trim != 0 || l.pct_edges || !(l.height is .Auto) || !(l.min_height is .Auto) || !(l.max_height is .None) ||
+        l.aspect > 0.0 || l.contain & 17 != 0 || !(c.tx(b).mode is .HorizontalTb) { return false }
+    c.t.boxes[b].w = w
+    c.t.boxes[b].h = c.bp_y(b)
+    c.t.boxes[b].baseline = std.f32.NAN
+    c.t.boxes[b].last_baseline = std.f32.NAN
     true
 }
 
@@ -331,43 +359,53 @@ pub fn Ctx.layout_table(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,floor:f32) -> f32 {
         rows[i].size = or_else(c.dim(d,std.f32.NAN),0.0)
         rows[i].fixed = set_height(c,d)
     }
+    let has_rowspan = false
     for a in mut t.cells {
         let x = a.b
         a.width = span_size(t.max,a.col,a.cols)
-        if fixed || !natural_cell(mut c,x,a.width,w,std.f32.NAN) {
+        if !fixed {
+            if !empty_cell(mut c,x,a.width) && !natural_cell(mut c,x,a.width,w,std.f32.NAN) {
+                c.layout_box(x,a.width,std.f32.NAN,false,w,std.f32.NAN)
+            }
+        } else {
             c.layout_box(x,a.width,std.f32.NAN,false,w,std.f32.NAN)
         }
         a.height = c.t.boxes[x].h
+        let xl: view LStyle = c.st(x)
         // The cell's own height is room to align in, not content.
-        a.content = if c.st(x).height is .Auto || c.w[x].measure == NONE { a.height } else { c.measures[c.w[x].measure].content }
+        a.content = if xl.height is .Auto || c.w[x].measure == NONE { a.height } else { c.measures[c.w[x].measure].content }
         if a.rows == 1 {
             let i = a.row
-            shares[i] = fmax(shares[i],height_share(c.st(x).height))
-            if set_height(c,c.st(x).height) { rows[i].fixed = true }
+            shares[i] = fmax(shares[i],height_share(xl.height))
+            if set_height(c,xl.height) { rows[i].fixed = true }
             let edge = c.t.boxes[x].padding.b + c.t.boxes[x].border.b
             fallback[i] = fmax(fallback[i],a.height - edge)
-            if c.st(x).valign is .Baseline {
+            if xl.valign is .Baseline {
                 // Without a line the cell stands on its lower edge, its own height included.
                 let base = or_else(c.t.boxes[x].baseline,a.height)
                 baseline[i] = fmax(or_else(baseline[i],0.0),base)
                 descent[i] = fmax(descent[i],a.content - base)
             }
             rows[i].size = fmax(rows[i].size,fmax(a.height,or_else(baseline[i],0.0) + descent[i]))
+        } else {
+            has_rowspan = true
         }
     }
-    let starts:Vec<bool> = Vec.filled(t.rows.len(),false)
-    let spans:Vec<(u64,u64)> = []
-    for i in 0..t.cells.len() {
-        let a = t.cells[i]
-        if a.rows == 1 { continue }
-        starts[a.row] = true
-        spans.push(((a.rows.to_u64() << 32) | a.row.to_u64(),i))
-    }
-    // Short spans before long ones, so that a long one finds what its rows already have.
-    spans.sort_by_key { x => x.0 }
-    for x in spans {
-        let a = t.cells[x.1]
-        span_rows(mut rows,a.row.to_u64(),(a.row + a.rows).to_u64(),t.vertical,a.height,starts)
+    if has_rowspan {
+        let starts:Vec<bool> = Vec.filled(t.rows.len(),false)
+        let spans:Vec<(u64,u64)> = []
+        for i in 0..t.cells.len() {
+            let a = t.cells[i]
+            if a.rows == 1 { continue }
+            starts[a.row] = true
+            spans.push(((a.rows.to_u64() << 32) | a.row.to_u64(),i))
+        }
+        // Short spans before long ones, so that a long one finds what its rows already have.
+        spans.sort_by_key { x => x.0 }
+        for x in spans {
+            let a = t.cells[x.1]
+            span_rows(mut rows,a.row.to_u64(),(a.row + a.rows).to_u64(),t.vertical,a.height,starts)
+        }
     }
     // A height that a flex or grid container gives covers the captions too;
     // one from the page's own style is the grid's alone.
@@ -406,20 +444,24 @@ pub fn Ctx.layout_table(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,floor:f32) -> f32 {
         for g in groups { grow_rows(mut rows,shares,g.i,g.end,g.size - (g.end - g.i - 1).to_f32() * t.vertical,g.size) }
     }
     let group = NONE
+    let group_parents:Vec<u32> = []
     let base = std.f32.NAN
+    let left_start = c.left_edge(b) + t.gap
+    let row_w = fmax(w - 2.0 * t.gap,0.0)
     for i in 0..rows.len() {
         let r = t.rows[i]
         let p = c.t.boxes[r].parent
         let dy = y
-        let dx = c.left_edge(b) + t.gap
+        let dx = left_start
         if c.tx(r).collapsed { rows[i].size = 0.0 }
         rows[i].pos = y
         if p != b {
             if p != group {
                 group = p
+                if c.t.boxes[p].first == r { group_parents.push(p) }
                 c.t.boxes[p].x = dx
                 c.t.boxes[p].y = y
-                c.t.boxes[p].w = fmax(w - 2.0 * t.gap,0.0)
+                c.t.boxes[p].w = row_w
             }
             dy -= c.t.boxes[p].y
             dx = 0.0
@@ -429,18 +471,22 @@ pub fn Ctx.layout_table(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,floor:f32) -> f32 {
         c.set_relative(r,w,ph)
         c.t.boxes[r].x = dx + c.w[r].rx
         c.t.boxes[r].y = dy + c.w[r].ry
-        c.t.boxes[r].w = fmax(w - 2.0 * t.gap,0.0)
+        c.t.boxes[r].w = row_w
         c.t.boxes[r].h = rows[i].size
         c.t.boxes[r].baseline = baseline[i]
         if i == 0 { base = y + baseline[i] }
         y += rows[i].size + t.vertical
     }
+    let table_auto_h = c.st(b).height is .Auto
+    let table_rtl = c.tx(b).rtl
     for a in t.cells {
         let x = a.b
-        let height = span_size(rows,a.row,a.rows)
+        let height = if a.rows == 1 { rows[a.row].size } else { span_size(rows,a.row,a.rows) }
+        let xl: view LStyle = c.st(x)
         // Shares of the cell's height are known only now, and count only where the page gave one.
-        if (!(c.st(b).height is .Auto) || c.st(x).height is .Len(.Px(_))) && (height != a.height || !(c.st(x).height is .Auto)) && wants_height(c,x) {
+        if (!table_auto_h || xl.height is .Len(.Px(_))) && (height != a.height || !(xl.height is .Auto)) && wants_height(c,x) {
             c.layout_box(x,a.width,height,true,w,std.f32.NAN)
+            xl = c.st(x)
         }
         // The row already accounts for the specified cell height.
         // Align the natural contents within it, including percentage
@@ -448,18 +494,20 @@ pub fn Ctx.layout_table(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,floor:f32) -> f32 {
         let slot = c.w[x].measure
         let content = if slot == NONE { a.height } else { c.measures[slot].content }
         let free = fmax(height - content,0.0)
-        let offset = match c.st(x).valign {
+        let offset = match xl.valign {
             .Middle => free / 2.0
             .Bottom => free
             .Baseline => fmax(baseline[a.row] - or_else(c.t.boxes[x].baseline,fmax(a.height,content)),0.0)
             _ => 0.0
         }
-        c.shift_contents(x,0.0,offset)
-        if offset != 0.0 && c.has(x,W_INLINE) { c.inline_bounds(x) }
+        if offset != 0.0 {
+            c.shift_contents(x,0.0,offset)
+            if c.has(x,W_INLINE) { c.inline_bounds(x) }
+        }
         // A later solve must not shift these same fragments twice.
         if slot != NONE && (offset != 0.0 || height != a.height) { c.measures[slot].out = std.f32.NAN }
         c.t.boxes[x].h = height
-        c.t.boxes[x].x = if c.tx(b).rtl { w - t.max[a.col].pos - a.width - t.gap } else { t.max[a.col].pos - t.gap }
+        c.t.boxes[x].x = if table_rtl { w - t.max[a.col].pos - a.width - t.gap } else { t.max[a.col].pos - t.gap }
         c.set_relative(x,w,ph)
         c.t.boxes[x].x += c.w[x].rx
         c.t.boxes[x].y = c.w[x].ry
@@ -468,13 +516,10 @@ pub fn Ctx.layout_table(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,floor:f32) -> f32 {
         c.t.boxes[x].row_span = a.rows
         c.t.boxes[x].col_span = a.cols
     }
-    for r in t.rows {
-        let p = c.t.boxes[r].parent
-        if p != b && c.t.boxes[p].first == r {
-            c.set_relative(p,w,ph)
-            c.t.boxes[p].x += c.w[p].rx
-            c.t.boxes[p].y += c.w[p].ry
-        }
+    for p in group_parents {
+        c.set_relative(p,w,ph)
+        c.t.boxes[p].x += c.w[p].rx
+        c.t.boxes[p].y += c.w[p].ry
     }
     let left = c.left_edge(b) + t.gap
     let start = top + t.vertical

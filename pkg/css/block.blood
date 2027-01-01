@@ -373,11 +373,11 @@ priv fn expand(s: Src, p: u16, a: u32, z: u32) -> Option<Vec<Field>> {
         }
         .Font => {
             while i < z {
-                if parse_part(s, prop.FONT_SIZE, mut i, z) is .Some(sz) { out[4].v = sz.clone(); break }
+                if parse_part(s, prop.FONT_SIZE, mut i, z) is .Some(sz) { out[4].v = move sz; break }
                 let old = i
                 for j in 0..4 {
                     if !(out[j].v is .Global(_)) { continue }
-                    if parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = v.clone(); break }
+                    if parse_part(s, out[j].id, mut i, z) is .Some(v) { out[j].v = move v; break }
                 }
                 if old == i { return .None }
                 skip_ws(s, mut i, z)

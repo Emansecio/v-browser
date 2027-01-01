@@ -303,6 +303,7 @@ pub struct Ctx {
     pub ls_of: Vec<u32>
     /// Anonymous styles by `Styles.texts` index and display.
     pub anon: Map<(u32, u8), u32>
+    pub inline_anon: Vec<u32> = []
     pub ts: Vec<TStyle>
     pub exprs: css.Styles
     pub quirks: bool
@@ -486,6 +487,14 @@ pub fn Ctx.anon_style(mut c: Ctx, text: u32, style: u32, display: css.Display) -
         .TableRowGroup => 6
         .FlowRoot => 7
         _ => 0
+    }
+    if tag == 1 {
+        if text < c.inline_anon.len() && c.inline_anon[text] != NONE { return c.inline_anon[text] }
+        let at = c.ls.len().to_u32()
+        c.ls.push(LStyle { style, text, display })
+        while c.inline_anon.len() <= text { c.inline_anon.push(NONE) }
+        c.inline_anon[text] = at
+        return at
     }
     if c.anon.get_view((text, tag)) is .Some(i) { return i.to_owned() }
     let at = c.ls.len().to_u32()

@@ -131,13 +131,16 @@ pub fn select(mut rt: js.Runtime, root: base.NodeId, text: str, first: bool) -> 
         let one = select_one(mut rt, root, text)?
         return if one.is_none() { [] } else { [one] }
     }
-    if rt.host.dom.selectors.get_view(text).is_none() {
-        if try_uninterned_simple(rt.host.doc, text) is .Some((sk, sa)) {
-            if sa == base.NO_ATOM { return [] }
-            if sk is .Tag && !rt.host.doc.has_tag(sa) { return [] }
+    let c: u32 = match rt.host.dom.selectors.get_cloned(text) {
+        .Some(ix) => ix
+        .None => {
+            if try_uninterned_simple(rt.host.doc, text) is .Some((sk, sa)) {
+                if sa == base.NO_ATOM { return [] }
+                if sk is .Tag && !rt.host.doc.has_tag(sa) { return [] }
+            }
+            compile(mut rt, text)?
         }
     }
-    let c = compile(mut rt, text)?
     let k = rt.host.dom.compiled[c].simple
     let a = rt.host.dom.compiled[c].atom
     if k is .No {

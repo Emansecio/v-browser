@@ -231,7 +231,12 @@ priv fn lower_paint_opt(st: css.Styles, ix: u32, skip_populated: bool) -> Option
         }
     }
     if !needed { return .None }
-    let s = base.clone()
+    lower_paint_known(st, ix, auto_outline, skip_populated)
+}
+
+priv fn lower_paint_known(st: css.Styles, ix: u32, auto_outline: bool, skip_populated: bool) -> Option<css.ComputedStyle> {
+    if ix >= st.resolved.len() || ix >= st.pool.len() { return .None }
+    let s = st.pool[ix].clone()
     let c = st.texts[s.text].color
     let changed = auto_outline
     if auto_outline {

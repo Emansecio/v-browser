@@ -120,16 +120,17 @@ priv fn solve_tree(doc: dom.Document, parent: base.NodeId, styles: css.Styles, m
 /// the entire arena. The normal emitter overwrites the same fragment indices
 /// and widths if we discover a split, reorder, elision or discarded run.
 priv fn whole_runs(mut c:Ctx) -> bool {
-    if c.runs.len() != c.t.frags.len() || c.runs.len() < 64 { return false }
+    if c.runs.len() > c.t.frags.len() || c.runs.len() < 64 { return false }
     let next:u32 = 0
     for b in 0..c.t.boxes.len() {
-        let box = c.t.boxes[b]
-        if box.lines_from == box.lines_to { continue }
+        let bx: view LBox = c.t.boxes[b]
+        if bx.lines_from == bx.lines_to { continue }
         if c.st(b.to_u32()).ellipsis || c.w[b].clamp_at > 0 { return false }
-        for j in box.lines_from..box.lines_to {
+        for j in bx.lines_from..bx.lines_to {
             for i in c.t.lines[j].from..c.t.lines[j].to {
                 let k = c.cuts[i]
-                if k.run != next || k.run == NONE || k.g0 != 0 || k.space != 0.0 || k.hyphen ||
+                if k.run == NONE { continue }
+                if k.run != next || k.g0 != 0 || k.space != 0.0 || k.hyphen ||
                     k.g1 != c.runs[next].glyphs.len() { return false }
                 c.runs[next].width = c.t.frags[i].w
                 c.t.frags[i].run = next
@@ -177,7 +178,10 @@ priv fn emit_runs(mut c: Ctx, mut db: fonts.FontDb, retain:bool, mut loans:Vec<(
 }
 
 priv fn emit_box(mut c:Ctx,mut db:fonts.FontDb,b:u32,retain:bool,mut uses:Vec<u32>,mut loans:Vec<(u32,u32)>) {
-    for j in c.t.boxes[b].lines_from..c.t.boxes[b].lines_to {
+    let bx: view LBox = c.t.boxes[b]
+    if bx.lines_from == bx.lines_to { return }
+    let may_elide = c.st(b).ellipsis || c.w[b].clamp_at > 0
+    for j in bx.lines_from..bx.lines_to {
         for i in c.t.lines[j].from..c.t.lines[j].to {
             let k = c.cuts[i]
             if k.run == NONE { continue }
@@ -188,7 +192,7 @@ priv fn emit_box(mut c:Ctx,mut db:fonts.FontDb,b:u32,retain:bool,mut uses:Vec<u3
             let end = if r.rtl { n - k.g0 } else { k.g1 }
             let out = fonts.Run { face:r.face, size:r.size, rtl:r.rtl, synth_bold:r.synth_bold, synth_italic:r.synth_italic, glyphs:[] }
             if start == 0 && end == n && k.space == 0.0 && !k.hyphen {
-                if retain && (c.st(b).ellipsis || c.w[b].clamp_at > 0) {
+                if retain && may_elide {
                     // Elision modifies output glyphs, not the next pass's input.
                     out.glyphs = r.glyphs.clone()
                 } else {
@@ -221,7 +225,7 @@ priv fn emit_box(mut c:Ctx,mut db:fonts.FontDb,b:u32,retain:bool,mut uses:Vec<u3
             c.t.frags[i].run = c.t.runs.len().to_u32()
             c.t.runs.push(move out)
         }
-        if c.st(b).ellipsis || c.w[b].clamp_at > 0 {
+        if may_elide {
             elide(mut c,mut db,b,j)
         }
     }
@@ -448,12 +452,18 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         let p = c.t.boxes[b].origin
         if p != NONE { count[p] += 1 }
         let bd = c.t.boxes[b].scroll_edges()
-        c.t.boxes[b].scrolls_left = c.tx(b).rtl && c.tx(b).mode is .HorizontalTb
+        let rtl = c.tx(b).rtl
+        let horiz = c.tx(b).mode is .HorizontalTb
+        let bk = c.t.boxes[b].kind
+        let check_pad = b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
+            (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip))
+        c.t.boxes[b].scrolls_left = rtl && horiz
         c.t.boxes[b].scroll_w = fmax(0.0,c.t.boxes[b].w - bd.l - bd.r)
         c.t.boxes[b].scroll_h = fmax(0.0,c.t.boxes[b].h - bd.t - bd.b)
-        if !(c.t.boxes[b].kind is .Text | .Inline) { c.t.boxes[b].scroll_back = runs_back(c,b) }
-        if b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
-            (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip)) {
+        if !(bk is .Text | .Inline) && (b == 0 || rtl || !horiz || bk is .Flex) {
+            c.t.boxes[b].scroll_back = runs_back(c,b)
+        }
+        if check_pad {
             let begins = padded_extent(mut c,b)
             left[b] = begins.x
             top[b] = begins.y
@@ -467,31 +477,33 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         while b != 0 && b != NONE {
             let p = c.t.boxes[b].origin
             if p == NONE { break }
-            settle_overflow(mut c,b,left[b],top[b])
-            let x = c.t.boxes[b]
+            if c.t.boxes[b].scroll_back != 0 { settle_overflow(mut c,b,left[b],top[b]) }
+            let x: view LBox = c.t.boxes[b]
+            let bl: view LStyle = c.st(b)
             let w = x.w
             let h = x.h
             let l: f32 = 0.0
             let t: f32 = 0.0
-            if c.st(b).overflow_x is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
+            if bl.overflow_x is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
                 if x.scroll_back & 1 == 0 { w = fmax(w,x.scroll_w + x.border.l) }
                 l = fmax(0.0,left[b] - x.border.l)
             }
-            if c.st(b).overflow_y is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
+            if bl.overflow_y is .Visible || c.has(b,W_VIEWPORT_OVERFLOW) {
                 if x.scroll_back & 2 == 0 { h = fmax(h,x.scroll_h + x.border.t) }
                 t = fmax(0.0,top[b] - x.border.t)
             }
             // Spaces that collapse away at the end of a line have no box to scroll to.
             let nothing = x.kind is .Text && x.w <= 0.0
-            if !nothing && !c.has(b,W_GONE) && !(p == 0 && c.st(b).position is .Fixed) {
-                let bd = c.t.boxes[p].scroll_edges()
-                let back = c.t.boxes[p].scroll_back
+            if !nothing && !c.has(b,W_GONE) && !(p == 0 && bl.position is .Fixed) {
+                let px: view LBox = c.t.boxes[p]
+                let bd = px.scroll_edges()
+                let back = px.scroll_back
                 let right = x.x + w
                 let bottom = x.y + h
                 // Where it begins: before the padding edge it is overflow to the left or top.
                 let low_x = x.x - l
                 let low_y = x.y - t
-                if c.st(b).transformed && x.style < styles.pool.len() &&
+                if bl.transformed && x.style < styles.pool.len() &&
                     !(x.kind is .Text | .Inline | .Break | .WordBreak | .Marker) &&
                     !styles.pool[x.style].transform.is_empty() {
                     let s: view css.ComputedStyle = styles.pool[x.style]
@@ -527,7 +539,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
             count[p] = NONE
         }
     }
-    settle_overflow(mut c,0,left[0],top[0])
+    if c.t.boxes[0].scroll_back != 0 { settle_overflow(mut c,0,left[0],top[0]) }
     // The document scroll extent is in whole CSS pixels. Keep fractional
     // box geometry, but don't let paint ceil a second time at device scale.
     c.t.page = base.Size {
@@ -537,9 +549,11 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
 }
 /// All of a box's content has been seen: add what lies before its start, if that's the way it scrolls.
 priv fn settle_overflow(mut c: Ctx, b: u32, left: f32, top: f32) {
-    let x = c.t.boxes[b]
-    if x.scroll_back & 1 != 0 { c.t.boxes[b].scroll_w = x.client_width() + fmax(0.0,left) }
-    if x.scroll_back & 2 != 0 { c.t.boxes[b].scroll_h = fmax(0.0,x.h - x.border.t - x.border.b) + fmax(0.0,top) }
+    let back = c.t.boxes[b].scroll_back
+    let cw = if back & 1 != 0 { c.t.boxes[b].client_width() } else { 0.0 }
+    let ch = if back & 2 != 0 { fmax(0.0, c.t.boxes[b].h - c.t.boxes[b].border.t - c.t.boxes[b].border.b) } else { 0.0 }
+    if back & 1 != 0 { c.t.boxes[b].scroll_w = cw + fmax(0.0,left) }
+    if back & 2 != 0 { c.t.boxes[b].scroll_h = ch + fmax(0.0,top) }
 }
 
 /// Elision is paint-only. Keep the text, original fragment rectangles and scrollable

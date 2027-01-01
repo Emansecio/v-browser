@@ -1141,14 +1141,20 @@ pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bo
     if grows { height = fmax(height,fmin(used,hi)) }
     grid_positioned(mut c,b,g,w,height)
     let baseline = std.f32.NAN
+    let b_ji = c.st(b).justify_items
+    let b_ai = c.st(b).align_items
+    let b_left = c.left_edge(b)
+    let b_top = c.top_edge(b)
+    let x_rev = if g.vertical { c.tx(b).mode is .VerticalRl | .SidewaysRl } else { c.tx(b).rtl }
+    let y_rev = g.vertical && axis_reverse(c,b,false)
     for a in g.cells {
         inherit_tracks(mut c,g,a,true)
         let x = a.b
         let cw = span_size(g.x,a.col,a.cols)
         let ch = span_size(g.y,a.row,a.rows)
         let m = c.t.boxes[x].margin
-        let ax = self_align(c.st(x).justify_self,c.st(b).justify_items)
-        let ay = self_align(c.st(x).align_self,c.st(b).align_items)
+        let ax = self_align(c.st(x).justify_self,b_ji)
+        let ay = self_align(c.st(x).align_self,b_ai)
         let stretch = borrows(c,x,true) || stretches(ay) && c.st(x).height is .Auto && !c.margin_auto(x,0) && !c.margin_auto(x,2) && (!(c.t.boxes[x].kind is .Replaced) || c.has(x,W_FIELD)) && c.st(x).aspect == 0.0
         let ht = if stretch { within(ch - m.t - m.b,c.height_limits(x,ch)) } else { std.f32.NAN }
         let width = a.width
@@ -1165,11 +1171,11 @@ pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bo
         }
         c.layout_box(x,width,ht,stretch,cw,ch)
         c.set_relative(x,cw,ch)
-        let left = if (if g.vertical { c.tx(b).mode is .VerticalRl | .SidewaysRl } else { c.tx(b).rtl }) { w - g.x[a.col].pos - cw } else { g.x[a.col].pos }
-        c.t.boxes[x].x = c.left_edge(b) + left + m.l + c.w[x].rx + item_offset(c,x,true,ax,cw - width - m.l - m.r)
+        let left = if x_rev { w - g.x[a.col].pos - cw } else { g.x[a.col].pos }
+        c.t.boxes[x].x = b_left + left + m.l + c.w[x].rx + item_offset(c,x,true,ax,cw - width - m.l - m.r)
         // Vertical text that runs from right to left starts at the bottom.
-        let top = if g.vertical && axis_reverse(c,b,false) { height - g.y[a.row].pos - ch } else { g.y[a.row].pos }
-        c.t.boxes[x].y = c.top_edge(b) + top + m.t + c.w[x].ry + item_offset(c,x,false,ay,ch - c.t.boxes[x].h - m.t - m.b)
+        let top = if y_rev { height - g.y[a.row].pos - ch } else { g.y[a.row].pos }
+        c.t.boxes[x].y = b_top + top + m.t + c.w[x].ry + item_offset(c,x,false,ay,ch - c.t.boxes[x].h - m.t - m.b)
         if ay is .Baseline && a.rows == 1 && !c.margin_auto(x,0) && !c.margin_auto(x,2) {
             let item_base = or_else(item_baseline(c,x),c.t.boxes[x].h)
             c.t.boxes[x].y += g.y[a.row].ascent - item_base - m.t
@@ -1186,14 +1192,14 @@ pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bo
     }
     c.t.boxes[b].baseline = baseline
     c.t.boxes[b].last_baseline = baseline
-    keep_tracks(mut c,b,g)
+    keep_tracks(mut c,b,move g)
     height
 }
 
 /// Leave the used sizes for `getComputedStyle`. A box can be laid out more than once: the last counts.
-priv fn keep_tracks(mut c:Ctx,b:u32,g:Grid) {
+priv fn keep_tracks(mut c:Ctx,b:u32,move g:Grid) {
     if c.t.boxes[b].node.is_none() { return }
-    let out = GridTracks { box:b,columns:[],rows:[],column_names:g.xnames.clone(),row_names:g.ynames.clone() }
+    let out = GridTracks { box:b,columns:[],rows:[],column_names:move g.xnames,row_names:move g.ynames }
     for t in g.x { out.columns.push(if collapsed(t) { 0.0 } else { t.size }) }
     for t in g.y { out.rows.push(if collapsed(t) { 0.0 } else { t.size }) }
     if g.vertical {

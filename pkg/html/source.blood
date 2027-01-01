@@ -38,6 +38,9 @@ struct Source {
     around: Option<u64> = .None
     /// The header, the page or a byte order mark named the encoding.
     named: bool = false
+    /// Cursor for incremental `<head>` charset scanning across chunks.
+    head_at: u64 = 0
+    head_raw: str = ""
 }
 
 fn Source.new(label: str, guess: Guess, around: str) -> Source { Source { label: base.own(label), decoder: Decoder.new(E_UTF8), guess, around: find_encoding(around) } }
@@ -76,7 +79,7 @@ fn Source.take(mut s: Source, mut out: str, ended: bool) -> bool {
             let upto = std.num.min(raw.len(), SNIFF_BYTES)
             let found: Option<u64> = if enough && known.is_none() { prescan(raw.view_of()[0..upto]) } else { .None }
             if enough && known.is_none() && found.is_none() && raw.len() > SNIFF_BYTES {
-                match head_scan(raw) {
+                match head_scan_at(raw, mut s.head_at, mut s.head_raw) {
                     .Found(e) => found = .Some(e)
                     .Over => {}
                     // Text before a late `<meta>` in the head would be read wrongly. Wait for the head's end.
@@ -264,15 +267,43 @@ priv enum HeadScan { Found(u64), Over, More }
 
 /// Look for an encoding in the head beyond the first bytes, as Chrome does: until a tag that doesn't belong in it.
 priv fn head_scan(b: [u8]) -> HeadScan {
-    let i: u64 = 0
+    let at: u64 = 0
+    let raw = ""
+    head_scan_at(b, mut at, mut raw)
+}
+
+priv fn head_scan_at(b: [u8], mut at: u64, mut raw_tag: str) -> HeadScan {
+    let i = at
+    if !raw_tag.is_empty() {
+        let name = raw_tag.clone()
+        loop {
+            i = b.find(i, b.len(), "</")
+            if i + 2 + name.len() >= b.len() {
+                at = if i < b.len() { i } else { b.len().saturating_sub(1) }
+                return .More
+            }
+            let same = true
+            for k in 0..name.len() { if lower(b[i + 2 + k]) != name.byte(k) { same = false } }
+            if same { raw_tag = ""; break }
+            i += 2
+        }
+    }
     loop {
+        at = i
         i = scan1(b, i, '<')
+        let tag_start = i
+        at = tag_start
         if i + 3 >= b.len() { return .More }
         if b[i + 1] == '!' && b[i + 2] == '-' && b[i + 3] == '-' {
             i = b.find(i + 2, b.len(), "-->")
+            if i >= b.len() { return .More }
             continue
         }
-        if b[i + 1] == '!' || b[i + 1] == '?' { i = scan1(b, i, '>'); continue }
+        if b[i + 1] == '!' || b[i + 1] == '?' {
+            i = scan1(b, i, '>')
+            if i >= b.len() { return .More }
+            continue
+        }
         let closes = b[i + 1] == '/'
         let from = if closes { i + 2 } else { i + 1 }
         if !is_alpha(b[from]) { i += 1; continue }
@@ -287,6 +318,7 @@ priv fn head_scan(b: [u8]) -> HeadScan {
             let one: Vec<u8> = std.bytes.of_str("<meta")
             one.push_bytes(b[start..i + 1])
             if prescan(one) is .Some(e) { return .Found(e) }
+            at = i + 1
             continue
         }
         let own = name is "script" | "noscript" | "style" | "link" | "object" | "title" | "base" | "meta"
@@ -295,13 +327,18 @@ priv fn head_scan(b: [u8]) -> HeadScan {
             // Its contents are no tags.
             loop {
                 i = b.find(i, b.len(), "</")
-                if i + 2 + name.len() >= b.len() { return .More }
+                if i + 2 + name.len() >= b.len() {
+                    raw_tag = move name
+                    at = if i < b.len() { i } else { b.len().saturating_sub(1) }
+                    return .More
+                }
                 let same = true
                 for k in 0..name.len() { if lower(b[i + 2 + k]) != name.byte(k) { same = false } }
                 if same { break }
                 i += 2
             }
         }
+        at = i
     }
 }
 

@@ -103,7 +103,7 @@ priv fn deliver_arrivals(mut p: Page, limit: u64) {
     defer { p.host.deadline = previous }
     for _turn in 0..512 {
         if p.host.unsettled || now() >= stop { return }
-        if p.host.backlog.is_empty() && p.host.bound.is_empty() {
+        if p.host.backlog.is_empty() && !p.host.has_bound() {
             if p.host.active != 0 {
                 if move p.host.io.next(0) is .Some(event) { p.host.backlog.push(move event) }
             }

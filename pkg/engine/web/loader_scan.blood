@@ -440,35 +440,37 @@ priv fn ask_with_cors(d: dom.Document, n: base.NodeId, mut req: net.Request) {
 }
 
 /// A sheet of the same address that is on its way already, asked for in the same manner: one request does for both.
-priv fn loading_twin(h: Host, slot: SheetSlot) -> u32 {
-    let wanted = sheet_manner(h, slot)
+priv fn loading_twin(h: Host, url: str, wanted: u8) -> u32 {
     for i in 0..h.view.sheets.len() {
         let s: view SheetSlot = h.view.sheets[i]
-        if s.state is .Loading && s.twin == NO_SLOT && s.url == slot.url && sheet_manner(h, s) == wanted { return i.to_u32() }
+        if s.state is .Loading && s.twin == NO_SLOT && s.url == url && sheet_manner_key(h, s).0 == wanted { return i.to_u32() }
     }
     NO_SLOT
 }
 
 /// Whose rules the request for a sheet follows, and how urgent it is.
-priv fn sheet_manner(h: Host, s: SheetSlot) -> str {
+/// Low 2 bits = priority (0=Auto, 1=High, 2=Low), bit 2 = crossorigin present, bit 3 = use-credentials.
+priv fn sheet_manner_key(h: Host, s: SheetSlot) -> (u8, net.Priority) {
     let link = h.doc.is_element(s.owner, base.atom.LINK)
-    let cors = if link && h.doc.has_attr(s.owner, base.atom.CROSSORIGIN) { "c${lower(attr_or_empty(h.doc, s.owner, base.atom.CROSSORIGIN))}" } else { "" }
+    let cors_bits: u8 = if link && h.doc.has_attr(s.owner, base.atom.CROSSORIGIN) {
+        if std.text.eq_ignore_ascii_case(attr_or_empty(h.doc, s.owner, base.atom.CROSSORIGIN), "use-credentials") { 12 } else { 4 }
+    } else { 0 }
     let priority = fetch_priority(h.doc, s.owner, if media_ok(h, s.media) && !s.disabled { .Auto } else { .Low })
-    "$cors ${match priority { .High => "h", .Low => "l", _ => "a" }}"
+    let p_bits: u8 = match priority { .High => 1, .Low => 2, _ => 0 }
+    (cors_bits | p_bits, priority)
 }
 
 /// Ask for a sheet's bytes and keep its place in the list. Returns its slot.
 priv fn start_sheet(mut h: Host, move slot: SheetSlot) -> u32 {
     let ix = h.view.sheets.len().to_u32()
     let url = slot.url.clone()
-    let twin = loading_twin(h, slot)
+    let (manner, priority) = sheet_manner_key(h, slot)
+    let twin = loading_twin(h, url, manner)
     h.view.sheets.push(move slot)
     h.view.pending += 1
     if twin != NO_SLOT { h.view.sheets[ix].twin = twin; return ix }
     let referrer = h.doc.url.clone()
-    let slot_ref: view SheetSlot = h.view.sheets[ix]
-    let priority = fetch_priority(h.doc, slot_ref.owner, if media_ok(h, slot_ref.media) && !slot_ref.disabled { .Auto } else { .Low })
-    let owner = slot_ref.owner
+    let owner = h.view.sheets[ix].owner
     let req = net.Request { url: move url, dest: .Style, referrer: move referrer, priority }
     // With `crossorigin` another origin must allow it, also the one a redirect leads to.
     if h.doc.is_element(owner, base.atom.LINK) { ask_with_cors(h.doc, owner, mut req) }

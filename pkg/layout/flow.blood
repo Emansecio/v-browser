@@ -227,19 +227,25 @@ pub fn Ctx.set_relative(mut c: Ctx, b: u32, cw: f32, ch: f32) {
 pub fn Ctx.settle(mut c: Ctx, b: u32, bx: f32, top: f32) {
     let first = std.f32.NAN
     let last = std.f32.NAN
+    let shifted = bx != 0.0 || top != 0.0
     if c.has(b, W_INLINE) {
         let from = c.t.boxes[b].lines_from
         let to = c.t.boxes[b].lines_to
-        for i in from..to {
-            c.t.lines[i].x -= bx
-            c.t.lines[i].y -= top
-            let l = c.t.lines[i]
-            for j in l.from..l.to {
-                c.t.frags[j].x -= bx
-                c.t.frags[j].y -= top
+        if shifted {
+            for i in from..to {
+                c.t.lines[i].x -= bx
+                c.t.lines[i].y -= top
+                let l = c.t.lines[i]
+                for j in l.from..l.to {
+                    c.t.frags[j].x -= bx
+                    c.t.frags[j].y -= top
+                }
+                if first.is_nan() { first = l.y + l.baseline }
+                last = l.y + l.baseline
             }
-            if first.is_nan() { first = l.y + l.baseline }
-            last = l.y + l.baseline
+        } else if from < to {
+            first = c.t.lines[from].y + c.t.lines[from].baseline
+            last = c.t.lines[to - 1].y + c.t.lines[to - 1].baseline
         }
         c.inline_bounds(b)
         let q = c.ifcs[c.w[b].ifc]
@@ -247,8 +253,8 @@ pub fn Ctx.settle(mut c: Ctx, b: u32, bx: f32, top: f32) {
             for i in q.from..q.to {
                 let it = c.items[i]
                 if it.k is .Atom | .Float | .Oof | .Block {
-                    move_child(mut c, it.box, bx, top)
-                    if it.k is .Block && !(c.t.boxes[it.box].kind is .Table) || it.k is .Block {
+                    if shifted || c.has(it.box, W_OOF) { move_child(mut c, it.box, bx, top) }
+                    if it.k is .Block {
                         let y = c.t.boxes[it.box].y
                         if !c.t.boxes[it.box].baseline.is_nan() && first.is_nan() { first = y + c.t.boxes[it.box].baseline }
                         if !c.t.boxes[it.box].last_baseline.is_nan() && (last.is_nan() || y + c.t.boxes[it.box].last_baseline > last) {
@@ -266,7 +272,7 @@ pub fn Ctx.settle(mut c: Ctx, b: u32, bx: f32, top: f32) {
             at = c.start
         }
         while at != NONE {
-            move_child(mut c, at, bx, top)
+            if shifted || c.has(at, W_OOF) { move_child(mut c, at, bx, top) }
             if !c.has(at, W_OOF | W_FLOAT) {
                 let x: view LBox = c.t.boxes[at]
                 if first.is_nan() && !x.baseline.is_nan() { first = x.y + x.baseline }

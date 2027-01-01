@@ -637,7 +637,7 @@ priv fn any_value(s: Src, mut at: u32, end: u32, d: u32) -> Option<Val> {
             if k == 0 { return .None }
             if is_math(k) { return .Some(Val.Calc(parse_math(s, mut at, end, d, false)?)) }
             let save = at
-            if parse_color(s, mut at, end, d) is .Some(c) { return .Some(c.clone()) }
+            if parse_color(s, mut at, end, d) is .Some(c) { return .Some(move c) }
             at = save
             let close = skip_one(s, at, end)
             let stop = inner_end(s, close)
@@ -655,10 +655,29 @@ priv fn any_value(s: Src, mut at: u32, end: u32, d: u32) -> Option<Val> {
     }
 }
 
+priv fn is_simple_css_ident(text: str) -> bool {
+    let b: [u8] = text
+    if b.is_empty() { return false }
+    let i: u64 = 0
+    if b[0] == '-' {
+        if b.len() < 2 || b[1] == '-' { return false }
+        i = 1
+    }
+    let c0 = b[i]
+    if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') { return false }
+    for j in (i + 1)..b.len() {
+        let c = b[j]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
 /// A quoted family name that would mean the same without its quotes loses them, as Chrome writes it back.
 priv fn family_name(text: str) -> Val {
-    let s = tokenize(text)
-    if end_of(s) != 1 || !(s.toks[0].kind is .Ident) || text.contains("\\") || text.starts_with("--") { return .Str(base.own(text)) }
+    if !is_simple_css_ident(text) {
+        let s = tokenize(text)
+        if end_of(s) != 1 || !(s.toks[0].kind is .Ident) || text.contains("\\") || text.starts_with("--") { return .Str(base.own(text)) }
+    }
     let word = to_lower(text)
     if word is "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "math" | "emoji" | "fangsong" | "ui-serif" | "ui-sans-serif" | "ui-monospace" | "ui-rounded"
         | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default" { return .Str(base.own(text)) }
@@ -687,7 +706,7 @@ priv fn families(s: Src, mut at: u32, end: u32) -> Option<Val> {
             }
             if n == 0 || (n == 1 && (is_wide(k) || k == kw.DEFAULT)) { return .None }
             // Several words, or one that would need a backslash, are written back in quotes.
-            if n == 1 && is_generic(k) { out.push(.Kw(k)) } else if n > 1 || end_of(tokenize(name)) != 1 { out.push(.Str(move name)) } else { out.push(.Ident(move name)) }
+            if n == 1 && is_generic(k) { out.push(.Kw(k)) } else if n > 1 || (!is_simple_css_ident(name) && end_of(tokenize(name)) != 1) { out.push(.Str(move name)) } else { out.push(.Ident(move name)) }
         }
         if !eat_comma(s, mut at, end) { break }
     }

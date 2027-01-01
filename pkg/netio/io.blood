@@ -118,6 +118,7 @@ pub linear struct Io {
     root_checks: Vec<RootCheck>
     jar: Jar
     cache: Cache
+    saved_cache_gen: u64 = std.u64.MAX
     permissions: Vec<PreflightPermission> = []
     sockets: Vec<WsState>
     issuers: Vec<Issuer> = []
@@ -292,6 +293,7 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
             .Cookie { id, .. } => { let _ = events.send(.Cookies { id, text: "" }) }
             .BeginPage {id,..} => { let _ = events.send(.Done {id,bytes:[]}) }
             .SnapshotHttp(id) => { let _ = events.send(.Done { id, bytes: [] }) }
+            .SnapshotSession { id, .. } => { let _ = events.send(.Session { id, cookies: [], http: [], http_changed: true }) }
             .AllCookies(id) => { let _ = events.send(.CookieList { id, cookies: [] }) }
             .LoadCache { id, .. } => { let _ = events.send(.Done { id, bytes: [] }) }
             .ListFonts(id) | .CheckFonts { id, .. } => { let _ = events.send(.Fonts { id, files: [] }) }
@@ -484,10 +486,29 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                 if (try std.url.parse(lines[i].0)).ok() is .Some(u) { io.jar.set_line(u, lines[i].1, CookieFrom.Http, .Same, true, io.unix) }
             }
         }
-        .RestoreHttp(text) => restore_http(mut io.cache, text)
+        .RestoreHttp(text) => {
+            restore_http(mut io.cache, text)
+            io.saved_cache_gen = std.u64.MAX
+        }
         .SnapshotHttp(id) => {
             let bytes = snapshot_http(io.cache)
             io.emit(.Done { id, bytes: move bytes })
+        }
+        .SnapshotSession { id, jar, http, retained } => {
+            let cookies = if jar { io.jar.all(io.unix) } else { [] }
+            let http_changed = true
+            let http_bytes: Vec<u8> = []
+            if http {
+                if retained && io.saved_cache_gen != std.u64.MAX && io.cache.gen == io.saved_cache_gen {
+                    http_changed = false
+                } else {
+                    http_bytes = snapshot_http(io.cache)
+                    io.saved_cache_gen = io.cache.gen
+                }
+            } else {
+                io.saved_cache_gen = std.u64.MAX
+            }
+            io.emit(.Session { id, cookies: move cookies, http: move http_bytes, http_changed })
         }
         .AllCookies(id) => { let all = io.jar.all(io.unix); io.emit(.CookieList { id, cookies: move all }) }
         .LoadCookies(list) => { for i in 0..list.len() { io.jar.put(list[i].clone(), io.unix) } }

@@ -27,20 +27,22 @@ priv fn cell_need(mut c:Ctx,mut t:Table,x:u32,fixed:bool) -> Col {
     let d = c.ls[ls].width
     let out = Col { merged:false }
     let px = nan
-    if d is .Len(.Pct(p)) { if p > 0.0 { out.percent = p / 100.0 } } else { px = c.width_of(x,d,nan,nan) }
+    if d is .Len(.Pct(p)) { if p > 0.0 { out.percent = p / 100.0 } } else if !(d is .Auto | .None) { px = c.width_of(x,d,nan,nan) }
     out.fixed = !px.is_nan()
     if fixed {
         out.max = or_else(px,0.0)
         out.extra = if c.ls[ls].border_box { 0.0 } else { bp }
         return out
     }
-    let v = c.intrinsic(x)
+    let v: (f32, f32) = if c.t.boxes[x].first == NONE && c.ls[ls].contain & 17 == 0 { (0.0, 0.0) } else { c.intrinsic(x) }
     // A column minimum has to fit the complete glyph advance after
     // conversion to fixed-point layout units.
     let lo = (v.0 * 64.0).ceil() / 64.0 + bp
     let hi = (v.1 * 64.0).ceil() / 64.0 + bp
-    let floor = c.width_of(x,c.ls[ls].min_width,nan,nan)
-    let ceil = c.width_of(x,c.ls[ls].max_width,nan,nan)
+    let min_w = c.ls[ls].min_width
+    let max_w = c.ls[ls].max_width
+    let floor = if min_w is .Auto | .None { nan } else { c.width_of(x,min_w,nan,nan) }
+    let ceil = if max_w is .Auto | .None { nan } else { c.width_of(x,max_w,nan,nan) }
     if out.fixed { hi = fmax(px,lo) }
     if !ceil.is_nan() { lo = fmin(lo,ceil); hi = fmin(hi,ceil) }
     if !floor.is_nan() { lo = fmax(lo,floor); hi = fmax(hi,floor) }

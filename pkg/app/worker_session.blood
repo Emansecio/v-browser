@@ -26,6 +26,28 @@ priv fn snapshot_jar(mut io: net.Handle) -> Option<Vec<net.Cookie>> {
     }
 }
 
+priv fn snapshot_session(mut io: net.Handle, want_jar: bool, want_http: bool, retained: bool) -> (Option<Vec<net.Cookie>>, bool, str) {
+    let want = io.fresh_id()
+    io.send(.SnapshotSession { id: want, jar: want_jar, http: want_http, retained })
+    let until = web.deadline_in(1000)
+    loop {
+        let now = std.perf.now_ns()
+        if now >= until { return (.None, false, "") }
+        let .Some(event) = io.next(until - now) else { return (.None, false, "") }
+        if move event is .Session { id, cookies, http, http_changed } && id == want {
+            let jar_out: Option<Vec<net.Cookie>> = if !want_jar {
+                .None
+            } else if cookie_json_fits(cookies, 262_144) {
+                .Some(move cookies)
+            } else { .None }
+            let http_out = if want_http && http_changed && !http.is_empty() {
+                std.text.from_utf8(http) ?? ""
+            } else { "" }
+            return (move jar_out, http_changed, move http_out)
+        }
+    }
+}
+
 priv fn snapshot_http_cache(mut io: net.Handle) -> str {
     let want = io.fresh_id()
     io.send(.SnapshotHttp(want))

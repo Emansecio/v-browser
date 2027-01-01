@@ -37,7 +37,7 @@ priv fn cacheable_view(v: View) -> bool {
 
 pub fn Page.can_park(p: Page) -> bool {
     if p.top != 0 || p.host.at != 0 || p.host.unsettled || !p.host.tops.is_empty() ||
-       !p.host.loads.is_empty() || !p.host.bound.is_empty() || !p.host.scheduler.micro.is_empty() ||
+       !p.host.loads.is_empty() || p.host.has_bound() || !p.host.scheduler.micro.is_empty() ||
        !p.host.platform.workers.is_empty() || !p.host.services.registrations.is_empty() ||
        p.host.documents() > 32 || p.host.view.head.is_none() { return false }
     let count: u64 = 0
@@ -96,7 +96,7 @@ pub fn Page.park_history(mut p: Page, loader: str, url: str) -> bool {
 
 pub fn Page.can_restore(p: Page, loader: str) -> bool {
     if p.frozen.len_linear() == 0 || p.frozen[0].loader != loader || p.top != 0 || p.host.at != 0 ||
-       !p.host.tops.is_empty() || p.host.active != 0 || !p.host.loads.is_empty() || !p.host.bound.is_empty() ||
+       !p.host.tops.is_empty() || p.host.active != 0 || !p.host.loads.is_empty() || p.host.has_bound() ||
        !p.host.platform.workers.is_empty() || !p.host.services.registrations.is_empty() { return false }
     let old: view PageOptions = p.frozen[0].host.o
     let o: view PageOptions = p.host.o

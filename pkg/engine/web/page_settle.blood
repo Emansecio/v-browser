@@ -246,7 +246,7 @@ pub fn pending_script_requests(h: Host) -> u32 {
 /// Keep the ordinary event loop for all such work, even internal callbacks
 /// (observers, focus, resource timing, message ports and animation events).
 priv fn output_pending(h: Host, horizon: u64, heaps: Vec<js.Runtime>) -> bool {
-    if h.o.observe_wait || !h.scheduler.micro.is_empty() || !h.bound.is_empty() || !h.backlog.is_empty() { return true }
+    if h.o.observe_wait || !h.scheduler.micro.is_empty() || h.has_bound() || !h.backlog.is_empty() { return true }
     for a in h.scheduler.alarms {
         if a.kind is .Idle || a.at < horizon { return true }
     }
@@ -281,7 +281,7 @@ priv fn settle_times(mut h: Host, start: u64) {
 }
 
 priv fn next_producer(h: Host, horizon: u64, t: u64) -> str {
-    if !h.scheduler.micro.is_empty() || !h.bound.is_empty() || !h.backlog.is_empty() { return "settle queued" }
+    if !h.scheduler.micro.is_empty() || h.has_bound() || !h.backlog.is_empty() { return "settle queued" }
     for id in h.loads.keys_view() {
         if h.loads.get_view(id) is .Some(r) && r.data_start != 0 && r.data_start + DATA_PATIENCE > t { return "settle data" }
     }
@@ -351,7 +351,7 @@ priv fn unobserved_fetch(rt: js.Runtime, token: u32, id: u64) -> bool {
 /// page time. Move the origins back together, so performance.timeOrigin doesn't change, and never cross an alarm or an
 /// answer that is still due.
 priv fn advance_gap(mut h: Host, t: u64, wake: u64, heaps: Vec<js.Runtime>) -> bool {
-    if wake <= t || !h.backlog.is_empty() || !h.bound.is_empty() || !h.scheduler.micro.is_empty() || awaits_answer(h, heaps) { return false }
+    if wake <= t || !h.backlog.is_empty() || h.has_bound() || !h.scheduler.micro.is_empty() || awaits_answer(h, heaps) { return false }
     let step = wake - t
     if step < 100_000 || h.io.epoch_ns < step || h.scheduler.epoch < step { return false }
     jump(mut h, step)

@@ -169,10 +169,14 @@ priv fn FontDb.index_bytes(mut db: FontDb, path: str, bytes: [u8], gap: IndexGap
 priv fn db_add_entry(mut db: FontDb, move i: FaceInfo, file: u32, at: u64, cov_at: u32 = 0, cov_len: u32 = 0) {
     let e = db.entries.len().to_u32()
     for name in i.families { db.by_family.push_entry(fold_name(name), e) }
-    let full = fold_name(i.full_name)
-    if !full.is_empty() && !db.by_full.contains_str(full) { db.by_full.insert(move full, e) }
-    let ps = fold_name(i.postscript)
-    if !ps.is_empty() && !db.by_full.contains_str(ps) { db.by_full.insert(move ps, e) }
+    if !i.full_name.is_empty() {
+        let full = fold_name(i.full_name)
+        if !db.by_full.contains_str(full) { db.by_full.insert(move full, e) }
+    }
+    if !i.postscript.is_empty() {
+        let ps = fold_name(i.postscript)
+        if !db.by_full.contains_str(ps) { db.by_full.insert(move ps, e) }
+    }
     db.entries.push(Entry { info: move i, file, base: at, cov_at, cov_len })
 }
 

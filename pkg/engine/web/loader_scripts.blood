@@ -210,8 +210,8 @@ priv fn run_script(mut p: Page, ix: u32) {
 
 /// Parser blockers and deferred scripts wait for styles; async scripts do not.
 priv fn script_tasks(mut p: Page) -> bool {
-    if p.host.unsettled { p.host.bound.clear() }
-    if !p.host.bound.is_empty() && pump_network(mut p) { return true }
+    if p.host.unsettled { p.host.clear_bound() }
+    if p.host.has_bound() && pump_network(mut p) { return true }
     if !p.host.o.scripts { return false }
     let changed = !p.host.tops.is_empty() && sweep_windows(mut p.host)
     if changed { tell_leaving(mut p) }

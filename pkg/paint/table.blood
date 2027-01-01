@@ -46,6 +46,7 @@ priv fn paint_collapsed(mut p: Painter, v: View, table: u32) {
     let todo: Vec<u32> = [table]
     let h: Vec<Segment> = []
     let vert: Vec<Segment> = []
+    let max_w: f32 = 0.0
     while (try todo.pop()).ok() is .Some(b) {
         let rank: u32 = match v.tree.boxes[b].kind {
             .TableCell => 5
@@ -70,12 +71,14 @@ priv fn paint_collapsed(mut p: Painter, v: View, table: u32) {
         let y = std.f32.floor(sane(r.y)*v.scale + 0.5).to_i32()
         let rt = std.f32.floor(sane(r.right())*v.scale + 0.5).to_i32()
         let bt = std.f32.floor(sane(r.bottom())*v.scale + 0.5).to_i32()
+        let bs: view css.ComputedStyle = style(v,b)
         for i in 0u64..4 {
-            let s = style(v,b).border[i]
+            let s = bs.border[i]
             if s.style is .None || s.width <= 0.0 && !(s.style is .Hidden) { continue }
             // Resolve conflicts on the grid, but snap the actual stroke
             // edge. A 1px rule centered at 8.5 starts at 8, not at 9.
             let width = snap_width(s.width,v.scale)
+            max_w = max2(max_w, width)
             if i == 0 || i == 2 {
                 let line = if i == 0 { y } else { bt }
                 let center = if i == 0 { r.y } else { r.bottom() }
@@ -89,16 +92,26 @@ priv fn paint_collapsed(mut p: Painter, v: View, table: u32) {
             }
         }
     }
+    if h.is_empty() && vert.is_empty() { return }
     let winners: Vec<(bool,Segment)> = []
     collapse_lines(mut h,true,mut winners)
     collapse_lines(mut vert,false,mut winners)
+    let cull_ok = p.cull.x.is_finite() && p.cull.y.is_finite() && p.cull.w.is_finite() && p.cull.h.is_finite()
+    let pad = max_w * v.scale + 2.0
+    let cx0: i64 = if cull_ok { std.f32.floor(p.cull.x * v.scale - pad).to_i64() } else { std.i64.MIN }
+    let cy0: i64 = if cull_ok { std.f32.floor(p.cull.y * v.scale - pad).to_i64() } else { std.i64.MIN }
+    let cx1: i64 = if cull_ok { std.f32.ceil(p.cull.right() * v.scale + pad).to_i64() } else { std.i64.MAX }
+    let cy1: i64 = if cull_ok { std.f32.ceil(p.cull.bottom() * v.scale + pad).to_i64() } else { std.i64.MAX }
     // Each outer corner needs the last half-width of the crossing edge.
     // Only the stronger edge paints through the join; trim the other one.
     let joints: Map<(i32,i32),Junction> = Map.new()
     for entry in winners {
         let a = entry.1
         for pos in [a.start,a.end] {
-            let at = if entry.0 { (pos,a.line) } else { (a.line,pos) }
+            let px: i64 = if entry.0 { pos.to_i64() } else { a.line.to_i64() }
+            let py: i64 = if entry.0 { a.line.to_i64() } else { pos.to_i64() }
+            if cull_ok && (px < cx0 || px > cx1 || py < cy0 || py > cy1) { continue }
+            let at = (px.to_i32(), py.to_i32())
             let joint = joints.lookup(at) ?? Junction {}
             let prev = if entry.0 { joint.across } else { joint.down }
             if prev is .Some(old) && !stronger(a,old) { continue }
@@ -106,7 +119,17 @@ priv fn paint_collapsed(mut p: Painter, v: View, table: u32) {
             joints.insert(at,joint)
         }
     }
-    for entry in winners { paint_segment(mut p,entry.1,entry.0,joints,v.scale) }
+    for entry in winners {
+        let a = entry.1
+        if cull_ok {
+            if entry.0 {
+                if a.line.to_i64() < cy0 || a.line.to_i64() > cy1 || a.end.to_i64() < cx0 || a.start.to_i64() > cx1 { continue }
+            } else {
+                if a.line.to_i64() < cx0 || a.line.to_i64() > cx1 || a.end.to_i64() < cy0 || a.start.to_i64() > cy1 { continue }
+            }
+        }
+        paint_segment(mut p,a,entry.0,joints,v.scale)
+    }
 }
 
 priv fn collapse_lines(mut list: Vec<Segment>, horizontal: bool, mut winners: Vec<(bool,Segment)>) {
@@ -135,7 +158,14 @@ priv fn collapse_lines(mut list: Vec<Segment>, horizontal: bool, mut winners: Ve
                 winners.push((horizontal,best))
             }
             x = end
-            active.retain { a => a.end > x }
+            let w: u64 = 0
+            for r in 0..active.len() {
+                if active[r].end > x {
+                    if w != r { active[w] = active[r] }
+                    w += 1
+                }
+            }
+            active.truncate(w)
         }
     }
 }

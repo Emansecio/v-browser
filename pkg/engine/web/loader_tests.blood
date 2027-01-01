@@ -321,7 +321,7 @@ test "the settle horizon stops when the last possible producer is gone" {
     assert output_pending(h, horizon, heaps)
     h.on_event(.Done { id, bytes: [] })
     assert output_pending(h, horizon, heaps)
-    h.bound.clear()
+    h.clear_bound()
     assert !output_pending(h, horizon, heaps)
     h.o.observe_wait = true
     assert output_pending(h, horizon, heaps)

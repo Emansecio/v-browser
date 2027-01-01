@@ -294,20 +294,22 @@ priv fn shape_slot(group: u32, face: u32, text: [u8]) -> u32 {
     (h ^ (h >> 16)) & 2047
 }
 
-priv fn shape_part(c: Ctx, mut cache: Vec<Shaped>, s: css.Styles, mut db: fonts.FontDb, group: u32, text: str, face: fonts.FaceId, rtl: bool) -> fonts.Run {
+priv fn shape_part(c: Ctx, mut cache: Vec<Shaped>, s: css.Styles, mut db: fonts.FontDb, group: u32, text: str, face: fonts.FaceId, rtl: bool, item_at: u32) -> fonts.Run {
     if text.len() <= 64 && c.t.boxes.len() >= 256 {
         let k = shape_slot(group,face.ix,text)
         if cache.is_empty() { cache = Vec.filled(2048,Shaped {}) }
         let entry = cache[k]
-        if entry.group == group {
+        if entry.group == group && entry.item < c.items.len() {
             let item = c.items[entry.item]
-            let run = c.runs[item.run]
-            if run.face == face && run.rtl == rtl && std.bytes.eq(c.t.text.view_of()[item.from..item.to],text) {
-                return run.clone()
+            if item.run != NONE && item.run < c.runs.len() {
+                let run = c.runs[item.run]
+                if run.face == face && run.rtl == rtl && std.bytes.eq(c.t.text.view_of()[item.from..item.to],text) {
+                    return run.clone()
+                }
             }
         }
-        // Both callers append this text item before shaping any more.
-        cache[k] = Shaped { group, item:c.items.len().to_u32() }
+        // Store the exact index where the caller will append this text item.
+        cache[k] = Shaped { group, item: item_at }
         let size = run_size(c,s,mut db,group,face)
         return db.shape_once(text,face,options(text_at(c,s,group),size,rtl))
     }
@@ -333,15 +335,38 @@ const MAX_TEXT: u64 = 4_000_000
 /// Keep the shaper and segment cutter: ligatures, kerning and rounding
 /// must behave exactly like the general path.
 priv fn prepare_words(mut c:Ctx,mut p:Prep,doc:dom.Document,s:css.Styles,mut db:fonts.FontDb,b:u32) -> bool {
-    let x = c.t.boxes[b].first
-    if x == NONE || x != c.t.boxes[b].last || !(c.t.boxes[x].kind is .Text) || c.t.boxes[x].node.is_none() { return false }
+    let f0 = c.t.boxes[b].first
+    if f0 == NONE || f0 != c.t.boxes[b].last { return false }
+    let wrap = NONE
+    let x = f0
+    if c.t.boxes[f0].kind is .Inline {
+        let inner = c.t.boxes[f0].first
+        if inner == NONE || inner != c.t.boxes[f0].last || !(c.t.boxes[inner].kind is .Text) || c.t.boxes[inner].node.is_none() { return false }
+        let al: view LStyle = c.st(f0)
+        if al.pct_edges || !(al.valign is .Baseline) || !(al.bidi is .Normal) || al.position is .Relative || al.clone { return false }
+        if al.margins_px.l != 0.0 || al.margins_px.r != 0.0 || al.margins_px.t != 0.0 || al.margins_px.b != 0.0 ||
+            al.padding_px.l != 0.0 || al.padding_px.r != 0.0 || al.padding_px.t != 0.0 || al.padding_px.b != 0.0 ||
+            al.border[0] != 0.0 || al.border[1] != 0.0 || al.border[2] != 0.0 || al.border[3] != 0.0 { return false }
+        wrap = f0
+        x = inner
+    } else if !(c.t.boxes[f0].kind is .Text) || c.t.boxes[f0].node.is_none() {
+        return false
+    }
     // A first-letter piece can name a DOM text node but use a shorter source.
     if c.w[x].src != NONE { return false }
     let tx = c.st(b).text
-    if tx != c.st(x).text || tx >= p.group.len() { return false }
-    let t = c.ts[tx]
-    if t.rtl || !(t.ws is .Normal) || text_at(c,s,tx).small_caps || !(t.transform is .None) || !(t.word_break is .Normal) { return false }
-    let group = p.group[tx]
+    let xtx = c.st(x).text
+    if xtx >= p.group.len() || tx >= p.group.len() { return false }
+    let group = p.group[xtx]
+    if p.group[tx] != group || (wrap != NONE && (c.st(wrap).text >= p.group.len() || p.group[c.st(wrap).text] != group)) { return false }
+    let t = c.ts[xtx]
+    if t.rtl || !(t.ws is .Normal) || text_at(c,s,xtx).small_caps || !(t.transform is .None) || !(t.word_break is .Normal) { return false }
+    if wrap != NONE {
+        let wt = c.ts[c.st(wrap).text]
+        if wt.rtl || !(wt.ws is .Normal) || !(wt.transform is .None) { return false }
+        let bt = c.ts[tx]
+        if bt.rtl || !(bt.ws is .Normal) { return false }
+    }
     if group >= p.faces.len() || p.faces[group].is_empty() { return false }
     let text = doc.at(c.t.boxes[x].node).text
     let bytes:[u8] = text
@@ -364,20 +389,44 @@ priv fn prepare_words(mut c:Ctx,mut p:Prep,doc:dom.Document,s:css.Styles,mut db:
     let from = c.t.text.len().to_u32()
     c.t.text.push_str(text)
     let to = c.t.text.len().to_u32()
-    let run = shape_part(c,mut p.shaped,s,mut db,group,text,t.face,false)
+    let item_at = c.items.len().to_u32() + (if wrap != NONE { 1 } else { 0 })
+    let run = shape_part(c,mut p.shaped,s,mut db,group,text,t.face,false,item_at)
     let ri = c.runs.len().to_u32()
     c.runs.push(move run)
     let s0 = c.segs.len().to_u32()
     if unbroken {
         // The shaper already summed these glyphs in logical order.
         c.segs.push(Seg { to,g:c.runs[ri].glyphs.len().to_u32(),w:sane(c.runs[ri].width),sp:0.0,brk:0 })
-    } else { cut_segs(mut c,bytes,[],tx,ri,0,bytes.len().to_u32(),from) }
+    } else { cut_segs(mut c,bytes,[],xtx,ri,0,bytes.len().to_u32(),from) }
     let first = c.items.len().to_u32()
-    c.items.push(Item { k:.Text,box:x,from,to,s0,s1:c.segs.len().to_u32(),run:ri,tx })
+    if wrap != NONE {
+        let wtx = c.st(wrap).text
+        c.items.push(Item { k:.Open,box:wrap,from,to:from,tx:wtx })
+        c.items.push(Item { k:.Text,box:x,from,to,s0,s1:c.segs.len().to_u32(),run:ri,tx:xtx })
+        c.items.push(Item { k:.Close,box:wrap,from:to,to,tx:wtx })
+        if c.keep {
+            let rbase = c.sources.raw.len().to_u32()
+            c.sources.raw.push(RawItem { k:.Open,box:wrap,from:0,to:0,tx:wtx })
+            c.sources.raw.push(RawItem { k:.Text,box:x,from:0,to:to-from,tx:xtx })
+            c.sources.raw.push(RawItem { k:.Close,box:wrap,from:to-from,to:to-from,tx:wtx })
+            c.sources.of_item.push(rbase)
+            c.sources.of_item.push(rbase + 1)
+            c.sources.of_item.push(rbase + 2)
+            c.sources.spans.push((rbase, rbase + 3))
+        }
+    } else {
+        c.items.push(Item { k:.Text,box:x,from,to,s0,s1:c.segs.len().to_u32(),run:ri,tx:xtx })
+        if c.keep {
+            let rbase = c.sources.raw.len().to_u32()
+            c.sources.raw.push(RawItem { k:.Text,box:x,from:0,to:to-from,tx:xtx })
+            c.sources.of_item.push(rbase)
+            c.sources.spans.push((rbase, rbase + 1))
+        }
+    }
     c.t.boxes[x].text_from = from
     c.t.boxes[x].text_to = to
     c.w[b].ifc = c.ifcs.len().to_u32()
-    c.ifcs.push(Ifc { b,from:first,to:first+1,text_from:from,text_to:to })
+    c.ifcs.push(Ifc { b,from:first,to:c.items.len().to_u32(),text_from:from,text_to:to })
     true
 }
 
@@ -788,13 +837,19 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
     }
     let needs_bidi = rtl || isolates || (!all_ascii && fonts.needs_bidi(p.text))
     // Font breaks are BEFORE a byte, the segment iterator tests AFTER.
-    fonts.line_breaks_into(p.text, mut p.breaks)
-    if has_e0 { thai_breaks(p.text,mut p.breaks) }
-    if has_e1 { dictionary_breaks(p.text,mut p.breaks) }
-    for i in 1..p.breaks.len() { p.breaks[i - 1] = p.breaks[i] }
-    if !bytes.is_empty() { p.breaks[bytes.len() - 1] = if bytes[bytes.len() - 1] == ' ' { 1 } else { 0 } }
-    if isolates { breaks_before_marks(bytes,mut p.breaks) }
-    for x in p.raw { if x.k is .Atom { breaks_beside_spaces(bytes,mut p.breaks,x.from.to_u64(),x.to.to_u64()) } }
+    if !bytes.is_empty() {
+        fonts.line_breaks_into(p.text, mut p.breaks)
+        if has_e0 { thai_breaks(p.text,mut p.breaks) }
+        if has_e1 { dictionary_breaks(p.text,mut p.breaks) }
+        for i in 1..p.breaks.len() { p.breaks[i - 1] = p.breaks[i] }
+        p.breaks[bytes.len() - 1] = if bytes[bytes.len() - 1] == ' ' { 1 } else { 0 }
+        if isolates { breaks_before_marks(bytes,mut p.breaks) }
+        if !all_ascii {
+            for x in p.raw { if x.k is .Atom { breaks_beside_spaces(bytes,mut p.breaks,x.from.to_u64(),x.to.to_u64()) } }
+        }
+    } else {
+        p.breaks.clear()
+    }
     let levels: Vec<u8> = if needs_bidi { fonts.bidi_levels(p.text,if c.st(b).bidi is .Plaintext { .None } else { .Some(rtl) }) } else { [] }
     let first = c.items.len().to_u32()
     let has_boxes = false
@@ -883,7 +938,7 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
                     else { reuse_run(mut c,s,db,mut old_at,prior,it.tx,part,f,lv % 2 == 1) }
                 let run = if same != NONE { fonts.Run { face:f,size:0.0,rtl:false,glyphs:[] } }
                     else if cased == 2 { small_capitals(mut db,part,f,options(text_at(c,s,it.tx),(c.ts[it.tx].size * 0.7).round(),lv % 2 == 1)) }
-                    else { shape_part(c, mut p.shaped, s, mut db, group, part, f, lv % 2 == 1) }
+                    else { shape_part(c, mut p.shaped, s, mut db, group, part, f, lv % 2 == 1, c.items.len().to_u32()) }
                 if standing { stand(mut run, part, db.metrics(f,run.size), c.ts[it.tx].letter) }
                 let extra: (f32,f32) = (0.0,0.0)
                 let size = if same != NONE { c.runs[same].size } else { run.size }

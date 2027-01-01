@@ -24,7 +24,7 @@ pub fn Page.checkpoint_blocker(p: Page) -> str {
     if h.view.pending != 0 { return "rendering pending" }
     if !(h.view.phase is .Complete) { return "document not complete" }
     if !h.loads.is_empty() { return "loads in flight" }
-    if !h.bound.is_empty() || !h.backlog.is_empty() { return "network events pending" }
+    if h.has_bound() || !h.backlog.is_empty() { return "network events pending" }
     if !h.scheduler.micro.is_empty() { return "pending microtasks" }
     if !h.platform.workers.is_empty() || !h.services.registrations.is_empty() { return "workers" }
     if !h.network.persistent.is_empty() { return "open connections" }

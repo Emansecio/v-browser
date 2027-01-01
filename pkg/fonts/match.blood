@@ -492,7 +492,43 @@ priv fn FontDb.choose_language(mut db:FontDb,q:Query,ch:u32,lang:str,primary:boo
 /// Other languages keep Chrome's own settings.
 priv fn native_family(lang: str, serif: bool) -> Option<str> {
     if lang.len() < 2 || std.os.target() is .MacOs { return .None }
-    let tag = std.text.lower(lang[..lang.floor_char_boundary(std.num.min(32,lang.len()))])
+    let limit = lang.floor_char_boundary(std.num.min(32,lang.len()))
+    let prefix: view str = lang[..limit]
+    let pb: [u8] = prefix
+    let has_non_ascii = false
+    for c in pb { if c >= 128 { has_non_ascii = true; break } }
+    if !has_non_ascii {
+        let cut: u64 = 0
+        while cut < pb.len() && pb[cut] != '-' { cut += 1 }
+        let main: view str = prefix[..cut]
+        let is_cjk = std.text.eq_ignore_ascii_case(main, "ja") || std.text.eq_ignore_ascii_case(main, "ko") || std.text.eq_ignore_ascii_case(main, "zh")
+        if !is_cjk {
+            let main_lo = if main.len() <= 8 { fold_name(main) } else { "" }
+            if !main_lo.is_empty() && !sinitic(main_lo).is_empty() { is_cjk = true }
+        }
+        if is_cjk {
+            let tag = fold_name(prefix)
+            return .Some(if serif { "noto serif cjk ${cjk_region(tag)}" } else { "noto sans cjk ${cjk_region(tag)}" })
+        }
+        let script_start: u64 = 0
+        let script_len: u64 = 0
+        let pos = cut
+        while pos < pb.len() {
+            pos += 1
+            let start = pos
+            while pos < pb.len() && pb[pos] != '-' { pos += 1 }
+            if pos - start == 4 { script_start = start; script_len = 4; break }
+        }
+        let deva = if script_len == 0 {
+            std.text.eq_ignore_ascii_case(main, "hi") || std.text.eq_ignore_ascii_case(main, "mr") ||
+            std.text.eq_ignore_ascii_case(main, "ne") || std.text.eq_ignore_ascii_case(main, "sa") ||
+            std.text.eq_ignore_ascii_case(main, "mai") || std.text.eq_ignore_ascii_case(main, "kok")
+        } else {
+            std.text.eq_ignore_ascii_case(prefix[script_start..script_start + 4], "deva")
+        }
+        return if deva { .Some("noto sans devanagari") } else { .None }
+    }
+    let tag = std.text.lower(prefix)
     let parts = tag.split("-")
     let script = ""
     for i in 1..parts.len() { if parts[i].len() == 4 { script = parts[i].clone(); break } }
@@ -560,7 +596,28 @@ priv fn FontDb.select_in(mut db: FontDb, q: Query, ch: u32, lang: str, primary:b
 }
 
 priv fn fixed_locale(lang:str) -> str {
-    let tag = std.text.lower(lang[..lang.floor_char_boundary(std.num.min(32,lang.len()))])
+    let limit = lang.floor_char_boundary(std.num.min(32,lang.len()))
+    let prefix: view str = lang[..limit]
+    let pb: [u8] = prefix
+    let has_non_ascii = false
+    for c in pb { if c >= 128 { has_non_ascii = true; break } }
+    if !has_non_ascii {
+        if pb.len() >= 2 && (pb[0] | 32) == 'j' && (pb[1] | 32) == 'a' && (pb.len() == 2 || pb[2] == '-') {
+            return "noto sans mono cjk jp"
+        }
+        if pb.len() >= 2 && (pb[0] | 32) == 'h' && (pb[1] | 32) == 'i' && (pb.len() == 2 || pb[2] == '-') {
+            return "noto sans mono"
+        }
+        if pb.len() >= 5 {
+            for i in 0..(pb.len() - 4) {
+                if pb[i] == '-' && (pb[i + 1] | 32) == 'd' && (pb[i + 2] | 32) == 'e' && (pb[i + 3] | 32) == 'v' && (pb[i + 4] | 32) == 'a' {
+                    return "noto sans mono"
+                }
+            }
+        }
+        return ""
+    }
+    let tag = std.text.lower(prefix)
     if tag == "ja" || tag.starts_with("ja-") { return "noto sans mono cjk jp" }
     if tag == "hi" || tag.starts_with("hi-") || tag.contains("-deva") { return "noto sans mono" }
     ""

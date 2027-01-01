@@ -87,23 +87,30 @@ priv fn nested(s: Src, start: u32, stop: u32, parent: str) -> str {
     while i < stop {
         let a = i
         while i < stop && !(s.toks[i].kind is .Comma) { i = skip_one(s, i, stop) }
-        let x = span_text(s, a, i)
+        let ta = a
+        let tz = i
+        while ta < tz && s.toks[ta].kind is .Ws { ta += 1 }
+        while tz > ta && s.toks[tz - 1].kind is .Ws { tz -= 1 }
+        if ta >= tz { return "" }
+        let base_from = s.toks[ta].ufrom_start()
+        let end_to = tok_end(s, tz - 1)
+        let x: view str = s.text[base_from..end_to]
         if x.is_empty() || x.len() > 65536 || anchor.len() > 65536 { return "" }
         if !out.is_empty() { out.push(", ") }
-        let tokens = tokenize(x)
-        let offset:u32 = 0
+        let offset = base_from
         let relative = x.starts_with(">") || x.starts_with("+") || x.starts_with("~")
         if relative { out.push(anchor); out.push(" ") }
-        for tok in tokens.toks {
+        for k in ta..tz {
+            let tok = s.toks[k]
             if tok.kind is .Delim && tok.ch == '&' {
                 if out.len() + anchor.len() > 65536 { return "" }
-                out.push(x[offset..tok.from])
+                out.push(s.text[offset..tok.from])
                 out.push(anchor)
                 offset = tok.to
             }
         }
-        if offset == 0 && !relative { out.push(anchor); out.push(" ") }
-        out.push(x[offset..])
+        if offset == base_from && !relative { out.push(anchor); out.push(" ") }
+        out.push(s.text[offset..end_to])
         if out.len() > 65536 { return "" }
         i += 1
     }

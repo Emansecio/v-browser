@@ -10,14 +10,11 @@ priv struct Spatial {
     before: u64 = 0
 }
 
-priv fn preserve_depth(st:css.Styles,id:u32,s:css.ComputedStyle) -> bool {
-    if resolved(st,id,css.prop.TRANSFORM_STYLE) is .Some(.Kw(css.kw.PRESERVE_3D)) {
-        // Grouping properties require flattening.
-        return s.opacity >= 1.0 && s.filters.is_empty() && s.backdrop_filters.is_empty() &&
-            !s.isolate && !has_mask(s) && s.clip_path.is_empty() && s.blend == 0 &&
-            s.overflow_x is .Visible | .Clip && s.overflow_y is .Visible | .Clip && s.contain & 4 == 0
-    }
-    false
+priv fn preserve_depth_style(s:css.ComputedStyle) -> bool {
+    // Grouping properties require flattening.
+    s.opacity >= 1.0 && s.filters.is_empty() && s.backdrop_filters.is_empty() &&
+        !s.isolate && !has_mask(s) && s.clip_path.is_empty() && s.blend == 0 &&
+        s.overflow_x is .Visible | .Clip && s.overflow_y is .Visible | .Clip && s.contain & 4 == 0
 }
 
 priv fn pivot(m:[f32;16],x:f32,y:f32) -> [f32;16] {
@@ -53,7 +50,7 @@ priv fn plan_depth(mut sc:Scene,t:layout.Tree,st:css.Styles) {
         if up == NONE || t.boxes[b].kind is .Inline { continue }
         let id = t.boxes[b].style
         let s = used_style(sc,st,id)
-        let keep = style_flag(sc,id,SF_PRESERVE_3D) && preserve_depth(st,id,s)
+        let keep = style_flag(sc,id,SF_PRESERVE_3D) && preserve_depth_style(s)
         // Only the children of a preserve-3d element share its space. One plain element between
         // them, such as a table, flattens what is inside it.
         let real = up
@@ -63,7 +60,7 @@ priv fn plan_depth(mut sc:Scene,t:layout.Tree,st:css.Styles) {
         if !nested && !keep && !css.spatial(s.transform) { continue }
         let sid = t.boxes[up].style
         let distance:f32 = -1.0
-        if resolved(st,sid,css.prop.PERSPECTIVE) is .Some(v) && !(v is .Kw(_)) {
+        if style_flag(sc,sid,SF_HAS_PERSPECTIVE) && resolved(st,sid,css.prop.PERSPECTIVE) is .Some(v) && !(v is .Kw(_)) {
             distance = st.resolve(val_len(v),0.0)
         }
         if !keep && !nested && distance < 0.0 { continue }

@@ -73,7 +73,7 @@ test "settle: page time doesn't jump while an answer is due, and does beside a b
     h.on_event(.Done { id, bytes: [] })
     // Its event hasn't been given yet.
     assert !advance_gap(mut h, t, t + 30_000_000, heaps)
-    h.bound.clear()
+    h.clear_bound()
     let at = h.scheduler.alarms[0].at
     assert advance_gap(mut h, t, t + 30_000_000, heaps) && h.scheduler.skipped == 30_000_000 && h.scheduler.alarms[0].at == at - 30_000_000
     assert !advance_gap(mut h, t, t, heaps)

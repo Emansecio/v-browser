@@ -465,10 +465,11 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
     p.host.enter(a.doc)
     let n = if name == "fill" && !strict_security { tool_resolve_editable(p.host.doc, a.node) } else { a.node }
     let at_node = NodeAt { doc: a.doc, node: n }
-    let tag = tag_of(p.host.doc,n)
-    let ty = lower_ascii(p.host.doc.attr(n,base.atom.TYPE) ?? "")
-    let value = j_str(args,"value")
     if web.control_disabled(p.host.doc,n) { fail inactive() }
+    let need_meta = name is "select" | "upload" | "check" | "fill"
+    let tag = if need_meta { tag_of(p.host.doc,n) } else { "" }
+    let ty = if name is "upload" | "check" | "fill" { lower_ascii(p.host.doc.attr(n,base.atom.TYPE) ?? "") } else { "" }
+    let value = if name is "select" | "fill" { j_str(args,"value") } else { "" }
     if name == "select" {
         if tag != "select" { fail invalid_arg("Choose a select control from forms or snapshot.") }
         let val_trim = value.trim()
@@ -522,12 +523,11 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
         }
         if ty == "file" { fail invalid_arg("Use upload with supplied bytes.") }
         let cannot_clear = tag == "input" && ty is "button" | "hidden" | "submit" | "image" | "checkbox" | "radio" | "reset"
-        let disabled = web.control_disabled(p.host.doc, n)
         let readonly = attr_of(p.host.doc, n, "readonly").is_some()
         let editable = web.ElementContentEditable_is_content_editable(p.host.doc, n)
         control_scroll(mut p, at_node)
         p.host.enter(p.top)
-        if cannot_clear || disabled || readonly || !(tag is "input" | "textarea") && !editable {
+        if cannot_clear || readonly || !(tag is "input" | "textarea") && !editable {
             fail wd_error("invalid element state", "Not editable")
         }
         let _ = element_center(mut p, at_node)?

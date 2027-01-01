@@ -15,11 +15,17 @@ priv struct GlyphKey {
 priv struct Glyphs {
     zones: Map<u32,Zones> = Map.new()
     fitters: Map<u32,fonts.Fitter> = Map.new()
+    active_fitter_face: u32 = NONE
+    active_fitter: Option<fonts.Fitter> = .None
     index: Map<GlyphKey, u32>
     masks: Vec<raster.Mask>
     bytes: u64
     /// Contrast tables by level, 256 entries each, made when first used.
     curves: Vec<Vec<u8>>
+    gap_min_y: Map<(u32, u32), f32> = Map.new()
+    gap_spans: Map<(u32, u32, u32, u32), Option<(f32, f32)>> = Map.new()
+    last_rgb: u32 = 0xFFFF_FFFF
+    last_level: u32 = 0
 }
 
 /// Forget everything past this many bytes: a page that animates its font size would fill memory.
@@ -51,6 +57,16 @@ priv fn contrast_level(c: base.Color) -> u32 {
     if c.r == c.g && c.g == c.b { return c.r.to_u32() >> 5 }
     let l = 0.2126 * std.f32.pow(c.r.to_f32() / 255.0, 1.2) + 0.7152 * std.f32.pow(c.g.to_f32() / 255.0, 1.2) + 0.0722 * std.f32.pow(c.b.to_f32() / 255.0, 1.2)
     (std.f32.pow(l, 1.0 / 1.2) * 255.0 + 0.5).to_u32() >> 5
+}
+
+priv fn contrast_level_cached(mut gs: Glyphs, c: base.Color) -> u32 {
+    if c.r == c.g && c.g == c.b { return c.r.to_u32() >> 5 }
+    let rgb = (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+    if rgb == gs.last_rgb { return gs.last_level }
+    let level = contrast_level(c)
+    gs.last_rgb = rgb
+    gs.last_level = level
+    level
 }
 
 /// Slant of a made-up italic, as Skia's.
@@ -176,9 +192,10 @@ priv fn lcd_size(size: f32) -> bool { size <= 48.0 }
 priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, color: base.Color) {
     if color.a == 0 || run.size <= 0.0 || run.size > 20_000.0 { return }
     let upright = p.m.b == 0.0 && p.m.c == 0.0 && p.m.a == p.m.d && p.m.a > 0.0
-    let level = contrast_level(color)
+    let level = contrast_level_cached(mut p.cache.glyphs, color)
     let size = run.size * (if upright { p.m.a } else { scale_of(p.m) })
     if !(size > 0.05) { return }
+    let size_bits = std.f32.to_bits(size)
     let style: u32 = (level << 2) | (if run.synth_bold { 32 } else { 0 }) | (if run.synth_italic { 64 } else { 0 })
     let pen = x
     // Large glyphs are drawn as shapes: caching them would only cost memory.
@@ -186,6 +203,11 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
     let rgb = cached && lcd_size(size) && p.lcd && !p.text_mask && color.a == 255
     let lcd: Option<base.Rect> = if rgb { p.c.canvas.direct_clip() } else { .None }
     if rgb { style |= 128 }
+    let has_strikes = !p.cache.strikes.is_empty()
+    let face_color = run.face.ix < db.face_count() && db.info(run.face).color
+    let maybe_color = has_strikes || face_color
+    let base_y = if upright { p.m.a * y + p.m.f } else { 0.0 }
+    let base_iy = if upright { std.f32.floor(base_y + 0.5).to_i32() } else { 0 }
     let lo = p.cull.x - run.size * 2.0
     let hi = p.cull.right() + run.size * 2.0
     for i in 0..run.glyphs.len() {
@@ -196,22 +218,22 @@ priv fn draw_run(mut p: Painter, mut db: fonts.FontDb, run: fonts.Run, x: f32, y
         // DstIn text clips need the same color glyph alpha as normal paint.
         // Falling back to an outline here also poisons later mask cache hits.
         if !cached {
-            if draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
+            if maybe_color && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color,has_strikes,face_color) { continue }
             // Whole 64ths, as in layout: the same text in one run or two then gives the same picture.
             draw_shape(mut p, mut db, run, g.id, (gx * 64.0).round() / 64.0, y - g.dy, color)
             continue
         }
         // Chrome places glyphs on quarter pixels across and whole pixels down.
-        let at = p.m.apply(gx, y - g.dy)
-        let ax = at.x + 0.125
+        let at_x = p.m.a * gx + p.m.e
+        let ax = at_x + 0.125
         let ix = std.f32.floor(ax)
         let sub = ((ax - ix) * 4.0).to_u32() & 3
-        let key = GlyphKey { face: run.face.ix, glyph: g.id, size: std.f32.to_bits(size), how: sub | style }
+        let key = GlyphKey { face: run.face.ix, glyph: g.id, size: size_bits, how: sub | style }
         let slot: u32 = NONE
         if p.cache.glyphs.index.get_view(key) is .Some(s) { slot = s.to_owned() }
-        if slot == NONE && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color) { continue }
+        if slot == NONE && maybe_color && draw_color(mut p,mut db,run,g.id,gx,y-g.dy,size,color,has_strikes,face_color) { continue }
         if slot == NONE { slot = add_glyph(mut p.cache.glyphs, mut db, key, run, size, sub, level) }
-        let iy = std.f32.floor(at.y + 0.5).to_i32()
+        let iy = if g.dy == 0.0 { base_iy } else { std.f32.floor(p.m.a * (y - g.dy) + p.m.f + 0.5).to_i32() }
         if rgb {
             let mask = p.cache.glyphs.masks[slot]
             let left = ix.to_i32().to_i64()+mask.x.to_i64()
@@ -236,6 +258,8 @@ priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: font
     if gs.bytes > GLYPH_BYTES {
         gs.index = Map.new()
         gs.masks.clear()
+        gs.gap_min_y = Map.new()
+        gs.gap_spans = Map.new()
         gs.bytes = 0
     }
     let q = raster.Path.new()
@@ -243,16 +267,23 @@ priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: font
     // Slanted synthetic outlines are transformed before rasterization,
     // without the axis-aligned hinter. Real italic faces still get fitted.
     if !run.synth_italic && size <= 100.0 && key.glyph != 0 {
-        if !gs.zones.contains(run.face.ix) { gs.zones.insert(run.face.ix,read_zones(mut db,run.face)) }
+        if gs.zones.get_view(run.face.ix).is_none() { gs.zones.insert(run.face.ix,read_zones(mut db,run.face)) }
         if gs.zones.get_view(run.face.ix) is .Some(z) {
             if !(z.unhinted_small && size <= 18.0) {
                 if db.fitted_outline(run.face,key.glyph,size) is .Some(fitted) {
                     q = move fitted
                     got = true
                 } else {
-                    let fitter = gs.fitters.remove(run.face.ix) ?? fonts.new_fitter()
+                    if gs.active_fitter_face != run.face.ix || gs.active_fitter.is_none() {
+                        if move std.mem.take(mut gs.active_fitter) is .Some(prev) && gs.active_fitter_face != NONE {
+                            gs.fitters.insert(gs.active_fitter_face, move prev)
+                        }
+                        gs.active_fitter_face = run.face.ix
+                        gs.active_fitter = .Some(gs.fitters.remove(run.face.ix) ?? fonts.new_fitter())
+                    }
+                    let fitter = std.mem.take(mut gs.active_fitter) ?? fonts.new_fitter()
                     let af = db.autofit(run.face,mut fitter,key.glyph,size)
-                    gs.fitters.insert(run.face.ix,move fitter)
+                    gs.active_fitter = .Some(move fitter)
                     if move af is .Some(fitted) {
                         q = move fitted
                         got = true
@@ -271,10 +302,11 @@ priv fn add_glyph(mut gs: Glyphs, mut db: fonts.FontDb, key: GlyphKey, run: font
     let m = base.Affine { a: size, b: 0.0, c: if run.synth_italic { size * SLANT } else { 0.0 }, d: 0.0 - size, e: sub.to_f32() / 4.0, f: 0.0 }
     let mask = if key.how & 128 != 0 { lcd_mask(q,m) } else { raster.mask(q, m) }
     if gs.curves[level].is_empty() { gs.curves[level] = contrast_curve(level) }
+    let curve: [u8] = gs.curves[level]
     if key.how & 128 != 0 {
-        for a in mut mask.a { a = lcd_coverage(gs.curves[level][a]) }
+        for a in mut mask.a { a = lcd_coverage(curve[a]) }
     } else {
-        for a in mut mask.a { a = gs.curves[level][a] }
+        for a in mut mask.a { a = curve[a] }
     }
     gs.bytes += mask.a.len() + 64
     let slot = gs.masks.len().to_u32()
@@ -475,7 +507,7 @@ priv fn paint_words(mut p:Painter,mut db:fonts.FontDb,v:View,f:u32,l:u32,block:u
     let y = top + fr.ascent
     if p.text_mask { draw_run(mut p, mut db, run, x, y, base.BLACK); return }
     let color = ts.fill ?? ts.color
-    let deco = decorations(v, fr.box)
+    let deco: Vec<DecoLine> = if !v.scene.deco_anc.is_empty() && v.scene.deco_anc[fr.box] { decorations(v, fr.box) } else { [] }
     let line_id = first_line_style(v.tree,v.css,block,l)
     if line_id < v.css.pool.len() {
         let st = v.css.pool[line_id]
@@ -577,7 +609,7 @@ priv fn underline(mut p: Painter, mut db: fonts.FontDb, v: View, run: fonts.Run,
     if color.a == 0 { return }
     let height = line_height_px(t, v.scale)
     let reach = if d.d.style is .Double { height * 2.0 + 1.0 } else if d.d.style is .Wavy { t * 4.0 + 2.0 } else { height }
-    let gaps: Vec<(f32, f32)> = if skip { ink_gaps(mut db, run, x, y, top, top + reach, min2(t, 13.0)) } else { [] }
+    let gaps: Vec<(f32, f32)> = if skip { ink_gaps(mut p.cache.glyphs, mut db, run, x, y, top, top + reach, min2(t, 13.0)) } else { [] }
     if gaps.len() == 0 { deco_line(mut p, v, d, x, top, w, t, color, 1.0); return }
     // Paint the pieces between descenders. Patterned lines keep their phase, so clip those instead.
     let at = x
@@ -671,7 +703,7 @@ priv fn deco_line(mut p: Painter, v: View, d: DecoLine, x: f32, y: f32, w: f32, 
 }
 
 /// Where the glyphs cross the band `top..bottom`, widened by `pad`: an underline skips these.
-priv fn ink_gaps(mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32, bottom: f32, pad: f32) -> Vec<(f32, f32)> {
+priv fn ink_gaps(mut gs: Glyphs, mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32, bottom: f32, pad: f32) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     if run.size <= 0.0 { return out }
     // The band in em units above the baseline, for the untransformed outlines.
@@ -682,11 +714,37 @@ priv fn ink_gaps(mut db: fonts.FontDb, run: fonts.Run, x: f32, y: f32, top: f32,
         let g = run.glyphs[i]
         let gx = pen + g.dx
         pen += g.advance
-        let q = db.outline(run.face, g.id)
+        let shift = (0.0 - g.dy) / run.size
+        let lo_g = lo - shift
+        let hi_g = hi - shift
+        let min_key = (run.face.ix, g.id)
+        let known_min = false
+        if gs.gap_min_y.get_view(min_key) is .Some(my) {
+            known_min = true
+            if my.to_owned() >= hi_g { continue }
+        }
+        let span_key = (run.face.ix, g.id, std.f32.to_bits(lo_g), std.f32.to_bits(hi_g))
         let l: f32 = FAR
         let r: f32 = 0.0 - FAR
-        cross_band(q, lo - (0.0 - g.dy) / run.size, hi - (0.0 - g.dy) / run.size, mut l, mut r)
-        if l > r { continue }
+        if gs.gap_spans.get_view(span_key) is .Some(cached_span) {
+            if cached_span.to_owned() is .Some(sp) { l = sp.0; r = sp.1 } else { continue }
+        } else {
+            let q = db.outline(run.face, g.id)
+            if !known_min {
+                let min_y: f32 = FAR
+                for pt in q.pts { if pt.y < min_y { min_y = pt.y } }
+                if gs.gap_min_y.len() >= 8192 { gs.gap_min_y = Map.new() }
+                gs.gap_min_y.insert(min_key, min_y)
+                if min_y >= hi_g { continue }
+            }
+            cross_band(q, lo_g, hi_g, mut l, mut r)
+            if gs.gap_spans.len() >= 4096 { gs.gap_spans = Map.new() }
+            if l > r {
+                gs.gap_spans.insert(span_key, .None)
+                continue
+            }
+            gs.gap_spans.insert(span_key, .Some((l, r)))
+        }
         if run.synth_italic { l += lo * SLANT; r += hi * SLANT }
         let from = gx + l * run.size - pad
         let to = gx + r * run.size + pad

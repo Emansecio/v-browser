@@ -4,7 +4,27 @@ priv const API_FETCH: u32 = 0x46455443
 priv const API_BEACON: u32 = 0x42454143
 
 priv fn pump_network(mut p: Page) -> bool {
-    let ev = p.host.bound.remove(0) catch { NotFound {} => return false }
+    if p.host.bound_at >= p.host.bound.len() {
+        if !p.host.bound.is_empty() { p.host.bound.clear(); p.host.bound_at = 0 }
+        return false
+    }
+    let at = p.host.bound_at
+    p.host.bound_at += 1
+    let dummy = BoundEvent { cause: Cause {}, doc: 0, api: 0, token: 0, event: .EncodedSize { id: net.ReqId { raw: 0 }, bytes: 0 } }
+    let ev = std.mem.replace(mut p.host.bound[at], move dummy)
+    if p.host.bound_at >= p.host.bound.len() {
+        p.host.bound.clear()
+        p.host.bound_at = 0
+    } else if p.host.bound_at >= 64 && p.host.bound_at * 2 >= p.host.bound.len() {
+        let rest: Vec<BoundEvent> = []
+        let n = p.host.bound.len()
+        for i in p.host.bound_at..n {
+            let d = BoundEvent { cause: Cause {}, doc: 0, api: 0, token: 0, event: .EncodedSize { id: net.ReqId { raw: 0 }, bytes: 0 } }
+            rest.push(std.mem.replace(mut p.host.bound[i], move d))
+        }
+        p.host.bound = move rest
+        p.host.bound_at = 0
+    }
     if ev.doc >= p.host.documents() { return true }
     let back = p.host.at
     p.host.enter(ev.doc)

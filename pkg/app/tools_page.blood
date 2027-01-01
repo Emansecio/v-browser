@@ -598,10 +598,9 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     let f_ix = j_num(args,"frame",0.0).to_u64()
     if f_ix >= c.frames.len() || !c.frames[f_ix].live || c.frames[f_ix].worker != 0 { fail no_frame() }
     let target_doc = c.frames[f_ix].doc
-    let loader = c.frames[f_ix].loader.clone()
     let sel = j_str(args,"selector")
     let want_delta = j_bool(args,"delta",false)
-    let can_delta = want_delta && c.tools.snap_loader != "" && c.tools.snap_loader == loader
+    let can_delta = want_delta && c.tools.snap_loader != "" && c.tools.snap_loader == c.frames[f_ix].loader
         && c.tools.snap_frame == f_ix && c.tools.snap_selector == sel
 
     p.host.enter(p.top)
@@ -613,12 +612,11 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     let at_bottom = if max_y > 0 && sy >= max_y - 2 { " [at bottom]" } else { "" }
 
     p.host.enter(target_doc)
-    let url = c.frames[f_ix].url.clone()
     let title = p.title()
     let out = if can_delta {
-        "Delta Snapshot — ${tool_short(title,200)} — ${tool_short(url,400)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
+        "Delta Snapshot — ${tool_short(title,200)} — ${tool_short(c.frames[f_ix].url,400)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
     } else {
-        "URL: ${tool_short(url,400)}\nTitle: ${tool_short(title,200)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
+        "URL: ${tool_short(c.frames[f_ix].url,400)}\nTitle: ${tool_short(title,200)}\nViewport: ${vw}x${vh} Scroll: $sx,$sy (max $max_x,$max_y)$at_bottom\n"
     }
     if c.tools.tab_count > 1 {
         out.push("Tabs: ${c.tools.tab_count} open (use tabs list/switch)\n")
@@ -672,11 +670,11 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
     let styles_ver = p.host.view.styles.version
     let layout_clean = !p.host.view.layout_dirty
     let snap_unchanged = can_delta && c.tools.snap_has_fp && layout_clean
-        && c.tools.snap_doc == target_doc && c.tools.snap_url == url
+        && c.tools.snap_doc == target_doc && c.tools.snap_url == c.frames[f_ix].url
         && c.tools.snap_doc_ver == doc_ver && c.tools.snap_content_ver == content_ver
         && c.tools.snap_styles_ver == styles_ver && c.tools.snap_vw == vw && c.tools.snap_vh == vh
 
-    let is_http = url.starts_with("http://") || url.starts_with("https://")
+    let is_http = c.frames[f_ix].url.starts_with("http://") || c.frames[f_ix].url.starts_with("https://")
     let challenge = if snap_unchanged { c.tools.snap_challenge.clone() } else if is_http { tool_interstitial_alert(p) } else { "" }
     if challenge != "" {
         out.push("Challenge: $challenge\n")
@@ -690,6 +688,8 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
         p.host.enter(p.top)
         return out
     }
+    let loader = c.frames[f_ix].loader.clone()
+    let url = c.frames[f_ix].url.clone()
     let elem_args: std.json.Value = if j_has(args, "frame") {
         let obj = std.json.object()
         obj.push("frame", j_at(args, "frame"))
@@ -748,16 +748,55 @@ priv fn tool_snapshot(mut c:Cdp,mut p:web.Page,args:std.json.Value) -> str fails
                 c.tools.snap_md_lines = snap_split_lines(c.tools.snap_md_raw)
             }
             let cur_lines = snap_split_lines(md)
-            let prev_set: Set<str> = Set.new()
-            for l in c.tools.snap_md_lines { let _ = prev_set.insert(l.clone()) }
-            let cur_set: Set<str> = Set.new()
-            for l in cur_lines { let _ = cur_set.insert(l.clone()) }
+            let prev_lines: [str] = c.tools.snap_md_lines
+            let plen = prev_lines.len()
+            let clen = cur_lines.len()
+            let min_len = std.num.min(plen, clen)
+            let pref: u64 = 0
+            while pref < min_len && prev_lines[pref] == cur_lines[pref] { pref += 1 }
+            let suf: u64 = 0
+            while suf < min_len - pref && prev_lines[plen - 1 - suf] == cur_lines[clen - 1 - suf] { suf += 1 }
+            let p_end = plen - suf
+            let c_end = clen - suf
             let cdiff: Vec<str> = []
-            for l in c.tools.snap_md_lines {
-                if !cur_set.contains(l) { cdiff.push("- $l") }
-            }
-            for l in cur_lines {
-                if !prev_set.contains(l) { cdiff.push("+ $l") }
+            if p_end - pref <= 8 && c_end - pref <= 8 {
+                for i in pref..p_end {
+                    let l = prev_lines[i]
+                    let found = false
+                    for j in pref..c_end { if cur_lines[j] == l { found = true; break } }
+                    if !found {
+                        for j in 0..pref { if cur_lines[j] == l { found = true; break } }
+                    }
+                    if !found {
+                        for j in c_end..clen { if cur_lines[j] == l { found = true; break } }
+                    }
+                    if !found { cdiff.push("- $l") }
+                }
+                for i in pref..c_end {
+                    let l = cur_lines[i]
+                    let found = false
+                    for j in pref..p_end { if prev_lines[j] == l { found = true; break } }
+                    if !found {
+                        for j in 0..pref { if prev_lines[j] == l { found = true; break } }
+                    }
+                    if !found {
+                        for j in p_end..plen { if prev_lines[j] == l { found = true; break } }
+                    }
+                    if !found { cdiff.push("+ $l") }
+                }
+            } else {
+                let prev_set: Set<str> = Set.new()
+                for l in prev_lines { let _ = prev_set.insert(l.clone()) }
+                let cur_set: Set<str> = Set.new()
+                for l in cur_lines { let _ = cur_set.insert(l.clone()) }
+                for i in pref..p_end {
+                    let l = prev_lines[i]
+                    if !cur_set.contains(l) { cdiff.push("- $l") }
+                }
+                for i in pref..c_end {
+                    let l = cur_lines[i]
+                    if !prev_set.contains(l) { cdiff.push("+ $l") }
+                }
             }
             let base_cnt = std.num.max(cur_lines.len(), 1)
             if cdiff.len() * 10 > base_cnt * 6 {

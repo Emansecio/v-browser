@@ -10,33 +10,45 @@ priv fn strike_slant(y:f32) -> base.Affine {
     base.Affine { a:1.0,b:0.0,c:-SLANT,d:1.0,e:y*SLANT,f:0.0 }
 }
 
-priv fn draw_color(mut p: Painter,mut db: fonts.FontDb,run: fonts.Run,glyph: u32,x: f32,y: f32,size: f32,color: base.Color) -> bool {
+priv fn draw_color(mut p: Painter,mut db: fonts.FontDb,run: fonts.Run,glyph: u32,x: f32,y: f32,size: f32,color: base.Color,has_strikes: bool,face_color: bool) -> bool {
     let key = GlyphKey { face: run.face.ix,glyph,size: std.f32.to_bits(size),how: 0 }
-    if !p.cache.strikes.contains(key) {
-        if db.bitmap(run.face,glyph,size) is .Some(b) && b.ppem > 0 {
-            let caps = image.Caps { max_pixels: 4_194_304, max_chunks: 4096 }
-            if (try image.decode(b.png,caps)).ok() is .Some(img) {
-                let px = move img.pixels
-                premultiply(mut px)
-                if p.cache.strike_bytes + px.len() > GLYPH_BYTES {
-                    p.cache.strikes = Map.new()
-                    p.cache.strike_bytes = 0
-                }
-                p.cache.strike_bytes += px.len()+64
-                let bm = raster.Bitmap { w: img.w,h: img.h,px: move px }
-                p.cache.strikes.insert(key,Strike { bm: move bm,left: b.left.to_f32(),top: b.top.to_f32(),ppem: b.ppem.to_f32() })
-            }
+    if has_strikes {
+        if p.cache.strikes.get_view(key) is .Some(s) {
+            let k = run.size/s.ppem
+            let src = rect(0.0,0.0,s.bm.w.to_f32(),s.bm.h.to_f32())
+            let dst = rect(x+s.left*k,y-s.top*k,src.w*k,src.h*k)
+            if run.synth_italic { p.c.save(); p.c.concat(strike_slant(y)) }
+            if p.c.record { p.c.ops.push(.Bitmap(s.bm.clone(),dst,color.a.to_f32()/255.0)) }
+            else { p.c.canvas.image(s.bm,src,dst,.Smooth,color.a.to_f32()/255.0,.SrcOver) }
+            if run.synth_italic { p.c.restore() }
+            return true
         }
     }
-    if p.cache.strikes.get_view(key) is .Some(s) {
-        let k = run.size/s.ppem
-        let src = rect(0.0,0.0,s.bm.w.to_f32(),s.bm.h.to_f32())
-        let dst = rect(x+s.left*k,y-s.top*k,src.w*k,src.h*k)
-        if run.synth_italic { p.c.save(); p.c.concat(strike_slant(y)) }
-        if p.c.record { p.c.ops.push(.Bitmap(s.bm.clone(),dst,color.a.to_f32()/255.0)) }
-        else { p.c.canvas.image(s.bm,src,dst,.Smooth,color.a.to_f32()/255.0,.SrcOver) }
-        if run.synth_italic { p.c.restore() }
-        return true
+    if !face_color { return false }
+    if db.bitmap(run.face,glyph,size) is .Some(b) && b.ppem > 0 {
+        let caps = image.Caps { max_pixels: 4_194_304, max_chunks: 4096 }
+        if (try image.decode(b.png,caps)).ok() is .Some(img) {
+            let px = move img.pixels
+            premultiply(mut px)
+            if p.cache.strike_bytes + px.len() > GLYPH_BYTES {
+                p.cache.strikes = Map.new()
+                p.cache.strike_bytes = 0
+            }
+            p.cache.strike_bytes += px.len()+64
+            let bm = raster.Bitmap { w: img.w,h: img.h,px: move px }
+            let left = b.left.to_f32()
+            let top = b.top.to_f32()
+            let ppem = b.ppem.to_f32()
+            let k = run.size/ppem
+            let src = rect(0.0,0.0,bm.w.to_f32(),bm.h.to_f32())
+            let dst = rect(x+left*k,y-top*k,src.w*k,src.h*k)
+            if run.synth_italic { p.c.save(); p.c.concat(strike_slant(y)) }
+            if p.c.record { p.c.ops.push(.Bitmap(bm.clone(),dst,color.a.to_f32()/255.0)) }
+            else { p.c.canvas.image(bm,src,dst,.Smooth,color.a.to_f32()/255.0,.SrcOver) }
+            if run.synth_italic { p.c.restore() }
+            p.cache.strikes.insert(key,Strike { bm: move bm,left,top,ppem })
+            return true
+        }
     }
     let ops = db.color_ops(run.face,glyph,0,color)
     if ops.is_empty() { return false }

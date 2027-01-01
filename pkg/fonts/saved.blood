@@ -102,16 +102,41 @@ pub fn FontDb.load_index(mut db: FontDb, bytes: [u8], now: Map<str, (u64, i64)>)
         }
     }
     if at != bytes.len() { return 0 }
-    if !legacy && bytes.len() > r.at {
+    let take: Vec<bool> = Vec.filled(files.len(), false)
+    let all_take = !legacy && bytes.len() > r.at && db.cov_blob.len() + (bytes.len() - r.at) <= 0xFFFF_FFFF
+    let keep_files: u64 = 0
+    let keep_faces: u64 = 0
+    for idx in 0..files.len() {
+        let ok = if now.get_view(files[idx].path) is .Some(st) { st.0 == files[idx].size && st.1 == files[idx].mtime } else { false }
+        let matched = ok && !db.by_path.contains_str(files[idx].path)
+        take[idx] = matched
+        if matched {
+            keep_files += 1
+            keep_faces += files[idx].faces.len()
+        } else {
+            all_take = false
+        }
+    }
+    if keep_files == 0 { return 0 }
+    if db.files.is_empty() {
+        db.files.reserve(keep_files)
+        db.entries.reserve(keep_faces)
+    }
+    let bulk_base: u64 = 0
+    if all_take {
+        bulk_base = db.cov_blob.len()
+        db.cov_blob.push_bytes(bytes[r.at..])
+    } else if !legacy && bytes.len() > r.at {
         db.cov_blob.reserve(bytes.len() - r.at)
     }
     let n: u64 = 0
     let fi: u64 = 0
+    let idx: u64 = 0
     for f in move files {
         let n_faces = f.faces.len()
-        let same = false
-        if now.get_view(f.path) is .Some(st) { same = st.0 == f.size && st.1 == f.mtime }
-        if !same || db.by_path.contains_str(f.path) {
+        let matched = take[idx]
+        idx += 1
+        if !matched {
             if !legacy { fi += n_faces }
             continue
         }
@@ -126,8 +151,12 @@ pub fn FontDb.load_index(mut db: FontDb, bytes: [u8], now: Map<str, (u64, i64)>)
                 fi += 1
                 let cov_at: u32 = 0
                 if count > 0 {
-                    cov_at = db.cov_blob.len().to_u32()
-                    db.cov_blob.push_bytes(bytes[src_off..src_off + count.to_u64() * 4])
+                    if all_take {
+                        cov_at = (bulk_base + (src_off - r.at)).to_u32()
+                    } else {
+                        cov_at = db.cov_blob.len().to_u32()
+                        db.cov_blob.push_bytes(bytes[src_off..src_off + count.to_u64() * 4])
+                    }
                 }
                 db_add_entry(mut db, move info, file, face_at, cov_at, count)
             } else {

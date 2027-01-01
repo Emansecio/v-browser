@@ -337,7 +337,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
         if lone_image(s.pool[pool].content) {
             replace(mut c, x)
             if c.t.boxes[x].kind is .Replaced { c.t.generated.insert(x,0) }
-        } else if replaced.get_view(n.ix) is .Some(r) {
+        } else if !replaced.is_empty() && replaced.get_view(n.ix) is .Some(r) {
             let nat = r.to_owned()
             if doc.is_element(n, base.atom.CANVAS) { let zoom = s.texts[c.ls[ls].text].zoom; nat.w *= zoom; nat.h *= zoom }
             c.w[x].nat = nat
@@ -374,7 +374,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
             // (including other form controls and images) remains atomic.
             let check = doc.attr(n,base.atom.TYPE) is .Some(kind) &&
                 (std.text.ascii_lower_str(base.own(kind)) == "checkbox" || std.text.ascii_lower_str(base.own(kind)) == "radio")
-            if doc.is_element(n,base.atom.INPUT) && check && s.pool[pool].appearance_none &&
+            if doc.is_element(n,base.atom.INPUT) && check && s.pool[pool].appearance_none && !s.pseudos.is_empty() &&
                 (s.pseudos.contains((n.ix,css.Pseudo.Before)) || s.pseudos.contains((n.ix,css.Pseudo.After))) {
                 // The control itself establishes the same containing blocks
                 // before its generated children are built.
@@ -404,7 +404,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
         if display is .ListItem { add_marker(mut c, mut b, s, n, pool, x) }
     }
     let skipped = s.pool[pool].content_visibility_hidden && !c.has(parent,W_GONE)
-    if !skipped { pseudo(mut c, mut b, doc, s, inner, n, .Before, abs, fix) }
+    if !skipped && !s.pseudos.is_empty() { pseudo(mut c, mut b, doc, s, inner, n, .Before, abs, fix) }
     let closed = false
     if doc.is_element(n,base.atom.DETAILS) {
         let slot = css.style_id(s,n,.DetailsContent)
@@ -432,7 +432,7 @@ priv fn replace(mut c: Ctx, x: u32) {
 /// The box of an element or pseudo-element, attached to `parent`.
 priv fn make(mut c: Ctx, doc: dom.Document, s: css.Styles, parent: u32, n: base.NodeId, p: css.Pseudo, pool: u32, ls0: u32, abs: u32, fix: u32) -> u32 {
     let ls = ls0
-    let l: LStyle = c.ls[ls]
+    let l: view LStyle = c.ls[ls]
     let d = l.display
     let flags: u32 = 0
     let oof = l.position is .Absolute | .Fixed
@@ -524,11 +524,19 @@ priv fn takes_viewport_overflow(c: Ctx, doc: dom.Document, s: css.Styles, n: bas
 }
 
 priv fn leave(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, f: Frame) {
-    if f.el.is_some() && (!s.pool[f.style].content_visibility_hidden || c.has(f.box,W_GONE)) {
+    if f.el.is_some() && !s.pseudos.is_empty() && (!s.pool[f.style].content_visibility_hidden || c.has(f.box,W_GONE)) {
         pseudo(mut c, mut b, doc, s, f.box, f.el, .After, f.cb_abs, f.cb_fix)
     }
     if f.made != NONE {
-        if f.el.is_some() && doc.attr(f.el, base.atom.CONTENTEDITABLE) is .Some(v) { if v != "false" { open_line(mut c, f.made) } }
+        if f.el.is_some() && (c.t.boxes[f.made].kind is .Block | .Grid | .Flex) && !doc.at(f.el).attrs.is_empty() {
+            let empty = true
+            let at = c.t.boxes[f.made].first
+            while at != NONE {
+                if !c.has(at, W_SPACE | W_OOF) { empty = false; break }
+                at = c.t.boxes[at].next
+            }
+            if empty && doc.attr(f.el, base.atom.CONTENTEDITABLE) is .Some(v) && v != "false" { open_line(mut c, f.made) }
+        }
         c.fix_children(f.made)
     }
     if f.el.is_some() { b.counters.truncate_scope(f.counters,b.level) }
@@ -920,13 +928,22 @@ priv fn drop_child(mut c: Ctx, p: u32, before: u32, at: u32) {
 
 priv fn is_table_part(k: Kind) -> bool { k is .TableGroup | .TableRow | .TableCell | .TableCaption | .TableColumn }
 
+priv fn want_kind(tag: u8, k: Kind) -> bool {
+    match tag {
+        0 => k is .TableGroup | .TableRow | .TableCaption | .TableColumn
+        1 => k is .TableRow
+        2 => k is .TableCell
+        _ => !is_table_part(k)
+    }
+}
+
 /// Children of kind `want` may stay; runs of the others are wrapped in an anonymous `kind`.
-priv fn wrap_others(mut c: Ctx, p: u32, want: fn(Kind) -> bool, kind: Kind, display: css.Display, level: bool) {
+priv fn wrap_others(mut c: Ctx, p: u32, want: u8, kind: Kind, display: css.Display, level: bool) {
     let before: u32 = NONE
     let at = c.t.boxes[p].first
     while at != NONE {
         let next = c.t.boxes[at].next
-        if want(c.t.boxes[at].kind) || c.has(at, W_OOF) && c.t.boxes[at].kind is .Block {
+        if want_kind(want, c.t.boxes[at].kind) || c.has(at, W_OOF) && c.t.boxes[at].kind is .Block {
             before = at
             at = next
             continue
@@ -936,7 +953,7 @@ priv fn wrap_others(mut c: Ctx, p: u32, want: fn(Kind) -> bool, kind: Kind, disp
         let to = at
         // Whitespace between orphan table parts must not turn them into
         // separate tables. The generated row removes it between cells.
-        while to != NONE && (!want(c.t.boxes[to].kind) || kind is .Table && c.has(to,W_SPACE)) {
+        while to != NONE && (!want_kind(want, c.t.boxes[to].kind) || kind is .Table && c.has(to,W_SPACE)) {
             if !c.has(to, W_SPACE) { last = to }
             to = c.t.boxes[to].next
         }
@@ -956,11 +973,6 @@ priv fn wrap_others(mut c: Ctx, p: u32, want: fn(Kind) -> bool, kind: Kind, disp
     }
 }
 
-priv fn in_table(k: Kind) -> bool { k is .TableGroup | .TableRow | .TableCaption | .TableColumn }
-priv fn in_group(k: Kind) -> bool { k is .TableRow }
-priv fn in_row(k: Kind) -> bool { k is .TableCell }
-priv fn not_part(k: Kind) -> bool { !is_table_part(k) }
-
 /// Once all children of `p` are there: wrap what needs an anonymous parent and decide whether `p`
 /// lays out lines or blocks.
 pub fn Ctx.fix_generated_children(mut c: Ctx, p: u32) {
@@ -970,9 +982,9 @@ pub fn Ctx.fix_generated_children(mut c: Ctx, p: u32) {
 pub fn Ctx.fix_children(mut c: Ctx, p: u32) {
     let kind = c.t.boxes[p].kind
     match kind {
-        .Table => wrap_others(mut c, p, in_table, .TableRow, .TableRow, false)
-        .TableGroup => wrap_others(mut c, p, in_group, .TableRow, .TableRow, false)
-        .TableRow => wrap_others(mut c, p, in_row, .TableCell, .TableCell, false)
+        .Table => wrap_others(mut c, p, 0, .TableRow, .TableRow, false)
+        .TableGroup => wrap_others(mut c, p, 1, .TableRow, .TableRow, false)
+        .TableRow => wrap_others(mut c, p, 2, .TableCell, .TableCell, false)
         .TableColumn | .Replaced | .Text | .Break | .WordBreak | .Marker => {}
         _ => {
             let parts = false
@@ -983,7 +995,7 @@ pub fn Ctx.fix_children(mut c: Ctx, p: u32) {
             }
             if parts {
                 let inline = kind is .Inline
-                wrap_others(mut c, p, not_part, .Table, if inline { .InlineTable } else { .Table }, inline)
+                wrap_others(mut c, p, 3, .Table, if inline { .InlineTable } else { .Table }, inline)
             }
             if kind is .Flex | .Grid { fix_flex(mut c, p) } else { fix_flow(mut c, p) }
         }

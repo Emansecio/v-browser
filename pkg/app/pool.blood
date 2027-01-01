@@ -205,6 +205,18 @@ pub fn Pool.idle(p: Pool) -> Option<u64> {
     best
 }
 
+/// Prefer an idle worker whose last committed ticket matches `previous`, otherwise least used.
+pub fn Pool.idle_for(p: Pool, previous: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let pages: u64 = 0
+    for i in 0..p.workers.len() {
+        if !(p.workers[i].state is .Idle) { continue }
+        if p.workers[i].ticket == previous { return .Some(i) }
+        if best.is_none() || p.workers[i].pages < pages { best = .Some(i); pages = p.workers[i].pages }
+    }
+    best
+}
+
 /// Gives `job` (as `Job.encode` wrote it) to the idle worker in `slot`. It's killed at `deadline`.
 pub fn Pool.give(mut p: Pool, mut poller: std.sys.Poller, slot: u64, ticket: u64, job: [u8], deadline: u64) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     p.workers[slot].state = .Busy
@@ -434,8 +446,24 @@ pub fn resident(pid: i32, page: u64) -> u64 needs { std.sys.Fs, Sys } {
 
 /// Deadlines, memory and the dead. Call it at least as often as `Pool.pause` asks.
 pub fn Pool.tick(mut p: Pool, mut poller: std.sys.Poller) needs { std.sys.Host, std.sys.ProcSys, Sys } {
+    let any_active = !p.dead.is_empty()
+    let any_busy = false
+    for w in p.workers {
+        if w.state is .Busy { any_active = true; any_busy = true; break }
+        if w.state is .Dying | .Starting { any_active = true }
+    }
+    if !any_active { return }
     let now = std.perf.now_ns()
     p.reap(mut poller)
+    if !any_busy {
+        for i in 0..p.workers.len() {
+            if p.workers[i].state is .Starting && now > p.workers[i].started + 10_000_000_000 {
+                spawn_flop(mut p, now, "it said nothing for 10 s")
+                p.end_worker(mut poller, i)
+            }
+        }
+        return
+    }
     let look = now >= p.next_look
     if look { p.next_look = now + 50_000_000 }
     for i in 0..p.workers.len() {
@@ -462,9 +490,13 @@ pub fn Pool.tick(mut p: Pool, mut poller: std.sys.Poller) needs { std.sys.Host, 
 
 /// How long the caller may sleep before the next `tick`, or `None` for as long as nothing happens.
 pub fn Pool.pause(p: Pool) -> Option<u64> {
+    p.pause_at(std.perf.now_ns())
+}
+
+/// Same as `pause`, reusing a timestamp the caller already read.
+pub fn Pool.pause_at(p: Pool, now: u64) -> Option<u64> {
     if p.dead.len() > 0 { return .Some(5_000_000) }
     let best: Option<u64> = .None
-    let now = std.perf.now_ns()
     for i in 0..p.config.size {
         let w:view Worker = p.workers[i]
         let t: u64 = match w.state {

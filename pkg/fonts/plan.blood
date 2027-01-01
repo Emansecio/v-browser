@@ -221,14 +221,18 @@ priv const LANGS: [(str, str); 74] = [
 
 priv fn lang_tag(lang: str) -> u32 {
     if lang.is_empty() { return 0 }
-    let l = fold_name(lang)
-    let cut = l.find("-") ?? l.len()
-    let main: view str = l[0..cut]
-    if main == "zh" {
+    let b: [u8] = lang
+    let cut: u64 = 0
+    while cut < b.len() && b[cut] != '-' { cut += 1 }
+    if cut == 2 && (b[0] == 'z' || b[0] == 'Z') && (b[1] == 'h' || b[1] == 'H') {
+        let l = fold_name(lang)
         if l.contains("hk") || l.contains("mo") { return 0x5A484820 }
         return if l.contains("hant") || l.contains("tw") { 0x5A485420 } else { 0x5A485320 }
     }
-    for p in LANGS { if p.0 == main { return tag4(p.1) } }
+    let main: view str = lang[0..cut]
+    for p in LANGS {
+        if p.0.len() == main.len() && std.text.eq_ignore_ascii_case(main, p.0) { return tag4(p.1) }
+    }
     0
 }
 

@@ -127,13 +127,23 @@ pub fn probe(move bytes: Vec<u8>) -> Picture {
 pub fn premultiply(mut px: [u8]) {
     let i: u64 = 0
     let n = px.len()
-    while i + 4 <= n {
-        // Eight opaque pixels need no conversion (common in both
-        // photographs and screenshots). Only test alpha lanes.
-        if i+32 <= n && (std.simd.u8x32.load(px,i) == 255u8).bitmask() & 0x88888888 == 0x88888888 {
-            i += 32
-            continue
+    while i + 32 <= n {
+        let mask = (std.simd.u8x32.load(px,i) == 255u8).bitmask() & 0x88888888u32
+        if mask != 0x88888888u32 {
+            let bad = ~mask & 0x88888888u32
+            while bad != 0 {
+                let off = i + ((bad.trailing_zeros() >> 2) * 4).to_u64()
+                bad &= bad - 1
+                let a = px[off + 3].to_u32()
+                for k in 0u64..3 {
+                    let t = px[off + k].to_u32() * a + 128
+                    px[off + k] = ((t + (t >> 8)) >> 8).to_u8()
+                }
+            }
         }
+        i += 32
+    }
+    while i + 4 <= n {
         let a = px[i + 3].to_u32()
         if a != 255 {
             for k in 0u64..3 {
@@ -185,16 +195,26 @@ priv const UNPREMUL_M: [u32; 256] = [
 pub fn unpremultiply(mut px: [u8]) {
     let i: u64 = 0
     let n = px.len()
-    while i + 4 <= n {
-        // Eight opaque pixels need no conversion (common in both
-        // photographs and screenshots). Only test alpha lanes.
-        if i + 32 <= n {
-            let v = std.simd.u8x32.load(px, i)
-            if ((v == 255u8).bitmask() | (v == 0u8).bitmask()) & 0x88888888 == 0x88888888 {
-                i += 32
-                continue
+    while i + 32 <= n {
+        let v = std.simd.u8x32.load(px, i)
+        let mask = ((v == 255u8).bitmask() | (v == 0u8).bitmask()) & 0x88888888u32
+        if mask != 0x88888888u32 {
+            let bad = ~mask & 0x88888888u32
+            while bad != 0 {
+                let off = i + ((bad.trailing_zeros() >> 2) * 4).to_u64()
+                bad &= bad - 1
+                let a = px[off + 3].to_u64()
+                let m = UNPREMUL_M[a].to_u64()
+                let half = a >> 1
+                for k in 0u64..3 {
+                    let t = ((px[off + k].to_u64() * 255 + half) * m) >> 24
+                    px[off + k] = if t > 255 { 255 } else { t.to_u8() }
+                }
             }
         }
+        i += 32
+    }
+    while i + 4 <= n {
         let a = px[i + 3].to_u64()
         if a != 255 && a != 0 {
             let m = UNPREMUL_M[a].to_u64()

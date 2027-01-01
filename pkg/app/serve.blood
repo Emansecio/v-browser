@@ -175,13 +175,18 @@ priv fn respond(mut s: Server, i: u64, status: u16, mime: str, body: [u8]) needs
     s.clients[i].job = ""
     if s.stopping != 0 { s.clients[i].close = true }
     let close = s.clients[i].close
-    let extra: str = "X-Request-Id: $id\r\nContent-Security-Policy: sandbox; default-src 'none'\r\n"
-    if s.clients[i].unsettled { extra.push("X-Blood-Note: page did not settle\r\n"); s.clients[i].unsettled = false }
-    if s.clients[i].pending_note != "" { extra.push("X-Blood-Note: ${s.clients[i].pending_note}\r\n"); s.clients[i].pending_note = "" }
-    if status == 401 { extra.push("WWW-Authenticate: Bearer\r\n") }
-    if status == 429 { extra.push("Retry-After: 1\r\n") }
     let length = body.len()+s.clients[i].relay.length
-    push_head(mut s.clients[i].tx, status, mime, length, extra, close)
+    s.clients[i].tx.push_str("HTTP/1.1 ")
+    s.clients[i].tx.push_u64(status.to_u64())
+    s.clients[i].tx.push_str(" ${reason(status)}\r\n")
+    if mime.len() > 0 { s.clients[i].tx.push_str("Content-Type: $mime\r\n") }
+    s.clients[i].tx.push_str("Content-Length: $length\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nX-Request-Id: $id\r\nContent-Security-Policy: sandbox; default-src 'none'\r\n")
+    if s.clients[i].unsettled { s.clients[i].tx.push_str("X-Blood-Note: page did not settle\r\n"); s.clients[i].unsettled = false }
+    if s.clients[i].pending_note != "" { s.clients[i].tx.push_str("X-Blood-Note: ${s.clients[i].pending_note}\r\n"); s.clients[i].pending_note = "" }
+    if status == 401 { s.clients[i].tx.push_str("WWW-Authenticate: Bearer\r\n") }
+    if status == 429 { s.clients[i].tx.push_str("Retry-After: 1\r\n") }
+    if close { s.clients[i].tx.push_str("Connection: close\r\n") }
+    s.clients[i].tx.push_str("\r\n")
     s.clients[i].tx.push_bytes(body)
     account(mut s,i)
     let us = (std.perf.now_ns() - s.clients[i].started) / 1000
@@ -211,15 +216,14 @@ priv fn invalid(mut s: Server, i: u64, status: u16, why: str) needs { std.sys.Ho
 priv fn dispatch(mut s: Server) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     while s.queued > 0 {
         if s.assigned.len() >= capacity(s) { return }
-        let .Some(slot) = s.pool.idle() else { return }
         let best = s.front
         let until = s.clients[best].deadline
         if until <= std.perf.now_ns() { reject(mut s, best, 504, "timeout", "expired in queue"); continue }
-        if s.cfg.pool.warm && s.clients[best].previous != 0 {
-            for j in 0..s.pool.workers.len() {
-                if s.pool.workers[j].state == .Idle && s.pool.workers[j].ticket == s.clients[best].previous { slot = j; break }
-            }
-        }
+        let .Some(slot) = (if s.cfg.pool.warm && s.clients[best].previous != 0 {
+            s.pool.idle_for(s.clients[best].previous)
+        } else {
+            s.pool.idle()
+        }) else { return }
         s.pool.workers[slot].raw = s.cfg.pool.warm && !s.clients[best].json
         if s.clients[best].network { s.fetching += 1 }
         s.pool.give(mut s.poller, slot, s.clients[best].id, s.clients[best].job, until)
@@ -427,7 +431,7 @@ priv fn run_server(mut s: Server, listener: std.os.Fd, signals: std.sys.SignalWa
             std.sys.Poll.deregister(mut s.poller, listen_fd)?
         }
         let now = std.perf.now_ns()
-        let pause = s.pool.pause() ?? 500_000_000
+        let pause = s.pool.pause_at(now) ?? 500_000_000
         // A running deadline is owned by Pool.tick. Scan client slots
         // only at the next actual expiry, not for each socket wakeup.
         if now >= s.next_expiry || s.stopping != 0 {
@@ -448,7 +452,7 @@ priv fn run_server(mut s: Server, listener: std.os.Fd, signals: std.sys.SignalWa
         if s.queued>0 && s.fetching>0 && s.cfg.in_flight>s.cfg.pool.size && s.stopping==0 {
             pause = std.num.min(pause,s.next_sample.saturating_sub(now))
         }
-        pause = std.num.min(pause, s.pool.pause() ?? 500_000_000)
+        pause = std.num.min(pause, s.pool.pause_at(now) ?? 500_000_000)
         if !s.log_buf.is_empty() {
             let end = s.log_buf.len() - 1
             std.sys.Stdio.eprintln(std.text.from_utf8_slice(s.log_buf.view_range(0, end)) ?? "")

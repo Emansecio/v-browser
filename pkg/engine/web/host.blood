@@ -489,6 +489,7 @@ pub linear struct Host {
     /// Events that came while something waited for others: handled first.
     pub backlog: Vec<net.Event>
     pub bound: Vec<BoundEvent>
+    pub bound_at: u64 = 0
     /// Things a person debugging the page would want to know: failed loads, script errors.
     pub notes: Vec<str>
     priv rejection_counts: Map<str, (u64, u64)> = Map.new()
@@ -525,6 +526,13 @@ pub fn Host.new(move io: net.Handle, move o: PageOptions) -> Host {
         pictures: paint.Images.new(), paint_cache: paint.Cache.new(), db: move db, font: FontState {}, backlog: [], bound: [], notes: []
         scheduler: Scheduler { epoch: now() }, tools: Tools { offline }, clock, cssom: Cssom.new()
     }
+}
+
+pub fn Host.has_bound(h: Host) -> bool { h.bound_at < h.bound.len() }
+
+pub fn Host.clear_bound(mut h: Host) {
+    h.bound.clear()
+    h.bound_at = 0
 }
 
 pub fn View.new(o: PageOptions, size: base.Size) -> View {

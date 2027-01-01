@@ -431,6 +431,32 @@ priv fn walk(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, phase: Phase
     if v.scene.inner_phases[b] & bit == 0 { return }
     p.depth += 1
     let mine = v.scene.layer[b]
+    if !v.scene.chunks.is_empty() && v.scene.chunks.get_view(b) is .Some(chunks) {
+        for ci in 0..chunks.len() {
+            let ch = chunks[ci]
+            if ch.phases & bit == 0 || (!ch.has_empty && !sees(p, ch.ink)) { continue }
+            let c = ch.first
+            while c != ch.end {
+                let k = v.tree.boxes[c].kind
+                if v.scene.layer[c] == mine && !(k is .Text | .Break | .WordBreak) && sees(p, v.scene.ink[c]) {
+                    if k is .Marker && !text_style(v,c).list_inside {
+                        if phase is .Foreground { paint_atomic(mut p,mut db,v,c) }
+                    } else if atomic_kids {
+                        if phase is .Foreground { paint_atomic(mut p, mut db, v, c) }
+                    } else if k is .Inline {
+                        if v.tree.boxes[c].first != NONE && v.scene.inner_phases[c] & bit != 0 { walk(mut p, mut db, v, c, phase) }
+                    } else if !(style(v, c).float is .None) && v.tree.boxes[c].node.is_some() {
+                        if phase is .Floats { paint_atomic(mut p, mut db, v, c) }
+                    } else if !v.tree.boxes[c].inline_level {
+                        if v.scene.box_phases[c] & bit != 0 { walk_block(mut p, mut db, v, c, phase) }
+                    }
+                }
+                c = v.tree.boxes[c].next
+            }
+        }
+        p.depth -= 1
+        return
+    }
     let c = v.tree.boxes[b].first
     while c != NONE {
         let k = v.tree.boxes[c].kind
@@ -485,13 +511,15 @@ priv fn paint_lines(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32) {
     let mine = v.scene.layer[b]
     let ox = v.scene.at[b].x - v.tree.boxes[b].scroll_x
     let oy = v.scene.at[b].y - v.tree.boxes[b].scroll_y
+    let bs: view css.ComputedStyle = style(v, b)
+    let can_elide = bs.text_overflow_ellipsis && !(bs.overflow_x is .Visible)
     for l in from..to {
         let line = v.tree.lines[l]
         // Tall inline boxes can stick out of their line; half a screen of slack is plenty for text
         // and `ink` has already dealt with the block as a whole.
         let slack = 400.0 + line.h
         if oy + line.y - slack > p.cull.bottom() || oy + line.y + line.h + slack < p.cull.y { continue }
-        let shortened = elide(mut p, mut db, v, b, line, ox, oy)
+        let shortened = can_elide && elide(mut p, mut db, v, b, line, ox, oy)
         for f in line.from..line.to {
             if v.scene.layer[v.tree.frags[f].box] == mine { paint_frag(mut p, mut db, v, f, l, b, ox, oy) }
         }

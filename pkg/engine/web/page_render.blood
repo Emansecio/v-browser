@@ -702,6 +702,7 @@ pub fn Host.reset(mut h: Host) {
     h.scheduler = Scheduler { epoch: now() }
     h.cssom = Cssom.new()
     h.bound = []
+    h.bound_at = 0
     h.notes = []
     h.rejection_counts = Map.new()
     h.network = NetworkState {}

@@ -538,7 +538,7 @@ pub fn fail_status(k: FailKind) -> u16 {
     }
 }
 
-priv fn put_json_str(mut b: std.bytes.Bytes, s: str) { b.push_str(std.json.encode<str>(s)) }
+priv fn put_json_str(mut b: std.bytes.Bytes, s: str) { std.json.push_str(mut b, s) }
 
 pub fn error_body(code: str, message: str, request_id: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
@@ -578,14 +578,18 @@ pub fn output_json(o: Output, request_id: str) -> std.bytes.Bytes {
         b.push_bytes(o.body)
     } else if is_text_type(o.content_type) {
         b.push_str(",\"content\":")
-        put_json_str(mut b, std.text.from_utf8_lossy(o.body))
+        if (try std.text.from_utf8_slice(o.body)) is .Ok(text) {
+            put_json_str(mut b, text)
+        } else {
+            put_json_str(mut b, std.text.from_utf8_lossy(o.body))
+        }
     } else {
         b.push_str(",\"base64\":\"")
         b.push_str(std.enc.base64_str(o.body, .Standard))
         b.push_str("\"")
     }
     b.push_str(",\"notes\":")
-    b.push_str(std.json.encode<Vec<str>>(o.notes))
+    if o.notes.is_empty() { b.push_str("[]") } else { b.push_str(std.json.encode<Vec<str>>(o.notes)) }
     if o.timings.len() > 0 {
         b.push_str(",\"timings\":{")
         for i in 0..o.timings.len() {

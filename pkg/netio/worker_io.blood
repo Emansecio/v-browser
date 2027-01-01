@@ -59,6 +59,7 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
     }
     if !save_session {
         io.cache = Cache.new(io.config.cache_bytes,"")
+        io.saved_cache_gen = std.u64.MAX
     }
     io.parked = if save_session { ticket } else { 0 }
 }
@@ -86,7 +87,10 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
         park_page(mut io,0)
     }
     io.parked = 0
-    if !hit { io.cache = Cache.new(config.cache_bytes,config.cache_dir) }
+    if !hit {
+        io.cache = Cache.new(config.cache_bytes,config.cache_dir)
+        io.saved_cache_gen = std.u64.MAX
+    }
     // Worker paths are captured from its environment once, before fork.
     config.home = io.config.home.clone()
     config.data_home = io.config.data_home.clone()
@@ -116,6 +120,18 @@ pub fn next_page(mut h:Handle, config:Config, previous:u64) -> Option<bool>
     let id = h.fresh_id()
     let settings = config.clone()
     h.send(.BeginPage {id,previous,config:move settings})
+    wait_next_page(mut h, id, config.clock_ms)
+}
+
+pub fn next_page_owned(mut h:Handle, move config:Config, previous:u64) -> Option<bool>
+    needs { std.sys.Clock } {
+    let id = h.fresh_id()
+    let clock_ms = config.clock_ms
+    h.send(.BeginPage {id,previous,config:move config})
+    wait_next_page(mut h, id, clock_ms)
+}
+
+priv fn wait_next_page(mut h:Handle, id:ReqId, clock_ms:f64) -> Option<bool> needs { std.sys.Clock } {
     let until = std.perf.now_ns()+2_000_000_000
     loop {
         let now = std.perf.now_ns()
@@ -127,7 +143,7 @@ pub fn next_page(mut h:Handle, config:Config, previous:u64) -> Option<bool>
             let seed = [0u8;32]
             for i in 0..32 { seed[i] = bytes[i+1] }
             h.seed = seed
-            h.epoch_ms = page_ms(config)
+            h.epoch_ms = if clock_ms > 0.0 { clock_ms } else { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
             h.epoch_ns = std.perf.now_ns()
             return .Some(bytes[0] == 1)
         }

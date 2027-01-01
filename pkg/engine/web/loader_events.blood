@@ -17,6 +17,7 @@ priv fn event_id(ev: net.Event) -> u64 {
         .WsOpened { id, .. } => id.raw
         .WsMessage { id, .. } => id.raw
         .WsClosed { id, .. } => id.raw
+        .Session { id, .. } => id.raw
     }
 }
 
@@ -239,13 +240,6 @@ priv fn sniffed(mut h: Host) {
     }
 }
 
-/// The slots that one request was for.
-priv fn sheet_and_twins(h: Host, ix: u32) -> Vec<u32> {
-    let all = [ix]
-    for i in 0..h.view.sheets.len() { if h.view.sheets[i].twin == ix { all.push(i.to_u32()) } }
-    all
-}
-
 priv fn sheet_came(mut h: Host, ix: u32, head: Option<net.Head>, kind: str, status: u16, bytes: [u8]) {
     let e = essence(kind)
     let strict = head is .Some(hd) && (lower(header(hd, "x-content-type-options")) == "nosniff" || opaque_text(hd, e, bytes))
@@ -296,8 +290,10 @@ priv fn on_done(mut h: Host, move p: Pending, move bytes: Vec<u8>) {
             }
         }
         .Sheet(ix) => {
-            let head = p.head.clone()
-            for k in sheet_and_twins(h, ix) { sheet_came(mut h, k, head, kind, status, bytes) }
+            let twins: Vec<u32> = []
+            for i in 0..h.view.sheets.len() { if h.view.sheets[i].twin == ix { twins.push(i.to_u32()) } }
+            sheet_came(mut h, ix, p.head, kind, status, bytes)
+            for k in twins { sheet_came(mut h, k, p.head, kind, status, bytes) }
         }
         .Image(ix) => {
             if p.head is .Some(hd) {
@@ -320,7 +316,7 @@ priv fn on_done(mut h: Host, move p: Pending, move bytes: Vec<u8>) {
                 let entry = h.view.spec.entries[i]
                 h.view.spec.entries[i].available = status < 400 && !bytes.is_empty() && entry.dest is .Image && entry.mode is .NoCors
                 h.view.spec.entries[i].body = .Some(move bytes)
-                h.view.spec.entries[i].head = p.head.clone()
+                h.view.spec.entries[i].head = move p.head
             }
         }
         .Script(ix) => script_response(mut h, ix, status, kind, bytes, p.head)
@@ -364,7 +360,12 @@ priv fn on_failed(mut h: Host, move p: Pending, kind: net.ErrorKind, message: st
             if h.view.parent != NO_SLOT && !(kind is .Aborted) && !h.view.retired { h.note("frame: $message") }
             fail_document(mut h, .Net(kind), message)
         }
-        .Sheet(ix) => { for k in sheet_and_twins(h, ix) { sheet_lost(mut h, k, message) } }
+        .Sheet(ix) => {
+            let twins: Vec<u32> = []
+            for i in 0..h.view.sheets.len() { if h.view.sheets[i].twin == ix { twins.push(i.to_u32()) } }
+            sheet_lost(mut h, ix, message)
+            for k in twins { sheet_lost(mut h, k, message) }
+        }
         .Image(ix) => {
             let url: view str = h.images[ix].url
             let short: str = url[..url.floor_char_boundary(200)]
