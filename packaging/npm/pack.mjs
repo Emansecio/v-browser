@@ -95,7 +95,7 @@ function load(system, file) {
   } else if (data.length < 8 || data.readUInt32LE(0) !== 0xfeedfacf || data.readUInt32LE(4) !== spec.machine) {
     die(file + ' is not an arm64 Mach-O program');
   }
-  const m = /"name":"blood-browser","version":"([^"]+)"/.exec(data.toString('latin1'));
+  const m = /"name":"(?:agent|blood)-browser","version":"([^"]+)"/.exec(data.toString('latin1'));
   if (!m) die(file + " doesn't say which version of Blood Browser it is");
   return { data, version: m[1], sha256: sha256(data) };
 }
