@@ -4,7 +4,7 @@ test "an explicit pool remains fixed unless a larger in-flight cap is requested"
     provide { std.sys.Host, std.os.Libc } {
         let default = config(cli.matches(service_spec(),[])?)?
         assert default.pool.warm && default.pool.size>=1 && default.pool.size<=8
-        if std.os.target() is .Linux { assert default.in_flight==3*default.pool.size }
+        if std.os.target() is .Linux | .MacOs { assert default.in_flight==3*default.pool.size }
         else { assert default.in_flight==default.pool.size }
         let opted = config(cli.matches(service_spec(),["--warm-workers"])?)?
         assert opted.pool.warm && opted.in_flight==default.in_flight

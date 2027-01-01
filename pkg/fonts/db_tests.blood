@@ -216,15 +216,16 @@ test "rounding the descent down leaves the baseline alone" {
 /// real bold face. A family the page names gives its real bold on both.
 test "script fallback follows platform bold selection" {
     let db = FontDb.new()
+    let system = if std.os.target() is .MacOs { "Helvetica Neue" } else { "Noto Sans" }
     db_add_entry(mut db,FaceInfo { families:["DejaVu Sans"],coverage:[32,126] },0,0)
-    db_add_entry(mut db,FaceInfo { families:["Noto Sans"],coverage:[32,126] },0,0)
+    db_add_entry(mut db,FaceInfo { families:[system.clone()],coverage:[32,126] },0,0)
     db_add_entry(mut db,FaceInfo { families:["Noto Sans Thai"],coverage:[0xE01,0xE59],weight_min:700.0,weight_max:700.0,postscript:"Thai-Bold" },0,0)
     db_add_entry(mut db,FaceInfo { families:["Noto Sans Thai"],coverage:[0xE01,0xE59],postscript:"Thai-Regular" },0,0)
     db.files.push(FontFile { path:"test" })
     let q = Query { families:["system-ui"] }
     let latin = db.select(q, 'a')
     let thai = db.select(q, 0xE01)
-    assert db.info(latin).families[0] == "Noto Sans"
+    assert db.info(latin).families[0] == system
     assert db.info(thai).postscript == "Thai-Regular"
     q.weight = 700
     let heavy = db.select(q, 0xE01)

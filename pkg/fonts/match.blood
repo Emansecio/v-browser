@@ -753,7 +753,17 @@ priv fn ensure_order(mut db: FontDb, stack: u32, q: Query) {
             db.mac_tail_entries = n_entries
         }
         for e in db.mac_tail {
-            if e.to_u64() < n_entries && !seen[e.to_u64()] { order.push(e) }
+            if e.to_u64() >= n_entries || seen[e.to_u64()] { continue }
+            // The cached tail is regular-first. Prefer real bold within each
+            // family, keeping the regular face for glyphs missing in bold.
+            if q.weight >= 600 && !db.entries[e].info.families.is_empty() {
+                let family = fold_name(db.entries[e].info.families[0])
+                if db.nearest(family, q.weight.to_f32(), q.slant, q.stretch) is .Some(best) && !seen[best] {
+                    order.push(best)
+                    seen[best] = true
+                }
+            }
+            if !seen[e] { order.push(e); seen[e] = true }
         }
         db.stacks[stack].order = move order
         return
