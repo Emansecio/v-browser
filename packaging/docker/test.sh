@@ -16,7 +16,10 @@ cleanup() { docker rm -f "$name" "$name-api" "$name-open" >/dev/null 2>&1 || :; 
 trap cleanup EXIT
 run() { docker run --rm $platform "$image" "$@"; }
 
-check 'version' sh -c "docker run --rm $platform $image version | grep -qx 'blood-browser [0-9.]*'"
+version() {
+    run version | grep -Eqx 'blood-browser [0-9]+\.[0-9]+\.[0-9]+(-agent)?'
+}
+check 'version' version
 version_flag() {
     expected=$(run version) || return 1
     actual=$(run "$1" 2>&1) || return 1

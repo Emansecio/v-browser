@@ -28,7 +28,7 @@ while test $# -gt 0; do
 Usage: ./scripts/install-macos.sh [OPTIONS]
   --download      Download latest prebuilt release binary (~3s, falls back to fast local build if none published)
   --fast-build    Fast release build (--release --opt 2, no LTO, direct lld/ld64 + isolated obj cache)
-  --dev           Fastest dev build (--dev --opt 0 via blood daemon + isolated obj cache)
+  --dev           Incremental dev build (--dev --opt 1 via LLVM + isolated obj cache)
   --pgo           Maximum speed ThinLTO + PGO build (<0.15s no-op, 1-pass reuse, or fast 2-pass)
   --pgo-retrain   Force fresh PGO profile retraining (zero-Blood IR-replay when tree IR is already captured)
   --plain         Standard --release --opt 3 build with direct lld/ld64 (no ThinLTO + isolated obj cache)
@@ -168,11 +168,11 @@ if test "$downloaded" = 0; then
         BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$fast_obj_cache" \
             blood --store-branch main build pkg/app --release --opt 2 -o out/agent-browser
     elif test "$build_mode" = "dev"; then
-        # Omit BLOOD_CPU=native in --dev so Blood uses its fast dev backend instead of LLVM.
+        # Unoptimized native frames exhaust the stack before JS hits its recursion limit.
         dev_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/dev-objs}"
         mkdir -p "$dev_obj_cache"
-        BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$dev_obj_cache" \
-            blood --store-branch main build pkg/app --dev --opt 0 -o out/agent-browser
+        BLOOD_DEV_BACKEND=llvm BLOOD_LTO=off BLOOD_DIRECT_LD=1 BLOOD_OBJ_CACHE="$dev_obj_cache" \
+            blood --store-branch main build pkg/app --dev --opt 1 -o out/agent-browser
     else
         export BLOOD_CPU="${BLOOD_CPU:-native}"
         plain_obj_cache="${BLOOD_OBJ_CACHE:-$PWD/.blood/plain-objs}"

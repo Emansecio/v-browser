@@ -227,9 +227,8 @@ priv fn invoke_step(mut rt: js.Runtime, h: Handle, event: js.Value, name: str, p
         return
     }
     let .Some(k) = listener_slot else { return }
-    let target = if pos > 0 && step.target == rt.host.slots.event.at[i].path[pos - 1].target && !rt.host.slots.event.at[i].target.is_undefined() {
-        rt.host.slots.event.at[i].target
-    } else { wrap(mut rt, step.target) }
+    // Capture runs in reverse and can skip ancestors without listeners.
+    let target = wrap(mut rt, step.target)
     let related = if step.related.cls == 0 { js.NULL } else { wrap(mut rt, step.related) }
     rt.host.slots.event.at[i].target = target
     rt.host.slots.event.at[i].related = related

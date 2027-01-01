@@ -182,7 +182,7 @@ cd v-browser
 # Force fresh PGO retraining (zero-Blood IR-replay when tree IR is captured)
 ./scripts/install-macos.sh --pgo-retrain --register-mcp
 
-# Fast local release (--opt 2, no LTO) or incremental dev loop (--opt 0)
+# Fast local release (--opt 2, no LTO) or incremental dev loop (--opt 1)
 ./scripts/install-macos.sh --fast-build
 ./scripts/install-macos.sh --dev
 ```
