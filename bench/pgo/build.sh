@@ -27,7 +27,9 @@ export BLOOD_LTO=thin
 export BLOOD_CPU="${BLOOD_CPU:-native}"
 export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
 export BLOOD_THREADS="${BLOOD_THREADS:-$safe_jobs}"
-export BLOOD_QUERY_CACHE_MB="${BLOOD_QUERY_CACHE_MB:-256}"
+default_qcache=256
+if [[ "$mem_gb" -gt 0 && "$mem_gb" -le 18 ]]; then default_qcache=128; fi
+export BLOOD_QUERY_CACHE_MB="${BLOOD_QUERY_CACHE_MB:-$default_qcache}"
 
 # Pass-1 LTO strategy: Linux lld supports --lto-O0 --lto-CGO0 (12x faster ThinLTO link with 100%
 # identical PGO hashes); macOS ld64 lacks it, so no-LTO -O3 (0.5s link, 100% identical hashes) wins.

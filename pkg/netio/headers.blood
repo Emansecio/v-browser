@@ -1,6 +1,6 @@
 /// The headers a request carries, in the order and with the values Chrome gives each kind of
-/// request. What we are not is not claimed: there are no `Sec-CH-UA` headers unless the caller
-/// adds them, and the default `User-Agent` names this browser.
+/// request. What we are not is not claimed: low-entropy `Sec-CH-UA` headers on trustworthy
+/// origins and the default `User-Agent` both name this browser.
 namespace net
 
 /// scheme, host and port the way origins compare. "null" for anything without one.
@@ -142,6 +142,9 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
     mine.push(net.Header { name: "accept", value: move accept })
     if !i.origin.is_empty() { mine.push(net.Header { name: "origin", value: net.own(i.origin) }) }
     if secure {
+        mine.push(net.Header { name: "sec-ch-ua", value: "\"blood-browser\";v=\"0\"" })
+        mine.push(net.Header { name: "sec-ch-ua-mobile", value: "?0" })
+        mine.push(net.Header { name: "sec-ch-ua-platform", value: DEFAULT_CH_PLATFORM })
         let site = if i.page is .None { "none" } else { match i.rel { .Same => "same-origin", .SameSite => "same-site", .Cross => "cross-site" } }
         mine.push(net.Header { name: "sec-fetch-site", value: site })
         mine.push(net.Header { name: "sec-fetch-mode", value: fetch_mode(i.req.mode, i.req.dest) })

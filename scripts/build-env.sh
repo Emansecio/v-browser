@@ -99,8 +99,19 @@ vb_should_cold() {
         echo 1
     elif test "$mode" = "0"; then
         echo 0
-    elif test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8 && test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
-        echo 1
+    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
+        if test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8; then
+            echo 1
+        elif test -d .blood/store-main/k2-objects; then
+            obj_mb=$(du -sm .blood/store-main/k2-objects 2>/dev/null | awk '{print $1}' || echo 0)
+            if test "${obj_mb:-0}" -gt "${BLOOD_OBJ_MAX_MB:-2048}"; then
+                echo 1
+            else
+                echo 0
+            fi
+        else
+            echo 0
+        fi
     else
         echo 0
     fi

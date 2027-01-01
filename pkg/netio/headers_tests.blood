@@ -19,6 +19,9 @@ test "navigation order, fetch metadata, referrer policy and header boundaries" {
     })
     assert headers[0].name == "upgrade-insecure-requests" && headers[1].value == "Chosen"
     assert headers[2].name == "accept" && headers[2].value.starts_with("text/html")
+    assert header_all(headers, "sec-ch-ua") == "\"blood-browser\";v=\"0\""
+    assert header_all(headers, "sec-ch-ua-mobile") == "?0"
+    assert header_all(headers, "sec-ch-ua-platform") == DEFAULT_CH_PLATFORM
     assert header_all(headers, "sec-fetch-site") == "same-site"
     assert header_all(headers, "sec-fetch-dest") == "document"
     assert !has_header(headers, "host") && !has_header(headers, "x-test")
