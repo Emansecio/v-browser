@@ -460,7 +460,7 @@ priv fn Io.request_fonts(mut io: Io, id: ReqId, until: u64) needs { std.sys.Fs }
 }
 
 priv fn Io.command(mut io: Io, move c: net.Cmd)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
     match move c {
         .ParkPage(ticket) => park_page(mut io,ticket)
         .BeginPage {id,previous,config} => begin_page(mut io,id,previous,move config)

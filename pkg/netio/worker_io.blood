@@ -17,10 +17,16 @@ priv fn reusable_policy_with(a:Config,b:Config,env_ca:[str]) -> bool {
     a.cache_dir.is_empty() && b.cache_dir.is_empty()
 }
 
+priv fn abort_root_checks(mut io: Io) needs { std.sys.Process } {
+    if io.root_checks.is_empty_linear() { return }
+    let pending = std.mem.replace(mut io.root_checks, Vec.new_linear<RootCheck>())
+    Vec.drain_with(move pending, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+}
+
 /// The loop serializes this command after every old request. Nothing that
 /// could generate a page event may survive. In particular do not carry a
 /// connecting socket, WebSocket, proxy tunnel or partially read HTTP body.
-priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process } {
     let policy_ok = reusable_policy_with(io.config,io.config,io.env_ca_files) && io.groups.len() < 512
     let save_session = ticket != 0 && policy_ok
     // Keep clean idle keep-alive sockets and DNS entries across stateless serve turns
@@ -39,6 +45,7 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
         io.dns_drop_socket(i)
         io.lookups[i].live = false
     }
+    abort_root_checks(mut io)
     io.jobs = []
     io.free_jobs = []
     io.ids = Map.new()
@@ -46,7 +53,16 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
     io.permissions = []
     io.jar = Jar.new()
     io.dirty = []
-    for g in mut io.groups { g.waiting = []; g.dirty = false }
+    if !io.issuers.is_empty() {
+        let kept: Vec<Issuer> = []
+        for iss in move std.mem.take(mut io.issuers) {
+            if iss.done_ns != 0 {
+                kept.push(Issuer { url: move iss.url, done_ns: iss.done_ns, groups: [] })
+            }
+        }
+        io.issuers = move kept
+    }
+    for g in mut io.groups { g.waiting = []; g.dirty = false; g.paused = false; g.root_pending = false }
     if !keep_net {
         let key = [0u8;16]
         io.rng.take(mut key)
@@ -65,7 +81,7 @@ priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.
 }
 
 priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
-    needs { std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Fs } {
+    needs { std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Fs,std.sys.Process } {
     // Worker CA env vars are captured once before fork; merge before policy comparison.
     for ca in io.env_ca_files {
         if !config.ca_files.contains(ca) { config.ca_files.push(ca.clone()) }
@@ -76,6 +92,7 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
         for i in 0..io.conns.len_linear() {
             if io.conns[i].live { io.conn_shut(i.to_u32(),false) }
         }
+        abort_root_checks(mut io)
         let key = [0u8;16]
         io.rng.take(mut key)
         let sip = std.crypto.SipKey.from_bytes(key)
@@ -101,7 +118,7 @@ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
     let rebuild_roots = io.config.insecure != config.insecure || io.config.ca_files != config.ca_files
     io.config = move config
     if rebuild_block { io.block_filter = net.HostFilter.build(io.config.block_hosts) }
-    if rebuild_roots { io.roots.clear() }
+    if rebuild_roots { io.roots.clear(); io.issuers = [] }
     if io.offline_at == 0 || io.now.saturating_sub(io.offline_at) >= 5_000_000_000 {
         io.offline = startup_offline()
         io.offline_at = io.now

@@ -293,7 +293,7 @@ priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.Nod
         let list = rt.host.doc.take_children(parent)
         if !list.is_empty() {
             clear_detached_modals(mut rt.host)
-            if !rt.host.view.sheets.is_empty() && rt.host.doc.is_connected(parent) { rt.host.after_removal() }
+            if rt.host.doc.is_connected(parent) { rt.host.after_removal() }
         }
         return list
     }

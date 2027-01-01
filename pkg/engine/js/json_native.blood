@@ -382,10 +382,14 @@ priv fn json_container_fast(mut rt: Runtime, mut w: JsonWriter, v: Value) fails 
     let vix = v.ix()
     if rt.kind_of(vix) == CLASS_ARRAY && rt.heap[vix] & HF_LAZY == 0 && !rt.inherits_elements(vix) && rt.shapes[rt.shape_of(vix)].flags & SF_INDEXES == 0 {
         let count = rt.array_len(vix).to_u64()
+        let max_out = std.num.min(MAX_STRING.to_u64(), rt.heap_limit)
         w.path.push(v)
         w.out.push_byte('[')
         for i in 0..count {
-            if i % 1024 == 0 { rt.poll()? }
+            if i % 1024 == 0 {
+                rt.poll()?
+                if w.out.len() > max_out { fail rt.range_error("JSON output too long") }
+            }
             if i > 0 { w.out.push_byte(',') }
             let list = rt.elems(vix)
             let elem = if i < rt.list_cap(list).to_u64() { rt.list_get(list, i.to_u32()) } else { EMPTY }

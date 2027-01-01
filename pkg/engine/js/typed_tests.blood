@@ -233,3 +233,23 @@ test "typed array from a long string stays small" {
     assert rt.eval_script("Uint8Array.from('x'.repeat(4000000),c=>c.charCodeAt(0)).length", "long.js")? == Value.int(4000000)
     assert (std.perf.rss_bytes() ?? 0).saturating_sub(before) < 67_108_864
 }
+
+test "typed array with() handles ResizableArrayBuffer growth in valueOf without OOB" {
+    verify_script("const rab=new ArrayBuffer(2,{maxByteLength:16});const ta=new Uint8Array(rab);ta[0]=7;ta[1]=8;ta.with(3,{valueOf(){rab.resize(16);return 99}}).join()", "7,8")?
+}
+
+test "JSON.stringify enforces heap_limit on sparse and undefined arrays" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let lim = rt.live_bytes + 1_000_000
+    rt.set_heap_limit(lim)
+    let before = std.perf.rss_bytes() ?? 0
+    let sparse = rt.eval_script("try{JSON.stringify(new Array(20000000));'OK'}catch(e){e.name}", "sparse.js")?
+    assert rt.to_utf8(sparse) == "RangeError"
+    assert (std.perf.rss_bytes() ?? 0).saturating_sub(before) < 33_554_432
+    let before2 = std.perf.rss_bytes() ?? 0
+    let undefs = rt.eval_script("const a=[undefined];a.length=20000000;try{JSON.stringify(a);'OK'}catch(e){e.name}", "undefs.js")?
+    assert rt.to_utf8(undefs) == "RangeError"
+    assert (std.perf.rss_bytes() ?? 0).saturating_sub(before2) < 33_554_432
+}
+

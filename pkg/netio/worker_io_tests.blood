@@ -65,3 +65,43 @@ test "begin_page policy switch clears dirty groups and invalidates stale TLS roo
         assert ok
     }
 }
+
+test "park_page and begin_page clear paused groups, in-flight issuers, and pending root_checks" {
+    provide { std.sys.Host } {
+        let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+        let events = evs.sink()
+        let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
+        let opened = try io_open(Config {}, events, boot)
+        match move opened {
+            .Ok(io) => {
+                io.groups.push(Group { key: "k", host: "a.test", port: 443, secure: true, direct: true, paused: true, root_pending: true })
+                io.issuers.push(Issuer { url: "http://ca.test/pending.crt", done_ns: 0, groups: [0] })
+                io.issuers.push(Issuer { url: "http://ca.test/done.crt", done_ns: 1, groups: [0] })
+                let cmd = std.sys.argv_command(["/bin/true"])
+                let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }
+                if move (try std.sys.spawn_io(cmd, opts)) is .Ok(child) {
+                    io.root_checks.push_linear(RootCheck { group: 0, until_ns: io.now + 3 * SEC, child: move child })
+                }
+                park_page(mut io, 0)
+                let ok1 = io.root_checks.is_empty_linear()
+                let ok2 = !io.groups[0].paused && !io.groups[0].root_pending
+                let ok3 = io.issuers.len() == 1 && io.issuers[0].url == "http://ca.test/done.crt" && io.issuers[0].groups.is_empty()
+                begin_page(mut io, ReqId { raw: 1 }, 0, Config { insecure: true })
+                let ok4 = io.issuers.is_empty() && io.groups.is_empty()
+                io.poll_roots()
+                io.close()
+                events.release()
+                evs.release()
+                std.sync.Channel.close_drain(move boot, { move b => b.release() })
+                assert ok1 && ok2 && ok3 && ok4
+            }
+            .Err(_) => {
+                events.release()
+                evs.release()
+                std.sync.Channel.close_drain(move boot, { move b => b.release() })
+                assert false
+            }
+        }
+    }
+}
+

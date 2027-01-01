@@ -264,7 +264,7 @@ priv fn typed_method(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw }
             let dbuf = std.mem.take(mut rt.buffers[dst.index])
             dbuf.copy_from_slice(dst.off, rt.buffers[src.index], src.off, nbytes)
             rt.buffers[dst.index] = move dbuf
-            write_bits(mut rt, dst, at_i * width, width, true, replace)
+            if at_i < len { write_bits(mut rt, dst, at_i * width, width, true, replace) }
             return dest
         }
         let oob = encode_element(mut rt, kind, UNDEFINED)?

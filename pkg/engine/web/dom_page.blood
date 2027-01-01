@@ -7,6 +7,7 @@ pub fn Host.after_removal(mut h: Host) {
     dialogs_removed(mut h)
     screen_removed(mut h)
     if !h.view.frames.is_empty() { discard_removed_frames(mut h) }
+    if h.view.base_node.is_some() && !h.doc.is_connected(h.view.base_node) { find_base(mut h) }
     for i in 0..h.view.sheets.len() {
         if h.view.sheets[i].dead || h.doc.is_connected(h.view.sheets[i].owner) { continue }
         h.view.sheets[i].dead = true

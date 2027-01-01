@@ -132,6 +132,8 @@ check('js: a text page wraps its lines whatever policy came with it', (await run
     const r = await run('eval', `${base}/late${i}`, '--script', 'getComputedStyle(document.body).backgroundColor');
     check(`js: a style applied by its preload's load event, ${i + 1}`, r.out.toString().trim() === '"rgb(1, 2, 3)"', r.out + r.err);
   }
+  const rem = await run('eval', 'data:text/html,<head><base href="https://other.test/sub/"></head><body><div id="b"><iframe src="about:blank"></iframe></div></body>', '--script', 'const f0=window.frames.length;document.getElementById("b").innerHTML="";const f1=window.frames.length;const u0=document.baseURI;document.head.textContent="";const u1=document.baseURI;f0+":"+f1+":"+(u0==="https://other.test/sub/")+":"+(u1!==u0)');
+  check('js: clearing children without stylesheets discards iframes and resets baseURI', rem.out.toString().trim() === '"1:0:true:true"', rem.out + rem.err);
 }
 // The agent and saved scripts have a loop of their own around the page.
 if (process.platform === 'win32') {

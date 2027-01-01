@@ -169,3 +169,15 @@ test "the end of the text closes an open attribute selector" {
         assert !ok
     }
 }
+
+test "query('#id') on a detached element with a duplicate id finds its descendant" {
+    let d = dom.Document.new()
+    let root = d.create_element("div")
+    d.set_attr(root, base.atom.ID, "dup")
+    let child = d.create_element("span")
+    d.set_attr(child, base.atom.ID, "dup")
+    d.append(root, child)
+    let got = query(d, root, parse_selector("#dup")?, true)
+    assert got.len() == 1 && got[0] == child
+}
+
