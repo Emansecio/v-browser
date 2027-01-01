@@ -66,6 +66,21 @@ test "answers that break small rules are taken as Chrome takes them" {
     assert answer([(":odd", "1"), (":status", "999"), ("x-a", " b\t")], false) == "1: 999 x-a=b;hello end;"
 }
 
+test "HPACK encodes small table updates with a five-bit prefix" {
+    for size in [0u8, 30u8, 31u8, 159u8] {
+        let p = joined(0)
+        let b = std.bytes.Bytes.new()
+        h2_frame(mut b, 4, 0, 0, [0, 1, 0, 0, 0, size])
+        assert told(mut p, b) == ""
+        p.out.clear()
+        let _ = p.h.request([http.H2Field.new(":method", "GET")], true, mut p.out)
+        let header = p.out.view_range(14, p.out.len())
+        if size < 31 { assert std.bytes.eq(header, [0x20 | size, 0x82]) }
+        else if size == 31 { assert std.bytes.eq(header, [0x3f, 0, 0x82]) }
+        else { assert std.bytes.eq(header, [0x3f, 128, 1, 0x82]) }
+    }
+}
+
 test "HPACK accepts the Google table update and retains entries beyond 4096 bytes" {
     let p = joined(2)
     let b = std.bytes.Bytes.new()

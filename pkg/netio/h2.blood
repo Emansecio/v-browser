@@ -148,12 +148,18 @@ pub fn H2.request(mut h: H2, fields: Vec<http.H2Field>, end: bool, mut out: std.
     h.hpack_buf.clear()
     if h.table_size is .Some(size) {
         // A dynamic table size update to `size`, capped at what Chrome keeps.
-        let want = std.num.min(size, 65_536)
-        h.hpack_buf.push_byte(0x3f)
-        let rest = want - 31
-        h.hpack_buf.push_byte(((rest & 0x7f) | 0x80).to_u8())
-        h.hpack_buf.push_byte((((rest >> 7) & 0x7f) | 0x80).to_u8())
-        h.hpack_buf.push_byte(((rest >> 14) & 0x7f).to_u8())
+        let want = std.num.min(size, H2_TABLE)
+        if want < 31 {
+            h.hpack_buf.push_byte(0x20 | want.to_u8())
+        } else {
+            h.hpack_buf.push_byte(0x3f)
+            let rest = want - 31
+            while rest >= 128 {
+                h.hpack_buf.push_byte(((rest & 127) | 128).to_u8())
+                rest >>= 7
+            }
+            h.hpack_buf.push_byte(rest.to_u8())
+        }
         h.table_size = .None
     }
     http.hpack_encode_stateless(fields, mut h.hpack_buf)
