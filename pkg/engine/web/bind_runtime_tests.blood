@@ -1,5 +1,15 @@
 namespace web
 
+test "PDF plugin and MIME entries survive collection between navigator reads" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let read = "navigator.plugins.item(0).name + ':' + navigator.mimeTypes.item(0).type"
+    assert rt.to_utf8(rt.eval_script(read, "pdf.js")?) == "PDF Viewer:application/pdf"
+    rt.collect()
+    assert rt.to_utf8(rt.eval_script(read, "pdf.js")?) == "PDF Viewer:application/pdf"
+}
+
 test "IDL: lazy globals, descriptors, node identity and reflected content" {
     let rt = js.Runtime.new()?
     defer rt.close()

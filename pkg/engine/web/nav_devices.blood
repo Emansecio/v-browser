@@ -142,11 +142,16 @@ priv const MIME_TYPES: [str; 2] = ["application/pdf", "text/pdf"]
 /// The plugin and MIME objects of this realm, made on first use.
 priv fn pdf_plugins(mut rt: js.Runtime) {
     if rt.host.platform.realm.pdf_mimes.len() > 0 { return }
+    // A cached Handle needs its JS wrapper alive so collection cannot recycle its slot.
     for i in 0..PLUGIN_NAMES.len() {
-        rt.host.platform.realm.pdf_plugins.push(add_plugin(mut rt, Plugin { name: PLUGIN_NAMES[i].clone(), description: "Portable Document Format", filename: "internal-pdf-viewer" }))
+        let plugin = add_plugin(mut rt, Plugin { name: PLUGIN_NAMES[i].clone(), description: "Portable Document Format", filename: "internal-pdf-viewer" })
+        rt.host.platform.realm.pdf_plugins.push(plugin)
+        let _ = rt.root(wrap_plugin(mut rt, plugin))
     }
     for i in 0..MIME_TYPES.len() {
-        rt.host.platform.realm.pdf_mimes.push(add_mime_type(mut rt, MimeType { kind: MIME_TYPES[i].clone(), description: "Portable Document Format", suffixes: "pdf", plugin: 0 }))
+        let mime = add_mime_type(mut rt, MimeType { kind: MIME_TYPES[i].clone(), description: "Portable Document Format", suffixes: "pdf", plugin: 0 })
+        rt.host.platform.realm.pdf_mimes.push(mime)
+        let _ = rt.root(wrap_mime_type(mut rt, mime))
     }
 }
 
