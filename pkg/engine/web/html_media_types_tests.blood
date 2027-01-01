@@ -72,3 +72,60 @@ test "PCM WAV metadata walks bounded RIFF chunks" {
     let zero_rate = good.clone(); zero_rate[24] = 0; zero_rate[25] = 0; zero_rate[26] = 0; zero_rate[27] = 0
     assert pcm_wav_metadata(zero_rate).is_none()
 }
+
+priv fn push_be32(mut b: Vec<u8>, v: u32) {
+    b.push((v >> 24).to_u8()); b.push((v >> 16).to_u8()); b.push((v >> 8).to_u8()); b.push(v.to_u8())
+}
+
+priv fn mp4_box(tag: [u8], payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_be32(mut out, (8 + payload.len()).to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(payload)
+    out
+}
+
+test "MP4 metadata parser reads mvhd duration and tkhd video dimensions safely" {
+    let ftyp = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isommp41")
+    let mvhd_body: Vec<u8> = []
+    for _ in 0..12 { mvhd_body.push(0) }
+    push_be32(mut mvhd_body, 1000)
+    push_be32(mut mvhd_body, 120500)
+    for _ in 0..80 { mvhd_body.push(0) }
+    let tkhd_body: Vec<u8> = []
+    for _ in 0..76 { tkhd_body.push(0) }
+    push_be32(mut tkhd_body, 1920 << 16)
+    push_be32(mut tkhd_body, 1080 << 16)
+    let moov_body: Vec<u8> = []
+    moov_body.push_bytes(mp4_box(b"mvhd", mvhd_body))
+    moov_body.push_bytes(mp4_box(b"trak", mp4_box(b"tkhd", tkhd_body)))
+    let file: Vec<u8> = []
+    file.push_bytes(ftyp)
+    file.push_bytes(mp4_box(b"moov", moov_body))
+    let .Some(info) = mp4_metadata(file) else { assert false; return }
+    assert info.duration == 120.5 && info.width == 1920 && info.height == 1080
+    assert mp4_metadata(file[..12]).is_none()
+    assert mp4_metadata(b"not-an-mp4-file-at-all").is_none()
+}
+
+test "WebM metadata parser reads EBML Info duration and Video dimensions safely" {
+    // EBML header + Segment(unknown) + Info(TimecodeScale=1_000_000, Duration=64250.0f64) + Tracks(1280x720)
+    let b: Vec<u8> = [
+        0x1A, 0x45, 0xDF, 0xA3, 0x87, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6D,
+        0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        // Info (size = 8 + 11 = 19 -> 0x93)
+        0x15, 0x49, 0xA9, 0x66, 0x93,
+        0x2A, 0xD7, 0xB1, 0x84, 0x00, 0x0F, 0x42, 0x40,
+        0x44, 0x89, 0x88, 0x40, 0xEF, 0x5F, 0x40, 0x00, 0x00, 0x00, 0x00,
+        // Tracks (size = 12 -> 0x8C) -> TrackEntry(10 -> 0x8A) -> Video(8 -> 0x88) -> 1280x720
+        0x16, 0x54, 0xAE, 0x6B, 0x8C,
+        0xAE, 0x8A,
+        0xE0, 0x88,
+        0xB0, 0x82, 0x05, 0x00,
+        0xBA, 0x82, 0x02, 0xD0
+    ]
+    let .Some(info) = webm_metadata(b) else { assert false; return }
+    assert info.duration == 64.25 && info.width == 1280 && info.height == 720
+    assert webm_metadata(b[..10]).is_none()
+    assert webm_metadata(b"not-a-webm-file-at-all").is_none()
+}

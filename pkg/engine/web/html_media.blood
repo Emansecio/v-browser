@@ -43,8 +43,14 @@ pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
     HTMLMediaElement_set_current_time(mut rt, this, 0.0)
     media_request(mut rt.host, this)
 }
-pub fn HTMLVideoElement_video_width() -> u32 { 0 }
-pub fn HTMLVideoElement_video_height() -> u32 { 0 }
+pub fn HTMLVideoElement_video_width(mut rt: js.Runtime, this: base.NodeId) -> u32 {
+    let i = media_ix(mut rt.host, this)
+    rt.host.html_api.media[i].video_width
+}
+pub fn HTMLVideoElement_video_height(mut rt: js.Runtime, this: base.NodeId) -> u32 {
+    let i = media_ix(mut rt.host, this)
+    rt.host.html_api.media[i].video_height
+}
 pub fn HTMLMediaElement_buffered(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
 pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
 pub fn HTMLMediaElement_seekable(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
@@ -70,6 +76,8 @@ pub struct HtmlMedia {
     pub network: u16 = 0
     pub url: str = ""
     pub duration: f64 = std.f64.NAN
+    pub video_width: u32 = 0
+    pub video_height: u32 = 0
 }
 priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
     let key = html_key(h, n)
@@ -296,11 +304,240 @@ pub fn pcm_wav_metadata(bytes: [u8]) -> Option<WavMetadata> {
     .Some(WavMetadata { duration: data_size.to_f64() / byte_rate.to_f64(), channels, sample_rate: rate })
 }
 
+pub struct ContainerMetadata { pub duration: f64, pub width: u32 = 0, pub height: u32 = 0 }
+
+priv fn be_u32(b: [u8], o: u64) -> u32 {
+    (b[o].to_u32() << 24) | (b[o + 1].to_u32() << 16) | (b[o + 2].to_u32() << 8) | b[o + 3].to_u32()
+}
+priv fn be_u64(b: [u8], o: u64) -> u64 {
+    (be_u32(b, o).to_u64() << 32) | be_u32(b, o + 4).to_u64()
+}
+
+/// Bounded ISO BMFF (MP4/MOV/M4V/M4A) header metadata parser: reads `mvhd` duration
+/// and `trak`/`tkhd` video dimensions from `moov` without decoding media samples.
+pub fn mp4_metadata(b: [u8]) -> Option<ContainerMetadata> {
+    if b.len() < 16 || b[4..8] != b"ftyp" { return .None }
+    let at: u64 = 0
+    let moov_start: u64 = 0
+    let moov_end: u64 = 0
+    while at + 8 <= b.len() {
+        let raw = be_u32(b, at).to_u64()
+        let hdr: u64 = 8
+        let size = raw
+        if raw == 1 {
+            if at + 16 > b.len() { break }
+            size = be_u64(b, at + 8)
+            hdr = 16
+        } else if raw == 0 {
+            size = b.len() - at
+        }
+        if size < hdr { return .None }
+        let body = at + hdr
+        let end = if size > b.len() - at { b.len() } else { at + size }
+        if b[at + 4..at + 8] == b"moov" {
+            moov_start = body
+            moov_end = end
+            break
+        }
+        if size > b.len() - at { break }
+        at += size
+    }
+    if moov_end <= moov_start { return .None }
+    let duration = std.f64.NAN
+    let width: u32 = 0
+    let height: u32 = 0
+    let p = moov_start
+    while p + 8 <= moov_end {
+        let raw = be_u32(b, p).to_u64()
+        let hdr: u64 = 8
+        let size = raw
+        if raw == 1 {
+            if p + 16 > moov_end { break }
+            size = be_u64(b, p + 8)
+            hdr = 16
+        } else if raw == 0 {
+            size = moov_end - p
+        }
+        if size < hdr || size > moov_end - p { break }
+        let body = p + hdr
+        let end = p + size
+        if b[p + 4..p + 8] == b"mvhd" && body + 20 <= end {
+            let ver = b[body]
+            if ver == 0 && body + 20 <= end {
+                let scale = be_u32(b, body + 12)
+                let dur = be_u32(b, body + 16)
+                if scale > 0 { duration = dur.to_f64() / scale.to_f64() }
+            } else if ver == 1 && body + 32 <= end {
+                let scale = be_u32(b, body + 20)
+                let dur = be_u64(b, body + 24)
+                if scale > 0 { duration = dur.to_f64() / scale.to_f64() }
+            }
+        } else if b[p + 4..p + 8] == b"trak" && (width == 0 || height == 0) {
+            let tp = body
+            while tp + 8 <= end {
+                let traw = be_u32(b, tp).to_u64()
+                let thdr: u64 = 8
+                let tsize = traw
+                if traw == 1 {
+                    if tp + 16 > end { break }
+                    tsize = be_u64(b, tp + 8)
+                    thdr = 16
+                } else if traw == 0 {
+                    tsize = end - tp
+                }
+                if tsize < thdr || tsize > end - tp { break }
+                let tbody = tp + thdr
+                let tend = tp + tsize
+                if b[tp + 4..tp + 8] == b"tkhd" && tbody + 4 <= tend {
+                    let ver = b[tbody]
+                    let wh_off: u64 = if ver == 0 { 76 } else if ver == 1 { 88 } else { 0 }
+                    if wh_off > 0 && tbody + wh_off + 8 <= tend {
+                        let w = be_u32(b, tbody + wh_off) >> 16
+                        let h = be_u32(b, tbody + wh_off + 4) >> 16
+                        if w > 0 && h > 0 { width = w; height = h }
+                    }
+                }
+                tp += tsize
+            }
+        }
+        p += size
+    }
+    if !duration.is_finite() { return .None }
+    .Some(ContainerMetadata { duration, width, height })
+}
+
+priv fn ebml_vint(b: [u8], at: u64, end: u64, mask_marker: bool) -> Option<(u64, u64)> {
+    if at >= end { return .None }
+    let first = b[at]
+    if first == 0 { return .None }
+    let len: u64 = 1
+    let bit: u8 = 0x80
+    while len <= 8 && (first & bit) == 0 {
+        len += 1
+        bit >>= 1
+    }
+    if len > 8 || at + len > end { return .None }
+    let val: u64 = if mask_marker { (first & (bit - 1)).to_u64() } else { first.to_u64() }
+    for k in 1..len { val = (val << 8) | b[at + k].to_u64() }
+    .Some((val, at + len))
+}
+
+priv fn ebml_uint(b: [u8], at: u64, len: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..len { v = (v << 8) | b[at + k].to_u64() }
+    v
+}
+
+/// Bounded WebM/Matroska (EBML) header metadata parser: reads `Info` (`TimecodeScale`,
+/// `Duration`) and `Tracks`/`Video` (`PixelWidth`, `PixelHeight`) from the leading header.
+pub fn webm_metadata(b: [u8]) -> Option<ContainerMetadata> {
+    if b.len() < 16 || b[0] != 0x1A || b[1] != 0x45 || b[2] != 0xDF || b[3] != 0xA3 { return .None }
+    let end = b.len()
+    let .Some((hdr_id, p0)) = ebml_vint(b, 0, end, false) else { return .None }
+    if hdr_id != 0x1A45DFA3 { return .None }
+    let .Some((hdr_sz, p1)) = ebml_vint(b, p0, end, true) else { return .None }
+    if hdr_sz > end - p1 { return .None }
+    let at = p1 + hdr_sz
+    // Enter Segment (0x18538067)
+    let seg_start: u64 = 0
+    let seg_end: u64 = 0
+    while at < end {
+        let .Some((eid, p2)) = ebml_vint(b, at, end, false) else { break }
+        let .Some((esz, p3)) = ebml_vint(b, p2, end, true) else { break }
+        let unknown = (esz == 0x7F) || (esz == 0x3FFF) || (esz == 0x1FFFFF) || (esz == 0x0FFFFFFF) || (esz == 0x00FFFFFFFFFFFFFF)
+        let next_end = if unknown || esz > end - p3 { end } else { p3 + esz }
+        if eid == 0x18538067 {
+            seg_start = p3
+            seg_end = next_end
+            break
+        }
+        if unknown || esz > end - p3 { break }
+        at = next_end
+    }
+    if seg_end <= seg_start { return .None }
+    let scale_ns: u64 = 1_000_000
+    let raw_dur = std.f64.NAN
+    let width: u32 = 0
+    let height: u32 = 0
+    let sp = seg_start
+    while sp < seg_end {
+        let .Some((eid, p2)) = ebml_vint(b, sp, seg_end, false) else { break }
+        let .Some((esz, p3)) = ebml_vint(b, p2, seg_end, true) else { break }
+        if eid == 0x1F43B675 { break } // Cluster: stop scanning once media data starts
+        let unknown = (esz == 0x7F) || (esz == 0x3FFF) || (esz == 0x1FFFFF) || (esz == 0x0FFFFFFF) || (esz == 0x00FFFFFFFFFFFFFF)
+        if unknown || esz > seg_end - p3 { break }
+        let eend = p3 + esz
+        if eid == 0x1549A966 {
+            // Segment Info
+            let ip = p3
+            while ip < eend {
+                let .Some((cid, q1)) = ebml_vint(b, ip, eend, false) else { break }
+                let .Some((csz, q2)) = ebml_vint(b, q1, eend, true) else { break }
+                if csz > eend - q2 { break }
+                if cid == 0x2AD7B1 && csz >= 1 && csz <= 8 {
+                    let s = ebml_uint(b, q2, csz)
+                    if s > 0 { scale_ns = s }
+                } else if cid == 0x4489 {
+                    if csz == 4 { raw_dur = std.f32.from_bits(be_u32(b, q2)).to_f64() }
+                    else if csz == 8 { raw_dur = std.f64.from_bits(be_u64(b, q2)) }
+                }
+                ip = q2 + csz
+            }
+        } else if eid == 0x1654AE6B && (width == 0 || height == 0) {
+            // Tracks -> TrackEntry (0xAE) -> Video (0xE0)
+            let tp = p3
+            while tp < eend && (width == 0 || height == 0) {
+                let .Some((tid, q1)) = ebml_vint(b, tp, eend, false) else { break }
+                let .Some((tsz, q2)) = ebml_vint(b, q1, eend, true) else { break }
+                if tsz > eend - q2 { break }
+                if tid == 0xAE {
+                    let ep = q2
+                    let e_stop = q2 + tsz
+                    while ep < e_stop && (width == 0 || height == 0) {
+                        let .Some((vid, r1)) = ebml_vint(b, ep, e_stop, false) else { break }
+                        let .Some((vsz, r2)) = ebml_vint(b, r1, e_stop, true) else { break }
+                        if vsz > e_stop - r2 { break }
+                        if vid == 0xE0 {
+                            let vp = r2
+                            let v_stop = r2 + vsz
+                            while vp < v_stop {
+                                let .Some((fid, s1)) = ebml_vint(b, vp, v_stop, false) else { break }
+                                let .Some((fsz, s2)) = ebml_vint(b, s1, v_stop, true) else { break }
+                                if fsz > v_stop - s2 { break }
+                                if fid == 0xB0 && fsz >= 1 && fsz <= 4 { width = ebml_uint(b, s2, fsz).to_u32() }
+                                else if fid == 0xBA && fsz >= 1 && fsz <= 4 { height = ebml_uint(b, s2, fsz).to_u32() }
+                                vp = s2 + fsz
+                            }
+                        }
+                        ep = r2 + vsz
+                    }
+                }
+                tp = q2 + tsz
+            }
+        }
+        sp = eend
+    }
+    if !raw_dur.is_finite() || raw_dur < 0.0 { return .None }
+    .Some(ContainerMetadata { duration: raw_dur * scale_ns.to_f64() / 1_000_000_000.0, width, height })
+}
+
+priv fn sniff_media_metadata(data: [u8], mime: str) -> Option<ContainerMetadata> {
+    if mime is "audio/wav" | "audio/x-wav" | "audio/wave" || (mime.is_empty() && data.len() >= 12 && data[..4] == b"RIFF" && data[8..12] == b"WAVE") {
+        if pcm_wav_metadata(data) is .Some(w) { return .Some(ContainerMetadata { duration: w.duration }) }
+        return .None
+    }
+    if mp4_metadata(data) is .Some(m) { return .Some(m) }
+    if webm_metadata(data) is .Some(m) { return .Some(m) }
+    .None
+}
+
 priv fn media_request(mut h: Host, n: base.NodeId) {
     let i = media_ix(mut h, n)
     h.html_api.media[i].generation += 1
     let generation = h.html_api.media[i].generation
     h.html_api.media[i].duration = std.f64.NAN
+    h.html_api.media[i].video_width = 0
+    h.html_api.media[i].video_height = 0
     h.html_api.media[i].url = ""
     h.html_api.media[i].network = 0
     // Snapshot only direct source children, in reverse so pop() tries
@@ -338,9 +575,15 @@ priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
         h.html_api.media[i].network = 2
         let cors = h.doc.has_attr(n, base.atom.CROSSORIGIN)
         let credentials = lower(attr_or_empty(h.doc, n, base.atom.CROSSORIGIN)) == "use-credentials"
+        // Fetch only the leading 128 KiB container header over HTTP(S) so large
+        // MP4/WebM files never download tens of megabytes just to read metadata.
+        let hdrs: Vec<net.Header> = if url.starts_with("http://") || url.starts_with("https://") {
+            [net.Header { name: "Range", value: "bytes=0-131071" }]
+        } else { [] }
         let id = h.request(net.Request {
             url, dest: .Media, mode: if cors { .Cors } else { .NoCors },
             credentials: if !cors || credentials { .Include } else { .SameOrigin },
+            headers: move hdrs,
             referrer: h.doc.url.clone()
         }, .Media { ix: i, generation })
         data_request(mut h, id)
@@ -350,11 +593,13 @@ priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
     if h.o.scripts { h.view.scripts.media_events.push((i, generation, n, "error")) }
 }
 
-priv fn media_arrived(mut h: Host, i: u32, generation: u64, bytes: Option<Vec<u8>>) {
+priv fn media_arrived(mut h: Host, i: u32, generation: u64, bytes: Option<Vec<u8>>, mime: str) {
     if i >= h.html_api.media.len() || h.html_api.media[i].generation != generation { return }
     let n = h.html_api.media[i].node
-    if bytes is .Some(data) && pcm_wav_metadata(data) is .Some(info) {
+    if bytes is .Some(data) && sniff_media_metadata(data, mime) is .Some(info) {
         h.html_api.media[i].duration = info.duration
+        h.html_api.media[i].video_width = info.width
+        h.html_api.media[i].video_height = info.height
         h.html_api.media[i].network = 1
         if h.o.scripts {
             h.view.scripts.media_events.push((i, generation, n, "durationchange"))

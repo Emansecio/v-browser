@@ -321,8 +321,9 @@ priv fn on_done(mut h: Host, move p: Pending, move bytes: Vec<u8>) {
         }
         .Script(ix) => script_response(mut h, ix, status, kind, bytes, p.head)
         .Media { ix, generation } => {
-            let wav = status >= 200 && status < 300 && (essence(kind) is "audio/wav" | "audio/x-wav" | "audio/wave")
-            media_arrived(mut h, ix, generation, if wav { .Some(move bytes) } else { .None })
+            let mime = essence(kind)
+            let ok = status >= 200 && status < 300 && (mime.is_empty() || mime.starts_with("audio/") || mime.starts_with("video/") || mime == "application/octet-stream")
+            media_arrived(mut h, ix, generation, if ok { .Some(move bytes) } else { .None }, mime)
         }
         .Bound { .. } => {}
     }
@@ -382,7 +383,7 @@ priv fn on_failed(mut h: Host, move p: Pending, kind: net.ErrorKind, message: st
             h.view.spec.entries[i].failed = true
         }
         .Script(ix) => h.view.scripts.items[ix].state = .Failed
-        .Media { ix, generation } => media_arrived(mut h, ix, generation, .None)
+        .Media { ix, generation } => media_arrived(mut h, ix, generation, .None, "")
         .Bound { .. } => {}
     }
 }
