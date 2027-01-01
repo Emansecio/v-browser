@@ -25,6 +25,7 @@ priv fn detached_changes(d: dom.Document) -> bool {
 
 /// Bring `h.view.styles` up to date.
 pub fn Host.ensure_style(mut h: Host) {
+    if h.view.styled && !h.view.css.reader && h.deadline != 0 && now() >= h.deadline { return }
     hold_place(mut h)
     if h.view.styles.version != h.doc.version { sync_owners(mut h) }
     if h.o.reader { h.view.css.reader = true }
@@ -61,6 +62,8 @@ pub fn Host.ensure_style(mut h: Host) {
         let at = if h.o.timings { now() } else { 0 }
         h.view.css.explaining = h.o.timings
         let started = at
+        h.view.css.deadline = if h.view.css.reader { 0 } else { h.deadline }
+        defer { h.view.css.deadline = 0 }
         if whole {
             rebuild_sheets(mut h)
             if h.o.timings {

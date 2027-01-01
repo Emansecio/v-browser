@@ -25,8 +25,8 @@ export BLOOD_CC="$PWD/tools/order/clang"
 export BLOOD_DIRECT_LD=0
 export BLOOD_LTO=thin
 export BLOOD_CPU="${BLOOD_CPU:-native}"
-export BLOOD_THREADS="${BLOOD_THREADS:-$cpus}"
 export BLOOD_JOBS="${BLOOD_JOBS:-$safe_jobs}"
+export BLOOD_THREADS="${BLOOD_THREADS:-$safe_jobs}"
 export BLOOD_QUERY_CACHE_MB="${BLOOD_QUERY_CACHE_MB:-256}"
 
 # Pass-1 LTO strategy: Linux lld supports --lto-O0 --lto-CGO0 (12x faster ThinLTO link with 100%

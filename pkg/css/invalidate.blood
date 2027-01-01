@@ -686,6 +686,7 @@ priv struct Plan {
     frame:bool = false
     /// For Engine.explain: bits of CAUSES.
     why:u32 = 0
+    aborted:bool = false
 }
 /// What a pass was about, and what made whole subtrees part of it. Fixed words: nothing of the page is in them.
 priv const CAUSES: [str;19] = ["attr","state","text","kids","sheets","unlogged","anew","frame","|","added","place","places","shadow","inside","beside","unnamed","turned","meaning","host"]

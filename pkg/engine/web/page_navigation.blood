@@ -12,11 +12,12 @@ priv fn pending_navigation(mut p: Page) -> bool {
     if ix < p.runtimes.len_linear() { target = std.mem.take(mut p.runtimes[ix].host.events.navigation) }
     let form = if p.host.html_api.nav_doc == p.host.at { std.mem.take(mut p.host.html_api.navigation) } else { Option<net.Request>.None }
     if form is .Some(req) { target = .Some((req.url.clone(), .None)) }
-    if target.is_none() && p.host.view.phase is .Complete {
+    if target.is_none() && (p.host.view.phase is .Complete || (p.host.view.phase is .Interactive && p.host.view.scripts.dom_ready)) {
         // reload(), history.go(0) and assigning the current URL ask for a
         // new document. Only skip a periodic self-refresh, not an immediate
         // one. A script that keeps reloading still hits MAX_REFRESHES.
-        if p.host.view.refresh is .Some(r) && r.0 <= REFRESH_SECONDS && (r.0 == 0.0 || r.1 != p.host.doc.url) {
+        let done = p.host.view.phase is .Complete
+        if p.host.view.refresh is .Some(r) && (done && r.0 <= REFRESH_SECONDS && (r.0 == 0.0 || r.1 != p.host.doc.url) || !done && r.0 == 0.0 && r.1 != p.host.doc.url) {
             target = .Some((r.1.clone(), .None))
         }
     }

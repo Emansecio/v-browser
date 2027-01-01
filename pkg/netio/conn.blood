@@ -743,9 +743,12 @@ pub fn Io.conn_fail(mut io: Io, ci: u32, kind: net.ErrorKind, message: str) need
     if ws != NONE { io.ws_broken(ws, kind, message); return }
     for j in jobs {
         io.jobs[j.to_u64()].conn = NONE
-        // Nothing of an answer has come, and the connection had worked before: the server most
-        // likely closed it as we sent. Browsers send the request again.
-        if was_ready && used && (io.jobs[j.to_u64()].method == "GET" || io.jobs[j.to_u64()].method == "HEAD") && io.jobs[j.to_u64()].phase == .Sent && io.jobs[j.to_u64()].retries < 2 {
+        // Nothing of an answer has come: on a reused connection the server likely closed it as we
+        // sent (up to 2 retries); on a fresh ready connection a transient reset/EOF before the
+        // first response byte is also safe to retry once for idempotent requests.
+        let idempotent = io.jobs[j.to_u64()].method == "GET" || io.jobs[j.to_u64()].method == "HEAD"
+        let retry_limit: u32 = if used { 2 } else if kind is .Protocol | .Connect { 1 } else { 0 }
+        if was_ready && idempotent && !io.jobs[j.to_u64()].req.non_replayable && io.jobs[j.to_u64()].phase == .Sent && io.jobs[j.to_u64()].retries < retry_limit {
             io.jobs[j.to_u64()].retries += 1
             io.job_queue(j)
         } else { io.job_fail(j, kind, message) }

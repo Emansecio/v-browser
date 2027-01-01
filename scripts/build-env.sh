@@ -72,16 +72,24 @@ vb_file_mb() {
 vb_guard_memo_bloat() {
     store_dir=${1:-.blood/store-main}
     if test "${BLOOD_KEEP_MEMO:-0}" = "1"; then return 0; fi
-    memo_dir="$store_dir/k2-cache/build"
-    test -d "$memo_dir" || return 0
-    max_pack_mb=${BLOOD_MEMO_MAX_MB:-512}
-    max_log_mb=${BLOOD_MEMO_LOG_MAX_MB:-64}
-    pack_mb=$(vb_file_mb "$memo_dir/memo.pack")
-    log_mb=$(vb_file_mb "$memo_dir/memo.a")
-    if test "$pack_mb" -gt "$max_pack_mb" || test "$log_mb" -gt "$max_log_mb"; then
-        echo "[build-env] resetting bloated Blood memo cache in $memo_dir (memo.pack=${pack_mb}M, memo.a=${log_mb}M) to avoid single-thread stall" >&2
-        rm -f "$memo_dir/memo.pack" "$memo_dir/memo.a"
+    memo_root="$store_dir/k2-cache/build"
+    test -d "$memo_root" || return 0
+    if test "${mem_gb:-0}" -gt 0 && test "${mem_gb:-0}" -le 18; then
+        default_max_pack=256
+    else
+        default_max_pack=512
     fi
+    max_pack_mb=${BLOOD_MEMO_MAX_MB:-$default_max_pack}
+    max_log_mb=${BLOOD_MEMO_LOG_MAX_MB:-64}
+    for memo_dir in "$memo_root" "$memo_root/spare"; do
+        test -d "$memo_dir" || continue
+        pack_mb=$(vb_file_mb "$memo_dir/memo.pack")
+        log_mb=$(vb_file_mb "$memo_dir/memo.a")
+        if test "$pack_mb" -gt "$max_pack_mb" || test "$log_mb" -gt "$max_log_mb"; then
+            echo "[build-env] resetting bloated Blood memo cache in $memo_dir (memo.pack=${pack_mb}M, memo.a=${log_mb}M) to avoid single-thread stall" >&2
+            rm -f "$memo_dir/memo.pack" "$memo_dir/memo.a"
+        fi
+    done
 }
 
 vb_should_cold() {

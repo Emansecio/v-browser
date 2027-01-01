@@ -237,10 +237,14 @@ pub fn Page.wait(mut p: Page, w: Wait, timeout_ms: u64) fails { LoadError } {
     }
     match w {
         .DomReady => {
-            while p.host.view.phase is .Loading || (p.host.view.phase is .Interactive && !p.host.view.scripts.dom_ready) {
-                if !p.pump(until) { fail late("the document") }
+            loop {
+                while p.host.view.phase is .Requested | .Loading || (p.host.view.phase is .Interactive && !p.host.view.scripts.dom_ready) {
+                    if !p.pump(until) { fail late("the document") }
+                }
+                p.check()?
+                if pending_navigation(mut p) { continue }
+                break
             }
-            p.check()?
         }
         .Settled => {
             p.wait_load(until)?

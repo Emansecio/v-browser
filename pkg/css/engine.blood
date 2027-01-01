@@ -108,6 +108,8 @@ pub struct Engine {
     /// Those that some rule is about.
     priv pseudo_rules: Set<Pseudo> = Set.new()
     priv old_styles: Option<Styles> = .None
+    /// Optional monotonic nanosecond deadline (0 = unbounded) for style walks.
+    pub deadline: u64 = 0
 }
 priv const NAMED:u64 = 1 << 40
 priv const NAMELESS:u64 = 1 << 41

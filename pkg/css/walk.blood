@@ -555,7 +555,14 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     // lazily when an element actually needs selector matching (avoiding ancestor walks on quick frames).
     let path: Vec<base.NodeId> = []
     let ordinals: Vec<u32> = [0]
+    let steps: u32 = 0
     while n.is_some() {
+        if plan.aborted { break }
+        steps += 1
+        if (steps & 63) == 0 && e.deadline != 0 && std.perf.now_ns() >= e.deadline {
+            plan.aborted = true
+            break
+        }
         let level = path.len()
         let visit = doc.at(n).kind is .Element && doc.at(n).parent.is_some()
         // A partial restyle can start mid-sibling-list. Leave that one
@@ -949,7 +956,7 @@ pub fn Engine.style_all(mut e: Engine, mut doc: dom.Document) -> Styles {
     let root = doc.root
     let plan = Plan { all:true }
     let _ = style_tree(e, mut doc, mut st, mut plan, root, 0, true)
-    sheets_applied(mut e)
+    if !plan.aborted { sheets_applied(mut e) }
     let made = st.pool.len()
     set_enough(mut st,made)
     st
@@ -1006,7 +1013,11 @@ priv fn forget(mut styles:Styles, doc:dom.Document, top:base.NodeId, depth:u32) 
 priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Plan) {
     grow(mut styles,doc)
     let roots = std.mem.take(mut plan.roots)
-    for r in roots { let _ = style_tree(e,mut doc,mut styles,mut plan,r,0,plan.all) }
+    for r in roots {
+        if plan.aborted { break }
+        let _ = style_tree(e,mut doc,mut styles,mut plan,r,0,plan.all)
+    }
+    if plan.aborted { return }
     // Ancestors first: what changes below them is then right the first time.
     let order:Vec<(u32,base.NodeId)> = []
     for n in plan.alone {
@@ -1017,9 +1028,10 @@ priv fn walk(mut e:Engine, mut doc:dom.Document, mut styles:Styles, mut plan:Pla
     }
     order.sort_by { a, b => a.0.cmp(b.0) }
     for item in order {
+        if plan.aborted { break }
         let n = item.1
         let more = style_tree(e,mut doc,mut styles,mut plan,n,0,false,true)
-        if more != NOTHING { let _ = style_tree(e,mut doc,mut styles,mut plan,n,0,more == REMS) }
+        if !plan.aborted && more != NOTHING { let _ = style_tree(e,mut doc,mut styles,mut plan,n,0,more == REMS) }
     }
 }
 
@@ -1100,6 +1112,7 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
     styles.walk += 1
     e.last_why = plan.why
     walk(mut e,mut doc,mut styles,mut plan)
+    if plan.aborted { return }
     if !known { sweep(mut styles) }
     if only.is_some() {
         styles.local_edits += 1
