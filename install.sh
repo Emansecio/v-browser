@@ -27,14 +27,10 @@ done
 test -n "$prefix" || usage
 case "$prefix" in /*) ;; *) prefix=$PWD/$prefix ;; esac
 case "$from" in ''|/*) ;; *) from=$PWD/$from ;; esac
-# Update the executable already used by the CLI and MCP. The macOS
-# installer creates v-browser -> agent-browser, including on Linux.
+# Source builds and older callers expect a real blood-browser executable.
+dest=$prefix/bin/blood-browser
 link=$prefix/bin/v-browser
 target=$(readlink "$link" 2>/dev/null || :)
-case "$target" in
-    agent-browser) dest=$prefix/bin/agent-browser ;;
-    *) dest=$prefix/bin/blood-browser ;;
-esac
 work=
 stage=
 trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
@@ -42,7 +38,10 @@ trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXI
 place() { # FILE: into the prefix, in one step
     mkdir -p "$prefix/bin"
     if test -e "$link" || test -L "$link"; then
-        test "$target" = "${dest##*/}" || { echo "$link points outside this installation" >&2; exit 1; }
+        case "$target" in
+            agent-browser|blood-browser) ;;
+            *) echo "$link points outside this installation" >&2; exit 1 ;;
+        esac
     fi
     test ! -d "$dest" || { echo "$dest is a directory" >&2; exit 1; }
     stage=$(mktemp "$dest.XXXXXXXX")
@@ -51,7 +50,11 @@ place() { # FILE: into the prefix, in one step
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
     mv -f "$stage" "$dest"
     stage=
-    if test -z "$target"; then ln -s "${dest##*/}" "$link"; fi
+    # Preserve the native installer's v-browser -> agent-browser chain.
+    case "$target" in
+        agent-browser) ln -sfn blood-browser "$prefix/bin/agent-browser" ;;
+        '') ln -s blood-browser "$link" ;;
+    esac
     echo "Installed $("$dest" version): $dest"
 }
 on_path() { # new terminals find it; this one needs the printed line
@@ -121,7 +124,10 @@ finished() {
 
 case $action in
     uninstall)
-        if test "$target" = "${dest##*/}"; then rm -f "$link"; fi
+        case "$target" in
+            agent-browser) rm -f "$link" "$prefix/bin/agent-browser" ;;
+            blood-browser) rm -f "$link" ;;
+        esac
         rm -f "$dest"
         echo "Removed $dest; Blood and user data were not touched."
         exit ;;

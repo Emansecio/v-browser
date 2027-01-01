@@ -189,10 +189,20 @@ if test "$os" = "Darwin" && test "$build_mode" != "pgo"; then
     codesign --verify --strict --verbose=2 out/agent-browser
 fi
 
-if ! cmp -s out/agent-browser "$prefix/bin/agent-browser" 2>/dev/null; then
-    cp -f out/agent-browser "$prefix/bin/agent-browser"
-    chmod 755 "$prefix/bin/agent-browser"
+dest=$prefix/bin/agent-browser
+if test "$(readlink "$prefix/bin/v-browser" 2>/dev/null || :)" = blood-browser ||
+   test "$(readlink "$dest" 2>/dev/null || :)" = blood-browser; then
+    dest=$prefix/bin/blood-browser
 fi
+if ! cmp -s out/agent-browser "$dest" 2>/dev/null; then
+    stage=$(mktemp "$dest.XXXXXXXX")
+    trap 'rm -f "$stage"' EXIT
+    cp out/agent-browser "$stage"
+    chmod 755 "$stage"
+    mv -f "$stage" "$dest"
+    trap - EXIT
+fi
+if test "$dest" = "$prefix/bin/blood-browser"; then ln -sfn blood-browser "$prefix/bin/agent-browser"; fi
 ln -sf agent-browser "$prefix/bin/v-browser"
 
 echo "[5/5] Verifying installed binary..."
