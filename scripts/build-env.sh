@@ -90,6 +90,37 @@ vb_guard_memo_bloat() {
             rm -f "$memo_dir/memo.pack" "$memo_dir/memo.a"
         fi
     done
+    obj_dir="$store_dir/k2-objects"
+    if test -d "$obj_dir"; then
+        obj_mb=$(du -sm "$obj_dir" 2>/dev/null | awk '{print $1}' || echo 0)
+        max_obj_mb=${BLOOD_OBJ_MAX_MB:-2048}
+        if test "${obj_mb:-0}" -gt "$max_obj_mb"; then
+            echo "[build-env] pruning bloated $obj_dir (${obj_mb}M > ${max_obj_mb}M) to keep warm builds under 16 GB RAM" >&2
+            python3 - "$obj_dir" <<'PY'
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+files = []
+for p in root.rglob("*"):
+    if p.is_file():
+        try:
+            st = p.stat()
+            files.append((st.st_mtime, st.st_size, p))
+        except OSError:
+            pass
+files.sort(reverse=True)
+kept = 0
+cap = 900 * 1024 * 1024
+for _, sz, p in files:
+    if kept + sz <= cap:
+        kept += sz
+    else:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+PY
+        fi
+    fi
 }
 
 vb_should_cold() {
@@ -99,19 +130,10 @@ vb_should_cold() {
         echo 1
     elif test "$mode" = "0"; then
         echo 0
-    elif test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
-        if test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8; then
-            echo 1
-        elif test -d .blood/store-main/k2-objects; then
-            obj_mb=$(du -sm .blood/store-main/k2-objects 2>/dev/null | awk '{print $1}' || echo 0)
-            if test "${obj_mb:-0}" -gt "${BLOOD_OBJ_MAX_MB:-2048}"; then
-                echo 1
-            else
-                echo 0
-            fi
-        else
-            echo 0
-        fi
+    elif test "$os" = "Linux" && test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
+        echo 1
+    elif test ! -d .blood/store-main/k2-objects && test "$cpus" -ge 8 && test "$mem_gb" -gt 0 && test "$mem_gb" -le 18; then
+        echo 1
     else
         echo 0
     fi

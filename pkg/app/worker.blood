@@ -227,6 +227,7 @@ priv fn page_loop(move pipe:net.Handle, move ua:css.UaCache, max_output:u64, scr
     fonts.prime(move ua)
     let frame = std.bytes.Bytes.zeroed(4096)
     let code:u8 = 0
+    let jobs: u64 = 0
     if write_frame([]) {
         loop {
             if !read_full(mut head) { break }
@@ -238,6 +239,7 @@ priv fn page_loop(move pipe:net.Handle, move ua:css.UaCache, max_output:u64, scr
                 let text = std.text.from_utf8_slice(frame.view_range(0, n))?
                 Job.decode(text)?
             }
+            if frame.len() > 65536 { frame = std.bytes.Bytes.zeroed(4096) }
             let out = if move parsed is .Some(job) {
                 let zone = if job.timezone.is_empty() { timezone.clone() } else { job.timezone.clone() }
                 let (o,next) = render_pooled(mut job,zone,move io,mut fonts)
@@ -247,7 +249,13 @@ priv fn page_loop(move pipe:net.Handle, move ua:css.UaCache, max_output:u64, scr
             if out.body.len() > max_output {
                 out = Output.failed(.TooLarge, "the result is ${out.body.len()} bytes, over the limit of $max_output")
             }
+            let big = out.body.len() >= 262_144
             if !write_answer(out) { break }
+            jobs += 1
+            if big || (jobs & 7) == 0 {
+                let _ = std.mem.trim_heap()
+                trim_heap()
+            }
         }
     }
     io.close()

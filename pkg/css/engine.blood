@@ -45,6 +45,9 @@ pub struct Engine {
     priv cyclic: Map<str,Vec<str>> = Map.new()
     priv script_regs: Vec<Registration> = []
     priv index: Index
+    priv ua_index: Index
+    priv shadow_indexes: Map<u32, Index> = Map.new()
+    priv projected: Vec<Ref> = []
     /// Disable when the loader already owns inline styles (including disabled sheets).
     pub discover_shadow_styles: bool = true
     priv synthetic: u64 = 0
@@ -163,7 +166,7 @@ pub fn UaCache.parse() -> UaCache { UaCache { sheet:[builtin_sheet()] } }
 /// Page realms get a placeholder host during construction. No selector
 /// index is needed there, or on a document which never asks for style.
 pub fn Engine.deferred(media: Media) -> Engine {
-    Engine { media, sizes: Map.new(), last_media:media, sheets:[], index:empty_index() }
+    Engine { media, sizes: Map.new(), last_media:media, sheets:[], index:empty_index(), ua_index:empty_index() }
 }
 
 pub fn Engine.borrow_ua(mut e: Engine, mut cache: UaCache) {
@@ -185,7 +188,7 @@ pub fn Engine.prepare_ua(mut e: Engine) {
 }
 
 pub fn Engine.new(media: Media) -> Engine {
-    let e = Engine { media, sizes: Map.new(), last_media: media, sheets: [builtin_sheet()], index: empty_index() }
+    let e = Engine { media, sizes: Map.new(), last_media: media, sheets: [builtin_sheet()], index: empty_index(), ua_index: empty_index() }
     reindex(mut e)
     e
 }
@@ -247,11 +250,17 @@ pub fn Engine.set_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
             for wi in 0..e.watches.len() { wmap.push_entry(watch_hash(e.watches[wi]), wi.to_u32()) }
             let reg_ranks: Map<str, u32> = Map.new()
             let idx = std.mem.replace(mut e.index, empty_index())
+            let ua_idx = std.mem.replace(mut e.ua_index, empty_index())
+            let shadow_idxs = std.mem.take(mut e.shadow_indexes)
+            let projected = std.mem.take(mut e.projected)
             let layers = std.mem.take(mut e.layers)
             for i in (author_start + old_n)..e.sheets.len() {
-                index_one_sheet(mut e, mut idx, mut wmap, mut queries, mut features, layers, mut reg_ranks, true, i)
+                index_one_sheet(mut e, mut idx, mut ua_idx, mut shadow_idxs, mut projected, mut wmap, mut queries, mut features, layers, mut reg_ranks, true, i)
             }
             e.index = move idx
+            e.ua_index = move ua_idx
+            e.shadow_indexes = move shadow_idxs
+            e.projected = move projected
             e.layers = move layers
             e.frames.clear()
             e.dirty = true
@@ -314,6 +323,9 @@ pub fn Engine.release(mut e: Engine) {
     e.registrations.clear()
     e.script_regs.clear()
     e.index = empty_index()
+    e.ua_index = empty_index()
+    e.shadow_indexes = Map.new()
+    e.projected = []
 }
 
 /// User preference sheets sit between UA and author for normal declarations.
@@ -407,8 +419,43 @@ priv fn scope_reach(mut e:Engine, mut wmap:Map<u64,Vec<u32>>, sel:Selector, rule
     for s in rules.items { watch_structure(mut e.watches,mut wmap,sel,0,subjects_of(s),false) }
 }
 
+priv fn index_push_ref(mut idx: Index, quirks: bool, c: Compound, root_only: bool, host: bool, r: Ref) {
+    if c.id != "" { index_bucket(mut idx.ids, mut idx.buckets, c.id, quirks, r) }
+    else if !c.classes.is_empty() {
+        let best_k: u64 = 0
+        if c.classes.len() > 1 {
+            let best_len: u64 = std.u64.MAX
+            for k in 0..c.classes.len() {
+                let blen: u64 = if quirks && has_upper(c.classes[k]) {
+                    let lo = to_lower(c.classes[k])
+                    match idx.classes.get_view(lo) {
+                        .Some(bi) => idx.buckets[bi.to_owned()].len()
+                        .None => 0
+                    }
+                } else {
+                    match idx.classes.get_view(c.classes[k]) {
+                        .Some(bi) => idx.buckets[bi.to_owned()].len()
+                        .None => 0
+                    }
+                }
+                if blen < best_len { best_len = blen; best_k = k; if blen == 0 { break } }
+            }
+        }
+        index_bucket(mut idx.classes, mut idx.buckets, c.classes[best_k], quirks, r)
+    }
+    else if c.tag != "" {
+        index_bucket(mut idx.tags, mut idx.buckets, c.tag, false, r)
+        if c.foreign_tag != "" { index_bucket(mut idx.tags, mut idx.buckets, c.foreign_tag, false, r) }
+    }
+    else if !c.attrs.is_empty() { index_bucket(mut idx.attrs, mut idx.buckets, c.attrs[0].name, false, r) }
+    else if root_only { idx.root.push(r) }
+    else if host { idx.host.push(r) }
+    else { idx.other.push(r) }
+}
+
 priv fn index_one_sheet(
-    mut e: Engine, mut idx: Index, mut wmap: Map<u64, Vec<u32>>,
+    mut e: Engine, mut idx: Index, mut ua_idx: Index, mut shadow_idxs: Map<u32, Index>,
+    mut projected: Vec<Ref>, mut wmap: Map<u64, Vec<u32>>,
     mut queries: Map<str, bool>, mut features: Map<str, bool>,
     layers: Map<str, u32>, mut reg_ranks: Map<str, u32>, vars: bool, i: u64
 ) {
@@ -416,6 +463,8 @@ priv fn index_one_sheet(
     let sh = e.sheets[i]
     let held = e.sheets[holder(e.sheets, i.to_u32(), e.author_start)]
     let shadow_only = origin != 0 && sh.tree.is_some()
+    let shadow_ix = sh.tree.ix
+    let sidx = if shadow_only { shadow_idxs.remove(shadow_ix) ?? empty_index() } else { empty_index() }
     for at in held.at_rules {
         if at.name != "property" && at.name != "counter-style" { continue }
         let active = true
@@ -517,39 +566,18 @@ priv fn index_one_sheet(
                 r.shadow_only = false
                 r.bloom = Needs {}; r.subject = 0; r.req_subject = 0
                 idx.other.push(r)
-            } else if c.id != "" { index_bucket(mut idx.ids, mut idx.buckets, c.id, e.quirks, r) }
-            else if !c.classes.is_empty() {
-                let best_k: u64 = 0
-                if c.classes.len() > 1 {
-                    let best_len: u64 = std.u64.MAX
-                    for k in 0..c.classes.len() {
-                        let blen: u64 = if e.quirks && has_upper(c.classes[k]) {
-                            let lo = to_lower(c.classes[k])
-                            match idx.classes.get_view(lo) {
-                                .Some(bi) => idx.buckets[bi.to_owned()].len()
-                                .None => 0
-                            }
-                        } else {
-                            match idx.classes.get_view(c.classes[k]) {
-                                .Some(bi) => idx.buckets[bi.to_owned()].len()
-                                .None => 0
-                            }
-                        }
-                        if blen < best_len { best_len = blen; best_k = k; if blen == 0 { break } }
-                    }
-                }
-                index_bucket(mut idx.classes, mut idx.buckets, c.classes[best_k], e.quirks, r)
+                projected.push(r)
+            } else if origin == 0 {
+                index_push_ref(mut idx, e.quirks, c, root_only, host, r)
+                index_push_ref(mut ua_idx, e.quirks, c, root_only, host, r)
+            } else if shadow_only {
+                index_push_ref(mut sidx, e.quirks, c, root_only, host, r)
+            } else {
+                index_push_ref(mut idx, e.quirks, c, root_only, host, r)
             }
-            else if c.tag != "" {
-                index_bucket(mut idx.tags, mut idx.buckets, c.tag, false, r)
-                if c.foreign_tag != "" { index_bucket(mut idx.tags, mut idx.buckets, c.foreign_tag, false, r) }
-            }
-            else if !c.attrs.is_empty() { index_bucket(mut idx.attrs, mut idx.buckets, c.attrs[0].name, false, r) }
-            else if root_only { idx.root.push(r) }
-            else if host { idx.host.push(r) }
-            else { idx.other.push(r) }
         }
     }
+    if shadow_only { shadow_idxs.insert(shadow_ix, move sidx) }
 }
 
 priv fn reindex(mut e: Engine) {
@@ -558,6 +586,9 @@ priv fn reindex(mut e: Engine) {
     let wmap:Map<u64,Vec<u32>> = Map.new()
     e.prepare_ua()
     let idx = empty_index()
+    let ua_idx = empty_index()
+    let shadow_idxs: Map<u32, Index> = Map.new()
+    let projected: Vec<Ref> = []
     e.watches.clear()
     e.reads.clear()
     e.places = Subjects {}
@@ -574,11 +605,14 @@ priv fn reindex(mut e: Engine) {
     let reg_ranks: Map<str,u32> = Map.new()
     let vars = !e.reader || reader_vars(e)
     for i in 0..e.sheets.len() {
-        index_one_sheet(mut e, mut idx, mut wmap, mut queries, mut features, layers, mut reg_ranks, vars, i)
+        index_one_sheet(mut e, mut idx, mut ua_idx, mut shadow_idxs, mut projected, mut wmap, mut queries, mut features, layers, mut reg_ranks, vars, i)
     }
     for reg in e.script_regs { install_registration(mut e.registrations, reg.clone()) }
     e.last_media = e.media
     e.index = move idx
+    e.ua_index = move ua_idx
+    e.shadow_indexes = move shadow_idxs
+    e.projected = move projected
     e.layers = move layers
     e.dirty = true
     e.sheets_only = false

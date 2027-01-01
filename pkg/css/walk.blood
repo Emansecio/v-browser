@@ -499,6 +499,38 @@ pub struct Still {
 
 priv fn list_container(mut st:Styles, n:base.NodeId) { if !st.containers.contains(n) { st.containers.push(n) } }
 
+priv fn match_index(
+    e: Engine, doc: dom.Document, n: base.NodeId, el: dom.Node, idx: Index,
+    tree: base.NodeId, bloom: PathFilter, subject: u64, ordinal: u32, st: Styles,
+    mut hits: Vec<Hit>, mut left: u64, mut work: Work
+) {
+    let empty_bkt: Vec<u32> = []
+    if !idx.other.is_empty() { collect(e, doc, n, idx.other.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+    if el.parent == doc.root && !idx.root.is_empty() { collect(e, doc, n, idx.root.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+    if el.shadow.is_some() && !idx.host.is_empty() { collect(e, doc, n, idx.host.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+    if !idx.tags.is_empty() {
+        let tb = lookup_bucket(idx.tags, mut empty_bkt, doc.atoms, el.name, false)
+        if tb != 0 { collect(e, doc, n, idx.buckets[tb - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+    }
+    if el.id != base.NO_ATOM && !idx.ids.is_empty() {
+        let ib = lookup_bucket(idx.ids, mut empty_bkt, doc.atoms, el.id, e.quirks)
+        if ib != 0 { collect(e, doc, n, idx.buckets[ib - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+    }
+    if !idx.classes.is_empty() {
+        for cl in el.classes {
+            let cb = lookup_bucket(idx.classes, mut empty_bkt, doc.atoms, cl, e.quirks)
+            if cb != 0 { collect(e, doc, n, idx.buckets[cb - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+        }
+    }
+    if !idx.attrs.is_empty() {
+        for at in el.attrs {
+            if !(at.ns is .None) { continue }
+            let ab = lookup_bucket(idx.attrs, mut empty_bkt, doc.atoms, at.name, false)
+            if ab != 0 { collect(e, doc, n, idx.buckets[ab - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+        }
+    }
+}
+
 /// Style `top` and what is below it, as far as `plan` says that something can be different there. `all`:
 /// everything can. `alone`: end at `top` and tell what those below it have to know.
 priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: Plan, top: base.NodeId, depth: u32, all: bool, alone: bool = false) -> u8 {
@@ -525,7 +557,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     // across document mutations. Bound temporary storage across all tags.
     let by_tag:Map<u32,Vec<Ref>> = Map.new()
     // A folded quirks-mode name need not be interned at the same case.
-    let large = (all || plan.everywhere) && (top == doc.root || doc.at(top).parent == doc.root) && doc.nodes.len() >= 256
+    let large = depth == 0 && (all || plan.everywhere) && (top == doc.root || doc.at(top).parent == doc.root) && doc.nodes.len() >= 256
     let remaining:u64 = if !e.quirks && large { 2048 } else { 0 }
     let reduce = !e.quirks && large && e.index.other.len() >= 32 && e.index.other.len() <= 16384
     let filtered:Vec<Ref> = []
@@ -538,7 +570,7 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
         }
     }
     let universal:[Ref] = if reduce { filtered.view_of() } else { e.index.other.view_of() }
-    let use_bkt_cache = !alone && doc.nodes.len() >= 64
+    let use_bkt_cache = !alone && depth == 0 && doc.nodes.len() >= 64
     let natoms = if use_bkt_cache { doc.atoms.len() } else { 0 }
     let tag_bkt: Vec<u32> = if use_bkt_cache && !e.index.tags.is_empty() { Vec.filled(natoms, 0u32) } else { [] }
     let id_bkt: Vec<u32> = if use_bkt_cache && !e.index.ids.is_empty() { Vec.filled(natoms, 0u32) } else { [] }
@@ -631,40 +663,56 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                 masks.push(child)
             } else { subject = own_bits(doc,doc.at(n)) }
             let bloom = masks[level]
-            if !universal.is_empty() { collect(e, doc, n, universal, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            if el.parent == doc.root && !e.index.root.is_empty() { collect(e, doc, n, e.index.root.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            if el.shadow.is_some() && !e.index.host.is_empty() { collect(e, doc, n, e.index.host.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            let tb = lookup_bucket(e.index.tags, mut tag_bkt, doc.atoms, el.name, false)
-            if tb != 0 {
-                let rs = e.index.buckets[tb - 1].view_of()
-                if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
-                    remaining -= rs.len()
-                    let keep:Vec<Ref> = []
-                    for ref in rs {
-                        let key = ref.hit.r
-                        if ref.direct || ref.projected || possible_names(doc,rule_at(e,key).selectors.items[key.sel]) {
-                            keep.push(ref)
+            if depth == 0 {
+                if !universal.is_empty() { collect(e, doc, n, universal, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                if el.parent == doc.root && !e.index.root.is_empty() { collect(e, doc, n, e.index.root.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                if el.shadow.is_some() && !e.index.host.is_empty() { collect(e, doc, n, e.index.host.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                let tb = lookup_bucket(e.index.tags, mut tag_bkt, doc.atoms, el.name, false)
+                if tb != 0 {
+                    let rs = e.index.buckets[tb - 1].view_of()
+                    if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {
+                        remaining -= rs.len()
+                        let keep:Vec<Ref> = []
+                        for ref in rs {
+                            let key = ref.hit.r
+                            if ref.direct || ref.projected || possible_names(doc,rule_at(e,key).selectors.items[key.sel]) {
+                                keep.push(ref)
+                            }
                         }
+                        by_tag.insert(el.name.ix,move keep)
                     }
-                    by_tag.insert(el.name.ix,move keep)
+                    if rs.len() >= 12 && by_tag.get_view(el.name.ix) is .Some(fewer) {
+                        collect(e, doc, n, fewer.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
+                    } else { collect(e, doc, n, rs, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
                 }
-                if rs.len() >= 12 && by_tag.get_view(el.name.ix) is .Some(fewer) {
-                    collect(e, doc, n, fewer.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
-                } else { collect(e, doc, n, rs, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            }
-            if el.id != base.NO_ATOM {
-                let ib = lookup_bucket(e.index.ids, mut id_bkt, doc.atoms, el.id, e.quirks)
-                if ib != 0 { collect(e, doc, n, e.index.buckets[ib - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            }
-            for cl in el.classes {
-                let cb = lookup_bucket(e.index.classes, mut class_bkt, doc.atoms, cl, e.quirks)
-                if cb != 0 { collect(e, doc, n, e.index.buckets[cb - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
-            }
-            if !e.index.attrs.is_empty() {
-                for at in el.attrs {
-                    if !(at.ns is .None) { continue }
-                    let ab = lookup_bucket(e.index.attrs, mut attr_bkt, doc.atoms, at.name, false)
-                    if ab != 0 { collect(e, doc, n, e.index.buckets[ab - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                if el.id != base.NO_ATOM {
+                    let ib = lookup_bucket(e.index.ids, mut id_bkt, doc.atoms, el.id, e.quirks)
+                    if ib != 0 { collect(e, doc, n, e.index.buckets[ib - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                }
+                for cl in el.classes {
+                    let cb = lookup_bucket(e.index.classes, mut class_bkt, doc.atoms, cl, e.quirks)
+                    if cb != 0 { collect(e, doc, n, e.index.buckets[cb - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                }
+                if !e.index.attrs.is_empty() {
+                    for at in el.attrs {
+                        if !(at.ns is .None) { continue }
+                        let ab = lookup_bucket(e.index.attrs, mut attr_bkt, doc.atoms, at.name, false)
+                        if ab != 0 { collect(e, doc, n, e.index.buckets[ab - 1].view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work) }
+                    }
+                }
+                if el.shadow.is_some() && e.shadow_indexes.get_view(el.shadow.ix) is .Some(hidx) {
+                    match_index(e, doc, n, el, hidx, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
+                }
+            } else {
+                match_index(e, doc, n, el, e.ua_index, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
+                if e.shadow_indexes.get_view(tree.ix) is .Some(sidx) {
+                    match_index(e, doc, n, el, sidx, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
+                }
+                if !e.projected.is_empty() {
+                    collect(e, doc, n, e.projected.view_of(), tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
+                }
+                if el.shadow.is_some() && e.shadow_indexes.get_view(el.shadow.ix) is .Some(hidx) {
+                    match_index(e, doc, n, el, hidx, tree, bloom, subject, ordinal, st, mut hits, mut left, mut work)
                 }
             }
             }
