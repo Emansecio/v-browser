@@ -27,10 +27,11 @@ test "input columns include one wide glyph and round the total upwards" {
 
 test "East Asian system fallback follows language and the requested generic" {
     let serif = Query { families:["Missing","serif"] }
-    assert cjk_fallback(serif,"zh-Hant") == "noto serif cjk tc"
-    assert cjk_fallback(serif,"ko-KR") == "noto serif cjk kr"
-    assert cjk_fallback(Query { families:["sans-serif"] },"zh") == "noto sans cjk sc"
-    assert cjk_fallback(Query { families:["monospace"] },"ja") == "noto sans mono cjk jp"
+    let mac = std.os.target() is .MacOs
+    assert cjk_fallback(serif,"zh-Hant") == (if mac { "songti tc" } else { "noto serif cjk tc" })
+    assert cjk_fallback(serif,"ko-KR") == (if mac { "applemyungjo" } else { "noto serif cjk kr" })
+    assert cjk_fallback(Query { families:["sans-serif"] },"zh") == (if mac { "pingfang sc" } else { "noto sans cjk sc" })
+    assert cjk_fallback(Query { families:["monospace"] },"ja") == (if mac { "hiragino sans" } else { "noto sans mono cjk jp" })
     assert east_asian(0x9AA8) && !east_asian('A')
 }
 
@@ -112,8 +113,9 @@ test "a plain symbol comes from a symbol font before the color emoji font" {
     // The emoji font is found first, but it is the last in line.
     db.index_file("/emoji.ttf",1,0,FIX_CBDT)
     db.index_file("/symbols.ttf",1,0,FIX_SIMPLE)
-    db.by_family.insert("noto color emoji",[0])
-    db.by_family.insert("noto sans symbols2",[1])
+    let mac = std.os.target() is .MacOs
+    db.by_family.insert(if mac { "apple color emoji" } else { "noto color emoji" },[0])
+    db.by_family.insert(if mac { "apple symbols" } else { "noto sans symbols2" },[1])
     let order = db.fallback_order(Query { families:["Nope"] },'A')
     assert order.len() >= 2 && !db.info(order[0]).color && db.info(order[1]).color
 }

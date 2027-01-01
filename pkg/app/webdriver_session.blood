@@ -36,7 +36,7 @@ priv fn wd_caps(mut d: Driver, caps: std.json.Value) -> bool fails { DriverError
         if v.is_null() { continue }
         match k {
             "browserName" => if !(wd_string(caps, k)? is "chrome" | "blood-browser") { ok = false }
-            "browserVersion" => if !wd_string(caps, k)?.starts_with("151") { ok = false }
+            "browserVersion" => if !wd_string(caps, k)?.starts_with("${net.CHROME_MAJOR}") { ok = false }
             "platformName" => {
                 let platform = lower_ascii(wd_string(caps,k)?)
                 if platform != "any" && platform != driver_platform() { ok = false }

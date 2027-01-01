@@ -1,16 +1,16 @@
 #!/bin/sh
-# Blood Browser in one step: fetches the finished program, checks it and puts it in ~/.local/bin.
+# v-browser in one step: fetches the finished program, checks it and puts it in ~/.local/bin.
 #
 #   ./install.sh [install|build|doctor|update|uninstall] [--prefix DIR] [--version TAG] [--from DIR]
 #
-#   install     the finished program for Linux (x86-64, Arm64) or an Apple silicon Mac (default). No checkout, compiler or administrator
+#   install     the finished program for Linux x86-64 or an Apple silicon Mac (default). No checkout, compiler or administrator
 #   build       compile it from this checkout: Linux and macOS, about 20 GB of memory, 5 to 20 minutes
 #   toolchain   install the pinned verified Blood toolchain and fetch packages
 #   doctor      say what building would still need
 #   update      install the newest version again; with `build` before it, pull and compile
 #   uninstall   remove the program
 set -eu
-repo=context-dot-dev/blood-browser
+repo=Emansecio/v-browser
 usage() { sed -n '4,10p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' >&2 || :; exit 2; }
 if test "$(id -u)" = 0; then prefix=${PREFIX:-/usr/local}; else prefix=${PREFIX:-"${HOME:-}/.local"}; fi
 action=install release=latest from=
@@ -27,13 +27,22 @@ done
 test -n "$prefix" || usage
 case "$prefix" in /*) ;; *) prefix=$PWD/$prefix ;; esac
 case "$from" in ''|/*) ;; *) from=$PWD/$from ;; esac
+# Source builds and older callers expect a real blood-browser executable.
 dest=$prefix/bin/blood-browser
+link=$prefix/bin/v-browser
+target=$(readlink "$link" 2>/dev/null || :)
 work=
 stage=
 trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
 
 place() { # FILE: into the prefix, in one step
     mkdir -p "$prefix/bin"
+    if test -e "$link" || test -L "$link"; then
+        case "$target" in
+            agent-browser|blood-browser) ;;
+            *) echo "$link points outside this installation" >&2; exit 1 ;;
+        esac
+    fi
     test ! -d "$dest" || { echo "$dest is a directory" >&2; exit 1; }
     stage=$(mktemp "$dest.XXXXXXXX")
     cat "$1" >"$stage"
@@ -41,6 +50,11 @@ place() { # FILE: into the prefix, in one step
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
     mv -f "$stage" "$dest"
     stage=
+    # Preserve the native installer's v-browser -> agent-browser chain.
+    case "$target" in
+        agent-browser) ln -sfn blood-browser "$prefix/bin/agent-browser" ;;
+        '') ln -s blood-browser "$link" ;;
+    esac
     echo "Installed $("$dest" version): $dest"
 }
 on_path() { # new terminals find it; this one needs the printed line
@@ -59,14 +73,15 @@ on_path() { # new terminals find it; this one needs the printed line
 finished() {
     no() { echo "There is no finished program for this machine: $1. Source builds for unsupported CPUs have not been verified." >&2; exit 1; }
     case "$(uname -s) $(uname -m)" in
-        'Linux x86_64') asset=blood-browser-linux-x64.gz
+        'Linux x86_64') asset=v-browser-linux-x86_64.tar.gz legacy=blood-browser-linux-x64.gz
             grep -qw avx2 /proc/cpuinfo || no 'the processor has no AVX2' ;;
-        'Linux aarch64'|'Linux arm64') asset=blood-browser-linux-arm64.gz
+        'Linux aarch64'|'Linux arm64') asset= legacy=blood-browser-linux-arm64.gz
+            test -n "$from" || no 'use ./install.sh build for Linux Arm64'
             grep -qw asimddp /proc/cpuinfo || no 'the processor has no dot-product instructions (Armv8.2)' ;;
-        'Darwin arm64') asset=blood-browser-macos-arm64.gz
+        'Darwin arm64') asset=v-browser-darwin-arm64.tar.gz legacy=blood-browser-macos-arm64.gz
             test "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 || no "it needs macOS 15 or later, this is $(sw_vers -productVersion)" ;;
         'Darwin x86_64') no 'the Mac program needs Apple silicon' ;;
-        *) no "there are programs for Linux on x86-64 and Arm64 and for macOS on Apple silicon, this is $(uname -s) on $(uname -m)" ;;
+        *) no "there are programs for Linux x86-64 and macOS on Apple silicon, this is $(uname -s) on $(uname -m)" ;;
     esac
     if test "$(uname -s)" = Linux; then
         glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed 's/glibc //')
@@ -75,20 +90,30 @@ finished() {
             no "it needs glibc 2.28 or later (Ubuntu 20.04, Debian 10, RHEL 8, Amazon Linux 2023), this is $glibc"
     fi
     work=$(mktemp -d "${TMPDIR:-/tmp}/blood-browser.XXXXXXXX")
+    sums=SHA256SUMS.txt
     if test -n "$from"; then
-        cp "$from/$asset" "$from/SHA256SUMS" "$work/"
+        # Keep supporting local archives produced by packaging/release.sh.
+        if test -z "$asset" || test ! -f "$from/$asset"; then
+            asset=$legacy
+            sums=SHA256SUMS
+        fi
+        cp "$from/$asset" "$from/$sums" "$work/"
     else
         command -v curl >/dev/null || { echo 'Missing curl.' >&2; exit 1; }
         case $release in latest) at=latest/download ;; *) at=download/$release ;; esac
-        for name in SHA256SUMS "$asset"; do
+        for name in "$sums" "$asset"; do
             curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 300 -o "$work/$name" \
                 "https://github.com/$repo/releases/$at/$name" || { echo "Can't download $name." >&2; exit 1; }
         done
     fi
     if command -v sha256sum >/dev/null; then sum=sha256sum; else sum='shasum -a 256'; fi
-    (cd "$work" && grep " $asset\$" SHA256SUMS >sum && $sum -c sum >/dev/null 2>&1) ||
+    (cd "$work" && awk -v file="$asset" '$2 == file' "$sums" >sum && $sum -c sum >/dev/null 2>&1) ||
         { echo "$asset doesn't match its SHA-256. Nothing was installed." >&2; exit 1; }
-    gunzip -c "$work/$asset" >"$work/blood-browser"
+    if test "$asset" = "$legacy"; then
+        gunzip -c "$work/$asset" >"$work/blood-browser"
+    else
+        tar -xOzf "$work/$asset" agent-browser >"$work/blood-browser"
+    fi
     place "$work/blood-browser"
     on_path
     if test "$(uname -s)" = Linux && test -z "$(find /usr/share/fonts /usr/local/share/fonts "${HOME:-/nonexistent}/.fonts" "${HOME:-/nonexistent}/.local/share/fonts" \
@@ -99,6 +124,10 @@ finished() {
 
 case $action in
     uninstall)
+        case "$target" in
+            agent-browser) rm -f "$link" "$prefix/bin/agent-browser" ;;
+            blood-browser) rm -f "$link" ;;
+        esac
         rm -f "$dest"
         echo "Removed $dest; Blood and user data were not touched."
         exit ;;

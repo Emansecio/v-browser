@@ -1,0 +1,109 @@
+/// Blood 0.0.21 caps http.Hpack at 4096. Keep the response table at the size we
+/// advertise, using Blood's static table and Huffman decoder (RFC 7541).
+namespace net
+
+priv const H2_TABLE: u32 = 65_536
+
+priv struct ResponseTable {
+    priv entries: std.VecDeque<http.H2Field> = std.VecDeque.new()
+    priv capacity: u64 = 4096
+    priv used: u64 = 0
+}
+
+priv fn field_cost(f: http.H2Field) -> u64 { 32 + f.name.len() + f.value.len() }
+
+priv fn ResponseTable.evict(mut t: ResponseTable, need: u64) {
+    while t.used + need > t.capacity {
+        let .Some(old) = t.entries.pop_back() else { break }
+        t.used -= field_cost(old)
+    }
+}
+
+priv fn hpack_number(src: [u8], mut at: u64, mask: u8) -> u64 fails { http.HpackError } {
+    let n = (src[at] & mask).to_u64()
+    at += 1
+    if n < mask.to_u64() { return n }
+    let shift: u8 = 0
+    while at < src.len && shift <= 28 {
+        let b = src[at]
+        at += 1
+        n += (b & 127).to_u64() << shift
+        if b < 128 { return n }
+        shift += 7
+    }
+    fail http.HpackError.Compression
+}
+
+priv fn hpack_text(src: [u8], mut at: u64) -> Vec<u8> fails { http.HpackError } {
+    if at == src.len { fail http.HpackError.Compression }
+    let coded = src[at] >= 128
+    let n = hpack_number(src, mut at, 127)?
+    if n > src.len - at { fail http.HpackError.Compression }
+    let data = src[at..at + n]
+    at += n
+    if !coded { return std.slice.to_vec(data) }
+    let plain = std.bytes.Bytes.new()
+    let _ = http.hpack_huffman_decode(data, mut plain)?
+    std.slice.to_vec(plain.view_of())
+}
+
+priv fn ResponseTable.lookup(t: ResponseTable, index: u64, name_only: bool) -> http.H2Field fails { http.HpackError } {
+    if index == 0 { fail http.HpackError.Compression }
+    if index <= 61 {
+        let table = http.Hpack.new()
+        let fields = table.decode([128 | index.to_u8()])?
+        return fields[0].clone()
+    }
+    let .Some(f) = t.entries.get(index - 62) else { fail http.HpackError.Compression }
+    if name_only { return http.H2Field.new(f.name, "") }
+    f.to_owned()
+}
+
+priv fn decode_response(mut t: ResponseTable, src: [u8]) -> Vec<http.H2Field> fails { http.HpackError } {
+    let fields: Vec<http.H2Field> = []
+    let at: u64 = 0
+    let size: u64 = 0
+    let updates: u8 = 0
+    let over = false
+    while at < src.len {
+        let tag = src[at]
+        if tag & 0xe0 == 0x20 {
+            let cap = hpack_number(src, mut at, 31)?
+            if size != 0 || updates == 2 || cap > H2_TABLE.to_u64() || (updates > 0 && cap < t.capacity) {
+                fail http.HpackError.Compression
+            }
+            t.capacity = cap
+            t.evict(0)
+            updates += 1
+            continue
+        }
+        let indexed = tag >= 128
+        let insert = !indexed && tag >= 64
+        let index = hpack_number(src, mut at, if indexed { 127 } else if insert { 63 } else { 15 })?
+        // Once the stream exceeds its list limit, keep processing updates for other streams.
+        if over && indexed && index >= 62 {
+            if index - 62 >= t.entries.len() { fail http.HpackError.Compression }
+            continue
+        }
+        let field = if !indexed && index == 0 {
+            http.H2Field { name: hpack_text(src, mut at)?, value: [] }
+        } else { t.lookup(index, !indexed)? }
+        if !indexed {
+            field.value = hpack_text(src, mut at)?
+            field.never_index = !insert && tag & 16 != 0
+        }
+        let cost = field_cost(field)
+        if insert {
+            t.evict(cost)
+            if cost <= t.capacity {
+                t.entries.push_front(field.clone())
+                t.used += cost
+            }
+        }
+        size += cost
+        over = size > H2_LIST || fields.len() >= H2_FIELDS
+        if !over { fields.push(move field) }
+    }
+    if over { fail http.HpackError.ListTooLarge }
+    fields
+}

@@ -4,7 +4,7 @@ namespace tls12
 priv const MAX_CERTS: u64 = 32
 
 /// Certificate, in either version's form (RFC 5246 7.4.2, RFC 8446 4.4.2).
-priv fn on_certificate(mut c: Conn, cl: Client, msg: [u8]) fails { Error } {
+priv fn on_certificate(mut c: Conn, cl: Client, msg: [u8], recorded: [u8]) fails { Error } {
     let r = Reader_over(msg, 4)
     if c.v13 {
         let context = get_vec(mut r, msg, 1)?
@@ -13,19 +13,31 @@ priv fn on_certificate(mut c: Conn, cl: Client, msg: [u8]) fails { Error } {
     let list = get_vec(mut r, msg, 3)?
     done(r)?
     let certs: Vec<std.bytes.Span> = Vec.with_capacity(4)
+    // The chain as DER, in one place: a compressed entry (RFC 8879) arrives as bytes to inflate.
+    let plain = std.bytes.Bytes.with_capacity(msg.len())
+    // TLS 1.3 entries carry extensions. TLS 1.2 entries carry them only when the server sends SCTs or OCSP
+    // (RFC 6962 3.4): then the list is longer than its certificates alone.
+    let entry_exts = c.v13 || chain_has_entry_extensions(msg, list)
     while list.at < list.end {
         if certs.len() >= MAX_CERTS { fail Error { kind: .BadCertificate, message: "The server sent more than $MAX_CERTS certificates.", answer: AL_BAD_CERT } }
         let one = get_vec(mut list, msg, 3)?
-        if left(one) == 0 { fail broken(AL_DECODE, "The server sent an empty certificate.") }
-        if c.v13 {
+        let off = plain.len()
+        if left(one) > 0 { plain.push_bytes(of(msg, one)) }
+        if entry_exts {
             let exts = get_vec(mut list, msg, 2)?
-            if left(exts) != 0 { fail broken(AL_UNSUPPORTED_EXT, "The server answered a TLS extension nobody offered.") }
+            while exts.at < exts.end {
+                let ty = get16(mut exts, msg)?
+                let body = get_vec(mut exts, msg, 2)?
+                if ty == EXT_COMPRESS_CERTIFICATE { inflate(mut plain, msg, body)? }
+            }
         }
-        certs.push(std.bytes.Span { off: one.at.to_u32(), len: left(one).to_u32() })
+        if plain.len() == off { fail broken(AL_DECODE, "The server sent an empty certificate.") }
+        certs.push(std.bytes.Span { off: off.to_u32(), len: (plain.len() - off).to_u32() })
     }
     if certs.len() == 0 { fail broken(AL_DECODE, "The server sent no certificate.") }
+    let chain = plain.view_of()
     let first = certs[0]
-    let leaf = msg[first.off.to_u64()..first.off.to_u64() + first.len.to_u64()]
+    let leaf = chain[first.off.to_u64()..first.off.to_u64() + first.len.to_u64()]
     c.leaf = std.slice.to_vec(leaf)
     if c.insecure {
         // Old and odd forms the strict parser refuses still have a key, and nobody vouches for it here.
@@ -39,13 +51,67 @@ priv fn on_certificate(mut c: Conn, cl: Client, msg: [u8]) fails { Error } {
         c.key = .Some(cert.key)
         c.not_after = cert.not_after
     } else {
-        let v = verify(cl, msg, certs, c.name, c.host, c.now)?
+        let v = verify(cl, chain, certs, c.name, c.host, c.now)?
         c.key = .Some(v.leaf.key)
         c.not_after = v.leaf.not_after
     }
-    absorb(mut c.transcript, msg)
+    absorb(mut c.transcript, recorded)
     if !c.v13 && SUITES[c.suite].sealed { seal12(mut c)? }
     c.step = if c.v13 { .Verify13 } else if SUITES[c.suite].sealed { .Done12 } else { .Key12 }
+}
+
+/// Whether the TLS 1.2 certificate list holds more than its certificates: entries then carry an extensions field.
+priv fn chain_has_entry_extensions(msg: [u8], list: Reader) -> bool {
+    let r = list
+    while r.at < r.end {
+        let ok = try { let _ = get_vec(mut r, msg, 3)?; true } catch { Error { .. } => false }
+        if !ok { return true }
+    }
+    r.at != r.end
+}
+
+/// A compressed certificate entry (RFC 8879): the algorithm, the size of the DER, then the bytes. Brotli is the
+/// one offered.
+priv fn inflate(mut plain: std.bytes.Bytes, msg: [u8], body: Reader) fails { Error } {
+    let b = body
+    let alg = get16(mut b, msg)?
+    let size = take(mut b, 3)?
+    let want = (msg[size].to_u64() << 16) | (msg[size + 1].to_u64() << 8) | msg[size + 2].to_u64()
+    inflate_into(mut plain, alg, want, of(msg, b))?
+}
+
+/// The brotli body of a compressed certificate, of a declared size, appended to `plain`.
+priv fn inflate_into(mut plain: std.bytes.Bytes, alg: u16, want: u64, data: [u8]) fails { Error } {
+    if alg != 2 { fail unsupported(AL_UNSUPPORTED_CERT, "The server compressed its certificate with an algorithm nobody offered.") }
+    if want > MAX_HANDSHAKE { fail broken(AL_DECODE, "The server sent a compressed certificate that's too large.") }
+    let out: Vec<u8> = []
+    let _ = try { brotli.decompress_into(data, MAX_HANDSHAKE, mut out)? } catch {
+        brotli.Error.OutputTooLarge => fail broken(AL_DECODE, "The server sent a compressed certificate that's too large.")
+        _ => fail broken(AL_DECODE, "The server sent a compressed certificate that can't be read.")
+    }
+    if out.len() != want { fail broken(AL_DECODE, "The server's compressed certificate has the wrong size.") }
+    plain.push_bytes(out.view_of())
+}
+
+/// CompressedCertificate (RFC 8879 4): a whole Certificate message, deflated. The transcript keeps this message,
+/// not the one inside it, so `recorded` is what goes to `on_certificate` for the transcript.
+priv fn on_compressed_certificate(mut c: Conn, cl: Client, msg: [u8]) fails { Error } {
+    let r = Reader_over(msg, 4)
+    let alg = get16(mut r, msg)?
+    let size = take(mut r, 3)?
+    let want = (msg[size].to_u64() << 16) | (msg[size + 1].to_u64() << 8) | msg[size + 2].to_u64()
+    let data = get_vec(mut r, msg, 3)?
+    done(r)?
+    let body = std.bytes.Bytes.with_capacity(want)
+    inflate_into(mut body, alg, want, of(msg, data))?
+    let inner = std.bytes.Bytes.with_capacity(body.len() + 4)
+    inner.push_byte(HS_CERTIFICATE)
+    let n = body.len()
+    inner.push_byte((n >> 16).to_u8())
+    inner.push_byte((n >> 8).to_u8())
+    inner.push_byte(n.to_u8())
+    inner.push_bytes(body.view_of())
+    on_certificate(mut c, cl, inner.view_of(), msg)?
 }
 
 priv fn verify(cl: Client, msg: [u8], certs: Vec<std.bytes.Span>, name: tls.ServerName, host: str, now: i64) -> tls.Verified fails { Error } {

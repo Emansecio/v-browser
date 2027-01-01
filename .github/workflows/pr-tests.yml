@@ -96,7 +96,7 @@ jobs:
     needs: jog-access
     if: ${{ !cancelled() }}
     runs-on: ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true') && 'jog-max-8vcpu' || 'ubuntu-24.04' }}
-    name: ${{ matrix.kind == 'check' && 'Workspace check' || 'Unit tests' }}
+    name: ${{ matrix.kind == 'check' && 'Workspace check' || matrix.kind == 'tls' && 'TLS wire format (offline)' || 'Unit tests' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -106,6 +106,8 @@ jobs:
             command: blood check
           - kind: unit
             command: BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching
+          - kind: tls
+            command: blood test pkg/tls12 pkg/netio
     steps:
       - uses: actions/checkout@v7
         with:

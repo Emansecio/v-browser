@@ -1,6 +1,10 @@
 /// The headers a request carries, in the order and with the values Chrome gives each kind of
-/// request. What we are not is not claimed: low-entropy `Sec-CH-UA` headers on trustworthy
-/// origins and the default `User-Agent` both name this browser.
+/// request. Chrome orders a navigation and a subresource differently (measured against Chrome 159):
+///
+/// - navigation: `sec-ch-ua`, `sec-ch-ua-mobile`, `sec-ch-ua-platform`, `upgrade-insecure-requests`, `user-agent`,
+///   `accept`, `sec-fetch-*`, `referer`, `accept-encoding`, `accept-language`, `cookie`
+/// - subresource: `sec-ch-ua-platform`, `user-agent`, `sec-ch-ua`, [`content-type`], `sec-ch-ua-mobile`, `accept`,
+///   [`origin`], `sec-fetch-*`, `referer`, `accept-encoding`, `accept-language`, `cookie`
 namespace net
 
 /// scheme, host and port the way origins compare. "null" for anything without one.
@@ -37,7 +41,7 @@ pub struct HeaderInput {
 
 pub fn accept_for(d: net.Dest) -> str {
     match d {
-        .Document | .Frame => "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+        .Document | .Frame => "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
         .Style => "text/css,*/*;q=0.1"
         .Image => "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
         _ => "*/*"
@@ -134,17 +138,30 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
             }
         }
     }
+    if secure && nav {
+        mine.push(net.Header { name: "sec-ch-ua", value: sec_ch_ua() })
+        mine.push(net.Header { name: "sec-ch-ua-mobile", value: "?0" })
+        mine.push(net.Header { name: "sec-ch-ua-platform", value: DEFAULT_CH_PLATFORM })
+    }
     if nav { mine.push(net.Header { name: "upgrade-insecure-requests", value: "1" }) }
+    if secure && !nav {
+        mine.push(net.Header { name: "sec-ch-ua-platform", value: DEFAULT_CH_PLATFORM })
+    }
     mine.push(net.Header { name: "user-agent", value: if i.config.user_agent.is_empty() { DEFAULT_USER_AGENT } else { net.own(i.config.user_agent) } })
     let accept = if i.config.prefer_markdown && i.req.dest is .Document {
         "text/markdown, text/html;q=0.9, */*;q=0.8"
     } else { accept_for(i.req.dest) }
+    if secure && !nav {
+        mine.push(net.Header { name: "sec-ch-ua", value: sec_ch_ua() })
+        // Chrome's fetch layer slots the body's type between the two hints.
+        for h in i.req.headers {
+            if std.text.eq_ignore_ascii_case(h.name, "content-type") && header_ok(h) { mine.push(net.Header { name: "content-type", value: net.own(h.value) }) }
+        }
+        mine.push(net.Header { name: "sec-ch-ua-mobile", value: "?0" })
+    }
     mine.push(net.Header { name: "accept", value: move accept })
     if !i.origin.is_empty() { mine.push(net.Header { name: "origin", value: net.own(i.origin) }) }
     if secure {
-        mine.push(net.Header { name: "sec-ch-ua", value: "\"blood-browser\";v=\"0\"" })
-        mine.push(net.Header { name: "sec-ch-ua-mobile", value: "?0" })
-        mine.push(net.Header { name: "sec-ch-ua-platform", value: DEFAULT_CH_PLATFORM })
         let site = if i.page is .None { "none" } else { match i.rel { .Same => "same-origin", .SameSite => "same-site", .Cross => "cross-site" } }
         mine.push(net.Header { name: "sec-fetch-site", value: site })
         mine.push(net.Header { name: "sec-fetch-mode", value: fetch_mode(i.req.mode, i.req.dest) })

@@ -47,12 +47,13 @@ test('stamp the CLI, package and embedded MCP version in a disposable checkout',
     copyFileSync(new URL('../' + path, import.meta.url), path);
   }
   assert.throws(() => stamp('0.1.2\nversion=bad'));
+  assert.throws(() => stamp('0.2.0-agent'), /stable version/);
   stamp('1.20.34');
   const read = name => readFileSync('pkg/app/' + name + '.blood', 'utf8');
   assert.ok(read('main').includes('pub const VERSION: str = "1.20.34"'));
   assert.ok(read('package').includes('version: "1.20.34"'));
   const info = read('mcp').match(/^priv const MCP_INFO: str = (.+)$/m)[1];
-  assert.deepEqual(JSON.parse(JSON.parse(info)), { name: 'blood-browser', version: '1.20.34' });
+  assert.deepEqual(JSON.parse(JSON.parse(info)), { name: 'agent-browser', version: '1.20.34' });
   writeFileSync('pkg/app/mcp.blood', '');
   assert.throws(() => stamp('1.20.35'), /Missing/);
 });

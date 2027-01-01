@@ -9,10 +9,12 @@ on:
       tag:
         description: 'Release tag name (e.g. v2.2.0)'
         required: true
-        default: 'v2.2.0'
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -33,11 +35,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Stamp release version
+        run: node packaging/version.mjs stamp "${TAG#v}"
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm fonts-liberation
+          packaging/ci/provision-compiler-memory.sh
+          sysroot=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")
+          echo "BLOOD_SYSROOT=$sysroot" >> "$GITHUB_ENV"
+          echo "ORDER_CLANG=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
 
       - name: Cache Blood toolchain & incremental caches
         uses: actions/cache@v4
@@ -66,6 +75,7 @@ jobs:
           BLOOD_DIRECT_LD: '0'
           ORDER_REFRESH: '1'
         run: |
+          blood check
           . ./scripts/build-env.sh
           vb_detect_host
           vb_guard_memo_bloat .blood/store-main
@@ -81,13 +91,17 @@ jobs:
           if [ "$(uname -s)" = "Darwin" ]; then
             codesign --force --sign - --identifier dev.agent-browser out/agent-browser
           fi
-          ./out/agent-browser version
+          ./out/agent-browser version | grep -Fx "blood-browser ${TAG#v}"
           ./out/agent-browser doctor
 
       - name: Package release archive
         run: |
           mkdir -p dist
-          tar -C out -czf "dist/v-browser-${{ matrix.target }}.tar.gz" agent-browser
+          ln -s agent-browser out/v-browser
+          archive="dist/v-browser-${{ matrix.target }}.tar.gz"
+          tar -C out -czf "$archive" agent-browser v-browser
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          node tests/smoke/smoke.mjs "$RUNNER_TEMP/v-browser" --js
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -97,6 +111,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -113,10 +129,10 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           gh release create "$TAG" dist/v-browser-*.tar.gz dist/SHA256SUMS.txt \
             --repo "${{ github.repository }}" \
+            --target "$GITHUB_SHA" \
             --title "v-browser $TAG" \
             --generate-notes \
             --latest || \

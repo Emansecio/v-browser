@@ -53,6 +53,12 @@ try {
   assert.deepEqual(manifest(path.dirname(launcher)).optionalDependencies, { [name]: '0.1.1' });
   execFileSync(process.execPath, [path.join(here, 'launcher-systems.cjs'), launcher], { stdio: 'inherit' });
 
+  pe.write('{"name":"agent-browser","version":"0.1.1"}', 400);
+  fs.writeFileSync(input, pe);
+  execFileSync(process.execPath, pack, { stdio: 'inherit' });
+  assert.equal(manifest(staged).version, '0.1.1');
+  assert.deepEqual(fs.readFileSync(path.join(staged, 'bin/blood-browser.exe')), pe);
+
   if (process.platform === 'win32' && process.arch === 'x64') {
     // Use Node as a stand-in executable to exercise the real Windows spawn path.
     const installed = path.join(dir, 'node_modules', name);

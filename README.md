@@ -14,6 +14,12 @@
 
 ---
 
+## Download v-browser
+
+[macOS 15+ (Apple Silicon)](https://github.com/Emansecio/v-browser/releases/latest/download/v-browser-darwin-arm64.tar.gz) · [Linux x86-64 (v3, glibc 2.28+)](https://github.com/Emansecio/v-browser/releases/latest/download/v-browser-linux-x86_64.tar.gz) · [SHA-256](https://github.com/Emansecio/v-browser/releases/latest/download/SHA256SUMS.txt) · [Source (ZIP)](https://github.com/Emansecio/v-browser/archive/refs/heads/main.zip)
+
+Extract the archive and run `./v-browser inspect https://example.com/`.
+
 ## Why v-browser
 
 Most AI agents are forced into a bad trade-off: **Chrome / Playwright** consumes **458 MB on disk and ~897 MB of RAM per page**, while minimal headless browsers break as soon as a real site uses SPAs, Shadow DOM, modals, popups, or redirect loops.
@@ -182,7 +188,7 @@ cd v-browser
 # Force fresh PGO retraining (zero-Blood IR-replay when tree IR is captured)
 ./scripts/install-macos.sh --pgo-retrain --register-mcp
 
-# Fast local release (--opt 2, no LTO) or incremental dev loop (--opt 0)
+# Fast local release (--opt 2, no LTO) or incremental dev loop (--opt 1)
 ./scripts/install-macos.sh --fast-build
 ./scripts/install-macos.sh --dev
 ```

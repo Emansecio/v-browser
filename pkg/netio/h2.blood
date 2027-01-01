@@ -71,13 +71,14 @@ pub struct H2 {
     priv next: u32 = 1
     priv settled: bool = false
     priv draining: bool = false
-    /// The next header block starts by saying that our encoder keeps no table.
-    priv table_reset: bool = true
+    /// The peer has announced a header table size other than the protocol's 4096: the next header block starts by
+    /// saying which size our encoder keeps (RFC 7541 4.2). Chrome sends no update for the default.
+    priv table_size: Option<u32> = .None
     priv streams: Vec<H2Stream> = []
     /// Part of a frame.
     priv held: std.bytes.Bytes
     priv block: Vec<H2Block> = []
-    priv decoder: http.Hpack
+    priv decoder: ResponseTable = ResponseTable {}
     priv hpack_buf: std.bytes.Bytes
     priv idle: u64 = 0
     priv resets: u64 = 0
@@ -114,7 +115,8 @@ priv fn h2_number(mut out: std.bytes.Bytes, kind: u8, stream: u32, v: u32) {
 pub fn H2.open(stream_window: u32, conn_window: u32, mut out: std.bytes.Bytes) -> H2 {
     out.push_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
     let s = std.bytes.Bytes.new()
-    let settings: [(u8, u32); 3] = [(2, 0), (4, stream_window), (6, H2_LIST.to_u32())]
+    // Chrome's four, in Chrome's order (measured on 159).
+    let settings: [(u8, u32); 4] = [(1, H2_TABLE), (2, 0), (4, stream_window), (6, H2_LIST.to_u32())]
     for e in settings {
         s.push_byte(0)
         s.push_byte(e.0)
@@ -122,7 +124,7 @@ pub fn H2.open(stream_window: u32, conn_window: u32, mut out: std.bytes.Bytes) -
     }
     h2_frame(mut out, 4, 0, 0, s)
     if conn_window > H2_FIRST_WINDOW { h2_number(mut out, 8, 0, conn_window - H2_FIRST_WINDOW) }
-    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), decoder: http.Hpack.new(), hpack_buf: std.bytes.Bytes.new() }
+    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), hpack_buf: std.bytes.Bytes.new() }
 }
 
 /// The server takes no new streams on this connection.
@@ -144,14 +146,39 @@ pub fn H2.request(mut h: H2, fields: Vec<http.H2Field>, end: bool, mut out: std.
     let id = h.next
     h.next += 2
     h.hpack_buf.clear()
-    if h.table_reset { h.hpack_buf.push_byte(0x20); h.table_reset = false }
+    if h.table_size is .Some(size) {
+        // A dynamic table size update to `size`, capped at what Chrome keeps.
+        let want = std.num.min(size, H2_TABLE)
+        if want < 31 {
+            h.hpack_buf.push_byte(0x20 | want.to_u8())
+        } else {
+            h.hpack_buf.push_byte(0x3f)
+            let rest = want - 31
+            while rest >= 128 {
+                h.hpack_buf.push_byte(((rest & 127) | 128).to_u8())
+                rest >>= 7
+            }
+            h.hpack_buf.push_byte(rest.to_u8())
+        }
+        h.table_size = .None
+    }
     http.hpack_encode_stateless(fields, mut h.hpack_buf)
     let at: u64 = 0
     while true {
-        let n = std.num.min(H2_FRAME, h.hpack_buf.len() - at)
+        let capacity = if at == 0 { H2_FRAME - 5 } else { H2_FRAME }
+        let n = std.num.min(capacity, h.hpack_buf.len() - at)
         let last = at + n == h.hpack_buf.len()
         let flags: u8 = (if last { 4 } else { 0 }) | (if end && at == 0 { 1 } else { 0 })
-        h2_frame(mut out, if at == 0 { 1 } else { 9 }, flags, id, h.hpack_buf.view_range(at, at + n))
+        if at == 0 {
+            // Chrome's HEADERS carry their priority: an exclusive child of stream 0 with weight 256.
+            let p = std.bytes.Bytes.with_capacity(n + 5)
+            h2_put_u32(mut p, 0x8000_0000)
+            p.push_byte(255)
+            p.push_bytes(h.hpack_buf.view_range(at, at + n))
+            h2_frame(mut out, 1, flags | 0x20, id, p.view_of())
+        } else {
+            h2_frame(mut out, 9, flags, id, h.hpack_buf.view_range(at, at + n))
+        }
         at += n
         if last { break }
     }
@@ -383,7 +410,7 @@ priv fn H2.settings(mut h: H2, flags: u8, p: [u8], mut out: std.bytes.Bytes) fai
         let v = h2_u32(p, at + 2)
         at += 6
         match key {
-            1 => h.table_reset = true
+            1 => if v != 4096 { h.table_size = .Some(v) }
             3 => h.peer_streams = v.to_u64()
             4 => {
                 if v.to_i64() > H2_MOST { fail h.fault(H2_FLOW, "the server's window is impossible", mut out) }
@@ -427,7 +454,7 @@ priv fn H2.head(mut h: H2, mut out: std.bytes.Bytes) -> Option<H2Event> fails { 
     let block = h.block.pop() ?? return .None
     let id = block.stream
     // The table is shared, so a block is read even when nobody waits for it.
-    let read = try h.decoder.decode_limits(block.bytes, H2_FIELDS, H2_LIST)
+    let read = try decode_response(mut h.decoder, block.bytes.view_of())
     let fields: Vec<http.H2Field> = match move read {
         .Ok(f) => f
         .Err(.Compression) => fail h.fault(H2_COMPRESSION, "a header block is malformed", mut out)

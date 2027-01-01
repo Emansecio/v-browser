@@ -13,7 +13,10 @@ priv const HS_HELLO_DONE: u8 = 14
 priv const HS_CERTIFICATE_VERIFY: u8 = 15
 priv const HS_CLIENT_KEY: u8 = 16
 priv const HS_FINISHED: u8 = 20
+priv const HS_CERTIFICATE_STATUS: u8 = 22
 priv const HS_KEY_UPDATE: u8 = 24
+/// A whole Certificate message, deflated (RFC 8879), sent because we offer `compress_certificate`.
+priv const HS_COMPRESSED_CERTIFICATE: u8 = 25
 priv const HS_MESSAGE_HASH: u8 = 254
 
 priv const REC_CCS: u8 = 20
@@ -51,7 +54,17 @@ priv const EXT_VERSIONS: u16 = 43
 priv const EXT_COOKIE: u16 = 44
 priv const EXT_PSK_MODES: u16 = 45
 priv const EXT_KEY_SHARE: u16 = 51
+priv const EXT_COMPRESS_CERTIFICATE: u16 = 27
+priv const EXT_SIGNED_CERTIFICATE_TIMESTAMP: u16 = 18
+priv const EXT_STATUS_REQUEST: u16 = 5
+/// Chrome's `application_settings` (ALPS, draft-ietf-tls-alps), `encrypted_client_hello`, and its trust anchor IDs.
+priv const EXT_APPLICATION_SETTINGS: u16 = 17613
+priv const EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xfe0d
+priv const EXT_TRUST_ANCHORS: u16 = 51764
 priv const EXT_RENEGOTIATION: u16 = 0xff01
+
+/// TLS 1.3 only. GROUPS below also serves TLS 1.2 and HelloRetryRequest.
+priv const G_X25519_MLKEM768: u16 = 0x11ec
 
 /// The peer broke a rule: `answer` is the alert it gets.
 @cold
@@ -147,10 +160,12 @@ priv struct Suite {
     /// TLS 1.2: our secret goes to the server under its certificate's RSA key. Whoever gets that key later can
     /// read everything, so these come last, for servers that have nothing better.
     priv sealed: bool = false
+    /// Offered because Chrome offers it, so the hello reads as Chrome's; a server that picks it is refused.
+    priv unusable: bool = false
 }
 
 /// In the order offered.
-priv const SUITES: [Suite; 11] = [
+priv const SUITES: [Suite; 15] = [
     Suite { code: 0x1301, v13: true, aead: .Aes128Gcm, hash: .Sha256, ecdsa: false },
     Suite { code: 0x1302, v13: true, aead: .Aes256Gcm, hash: .Sha384, ecdsa: false },
     Suite { code: 0x1303, v13: true, aead: .ChaCha20Poly1305, hash: .Sha256, ecdsa: false },
@@ -160,8 +175,12 @@ priv const SUITES: [Suite; 11] = [
     Suite { code: 0xc030, v13: false, aead: .Aes256Gcm, hash: .Sha384, ecdsa: false },
     Suite { code: 0xcca9, v13: false, aead: .ChaCha20Poly1305, hash: .Sha256, ecdsa: true },
     Suite { code: 0xcca8, v13: false, aead: .ChaCha20Poly1305, hash: .Sha256, ecdsa: false },
+    Suite { code: 0xc013, v13: false, aead: .Aes128Gcm, hash: .Sha256, ecdsa: false, unusable: true },
+    Suite { code: 0xc014, v13: false, aead: .Aes256Gcm, hash: .Sha384, ecdsa: false, unusable: true },
     Suite { code: 0x009c, v13: false, aead: .Aes128Gcm, hash: .Sha256, ecdsa: false, sealed: true },
     Suite { code: 0x009d, v13: false, aead: .Aes256Gcm, hash: .Sha384, ecdsa: false, sealed: true },
+    Suite { code: 0x002f, v13: false, aead: .Aes128Gcm, hash: .Sha256, ecdsa: false, sealed: true, unusable: true },
+    Suite { code: 0x0035, v13: false, aead: .Aes256Gcm, hash: .Sha384, ecdsa: false, sealed: true, unusable: true },
 ]
 
 priv fn suite_at(code: u16, v13: bool) -> Option<u64> {
@@ -182,6 +201,10 @@ priv fn suite_name(code: u16) -> str {
         0x009c => "TLS_RSA_WITH_AES_128_GCM_SHA256"
         0x009d => "TLS_RSA_WITH_AES_256_GCM_SHA384"
         0xcca8 => "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
+        0xc013 => "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"
+        0xc014 => "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"
+        0x002f => "TLS_RSA_WITH_AES_128_CBC_SHA"
+        0x0035 => "TLS_RSA_WITH_AES_256_CBC_SHA"
         _ => ""
     }
 }
@@ -192,9 +215,17 @@ priv const G_P384: u16 = 0x0018
 priv const GROUPS: [u16; 3] = [0x001d, 0x0017, 0x0018]
 
 priv fn group_name(g: u16) -> str {
+    if g == G_X25519_MLKEM768 { return "X25519MLKEM768" }
     if g == G_X25519 { "x25519" } else if g == G_P256 { "secp256r1" } else if g == G_P384 { "secp384r1" } else { "" }
 }
 
 /// `signature_algorithms`, most wanted first. The PKCS#1 ones sign TLS 1.2 handshakes and
 /// certificates; TLS 1.3 handshakes refuse them. No SHA-1.
 priv const SIGNATURES: [u16; 9] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807]
+
+/// What Chrome 159 advertises, in its order, after a GREASE value: the ML-DSA schemes it lists first, then
+/// the classics without Ed25519. A server that signs with an ML-DSA scheme is refused, as none has one to verify.
+priv const ADVERTISED_SIGNATURES: [u16; 11] = [0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]
+
+/// The CA trust anchor IDs Chrome 159 sends (draft-ietf-tls-trust-anchor-ids), as it sends them.
+priv const TRUST_ANCHORS: [u8; 186] = [0x00,0xb8,0x05,0x82,0xdf,0x13,0x02,0x01,0x05,0x82,0xdf,0x13,0x02,0x06,0x05,0x82,0xdf,0x13,0x02,0x0d,0x05,0x82,0xdf,0x13,0x02,0x0e,0x05,0x82,0xdf,0x13,0x02,0x0f,0x05,0x82,0xdf,0x13,0x02,0x12,0x05,0x82,0xdf,0x13,0x02,0x13,0x05,0x82,0xdf,0x13,0x02,0x14,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x07,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x08,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x09,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x0a,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x0b,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x0c,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x0d,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x12,0x08,0x83,0x9a,0x64,0x8c,0x9b,0x2d,0x01,0x13,0x04,0xd6,0x79,0x09,0x01,0x04,0xd6,0x79,0x09,0x04,0x04,0xd6,0x79,0x09,0x05,0x04,0xd6,0x79,0x09,0x06,0x04,0xd6,0x79,0x09,0x07,0x04,0xd6,0x79,0x09,0x08,0x04,0xd6,0x79,0x09,0x0a,0x04,0xd6,0x79,0x09,0x0b,0x04,0xd6,0x79,0x09,0x0c,0x04,0xd6,0x79,0x09,0x0d,0x04,0xd6,0x79,0x09,0x0f]

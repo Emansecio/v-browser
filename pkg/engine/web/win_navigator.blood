@@ -40,15 +40,18 @@ priv fn ua_brands(mut rt: js.Runtime, key: str, version: str) -> js.Value {
             }
         }
     } else {
-        let b = rt.new_object()
-        win_text(mut rt,b,"brand","blood-browser")
-        win_text(mut rt,b,"version",version)
-        list.push(b)
+        // Chrome's brands in its order: the product, its GREASE brand, Chromium (`version` is unused).
+        for pair in net.brand_list(net.CHROME_MAJOR, key != "brands") {
+            let b = rt.new_object()
+            win_text(mut rt,b,"brand",pair.0)
+            win_text(mut rt,b,"version",pair.1)
+            list.push(b)
+        }
     }
     web.bind.array(mut rt,move list,key == "brands")
 }
 
-pub fn NavigatorUAData_brands(mut rt: js.Runtime) -> js.Value { ua_brands(mut rt,"brands","0") }
+pub fn NavigatorUAData_brands(mut rt: js.Runtime) -> js.Value { ua_brands(mut rt,"brands","") }
 
 pub fn NavigatorUAData_to_json(mut rt: js.Runtime) -> js.Value {
     let o = rt.new_object()
@@ -62,14 +65,14 @@ pub fn NavigatorUAData_to_json(mut rt: js.Runtime) -> js.Value {
 }
 pub fn NavigatorUAData_get_high_entropy_values(mut rt: js.Runtime, hints: Vec<str>) -> js.Value {
     let o = NavigatorUAData_to_json(mut rt)
-    for pair in [("architecture","x86"),("bitness","64"),("platformVersion",""),("model",""),("uaFullVersion","0.1")] {
+    for pair in [("architecture",net.DEFAULT_UA_ARCHITECTURE),("bitness","64"),("platformVersion",net.DEFAULT_UA_PLATFORM_VERSION),("model",""),("uaFullVersion",net.CHROME_FULL_VERSION)] {
         if hints.contains(pair.0) {
             let text = ua_text(rt,pair.0,pair.1)
             win_text(mut rt,o,pair.0,text)
         }
     }
     if hints.contains("fullVersionList") {
-        let versions = ua_brands(mut rt,"fullVersionList","0.1")
+        let versions = ua_brands(mut rt,"fullVersionList","")
         win_put(mut rt,o,"fullVersionList",versions)
     }
     if hints.contains("wow64") {
@@ -95,7 +98,6 @@ pub fn NavigatorUAData_get_high_entropy_values(mut rt: js.Runtime, hints: Vec<st
     o
 }
 pub fn Navigator_connection(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_NETWORK_INFORMATION) }
-pub fn NetworkInformation_type() -> str { "unknown" }
 /// Megabits per second, at most 10: more would tell connections apart. The network isn't measured, so
 /// without an emulated one it's taken for a good one.
 pub fn NetworkInformation_downlink(rt: js.Runtime) -> f64 {

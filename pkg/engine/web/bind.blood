@@ -275,6 +275,15 @@ pub fn members(mut rt: js.Runtime, cls: u16, p: js.Value, c: js.Value, own: bool
         if f.is_object() { rt.define_flags(p, js.sym.AT_ITERATOR, f, js.HIDDEN) }
     }
     if unscopables.is_object() { rt.define_flags(p, js.sym.AT_UNSCOPABLES, unscopables, js.CONFIGURABLE) }
+    // Blink's prototypes list `constructor` after the interface's members; `new_ctor` puts it first.
+    if !own && web.IFACES[cls].flags & web.NAMESPACE == 0 {
+        let key = rt.key("constructor")
+        let got = try { rt.get_own(p.ix(), key)? } catch { js.Throw { .. } => .None }
+        if got is .Some(d) {
+            let gone = try { rt.delete(p, key)? } catch { js.Throw { .. } => false }
+            if gone { let _ = rt.ordinary_define(p.ix(), key, d) }
+        }
+    }
 }
 
 pub fn call_ctor(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool {

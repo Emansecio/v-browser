@@ -117,8 +117,6 @@ pub fn WorkerNavigator_device_memory() -> f64 { Navigator_device_memory() }
 pub fn Navigator_scheduling(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_SCHEDULING) }
 pub fn Scheduling_is_input_pending(options: IsInputPendingOptions) -> bool { false }
 
-pub fn NetworkInformation_downlink_max() -> f64 { std.f64.INFINITY }
-
 // -- What `webkitTemporaryStorage` told before `navigator.storage` ----------------------------------
 pub fn Navigator_webkit_temporary_storage(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_DEPRECATED_STORAGE_QUOTA) }
 pub fn Navigator_webkit_persistent_storage(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_DEPRECATED_STORAGE_QUOTA) }
@@ -132,19 +130,64 @@ pub fn DeprecatedStorageQuota_request_quota(mut rt: js.Runtime, bytes: u64, done
     if rt.is_callable(done) { win_job(mut rt, 5, [done, js.Value.uint(std.num.min(bytes, STORAGE_BYTES))], 0) }
 }
 
-// -- No plugins and no PDF viewer: the lists are there and empty ------------------------------------
-// `pdfViewerEnabled` false and empty lists go together (the HTML standard, "PDF viewing support"). Chrome has five
-// names for its viewer there: we show no PDF, and pages offer a link instead when told so.
-pub struct Plugin {}
-pub struct MimeType {}
-pub fn NavigatorPlugins_plugins(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_PLUGIN_ARRAY) }
-pub fn NavigatorPlugins_mime_types(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_MIME_TYPE_ARRAY) }
+// -- Chrome's PDF viewer: five plugin names over two MIME types ---------------------------------------
+// Every Chrome reports these, and `pdfViewerEnabled` true goes with them (the HTML standard, "PDF viewing
+// support"). An empty list is what headless and automation builds show, so the lists are never empty.
+pub struct Plugin { pub name: str = "", pub description: str = "", pub filename: str = "" }
+pub struct MimeType { pub kind: str = "", pub description: str = "", pub suffixes: str = "", pub plugin: u32 = 0 }
+
+priv const PLUGIN_NAMES: [str; 5] = ["PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "Microsoft Edge PDF Viewer", "WebKit built-in PDF"]
+priv const MIME_TYPES: [str; 2] = ["application/pdf", "text/pdf"]
+
+/// The plugin and MIME objects of this realm, made on first use.
+priv fn pdf_plugins(mut rt: js.Runtime) {
+    if rt.host.platform.realm.pdf_mimes.len() > 0 { return }
+    // A cached Handle needs its JS wrapper alive so collection cannot recycle its slot.
+    for i in 0..PLUGIN_NAMES.len() {
+        let plugin = add_plugin(mut rt, Plugin { name: PLUGIN_NAMES[i].clone(), description: "Portable Document Format", filename: "internal-pdf-viewer" })
+        rt.host.platform.realm.pdf_plugins.push(plugin)
+        let _ = rt.root(wrap_plugin(mut rt, plugin))
+    }
+    for i in 0..MIME_TYPES.len() {
+        let mime = add_mime_type(mut rt, MimeType { kind: MIME_TYPES[i].clone(), description: "Portable Document Format", suffixes: "pdf", plugin: 0 })
+        rt.host.platform.realm.pdf_mimes.push(mime)
+        let _ = rt.root(wrap_mime_type(mut rt, mime))
+    }
+}
+
+pub fn NavigatorPlugins_plugins(mut rt: js.Runtime) -> js.Value { pdf_plugins(mut rt); win_object(mut rt, CLS_PLUGIN_ARRAY) }
+pub fn NavigatorPlugins_mime_types(mut rt: js.Runtime) -> js.Value { pdf_plugins(mut rt); win_object(mut rt, CLS_MIME_TYPE_ARRAY) }
 pub fn PluginArray_refresh() {}
-pub fn PluginArray_length() -> u32 { 0 }
-pub fn PluginArray_item(index: u32) -> Handle { NO_HANDLE }
-pub fn PluginArray_named_item(name: str) -> Handle { NO_HANDLE }
-pub fn PluginArray_named_keys() -> Vec<str> { [] }
-pub fn MimeTypeArray_length() -> u32 { 0 }
-pub fn MimeTypeArray_item(index: u32) -> Handle { NO_HANDLE }
-pub fn MimeTypeArray_named_item(name: str) -> Handle { NO_HANDLE }
-pub fn MimeTypeArray_named_keys() -> Vec<str> { [] }
+pub fn PluginArray_length() -> u32 { 5 }
+pub fn PluginArray_item(rt: js.Runtime, index: u32) -> Handle { if index < 5 { rt.host.platform.realm.pdf_plugins[index.to_u64()] } else { NO_HANDLE } }
+pub fn PluginArray_named_item(rt: js.Runtime, name: str) -> Handle {
+    let wanted = std.text.ascii_lower_str(name)
+    for i in 0..rt.host.platform.realm.pdf_plugins.len() {
+        let p = rt.host.platform.realm.pdf_plugins[i]
+        if std.text.ascii_lower_str(rt.host.slots.plugin.at[p.ix].name.clone()) == wanted { return p }
+    }
+    NO_HANDLE
+}
+pub fn PluginArray_named_keys() -> Vec<str> { [PLUGIN_NAMES[0], PLUGIN_NAMES[1], PLUGIN_NAMES[2], PLUGIN_NAMES[3], PLUGIN_NAMES[4]] }
+pub fn MimeTypeArray_length() -> u32 { 2 }
+pub fn MimeTypeArray_item(rt: js.Runtime, index: u32) -> Handle { if index < 2 { rt.host.platform.realm.pdf_mimes[index.to_u64()] } else { NO_HANDLE } }
+pub fn MimeTypeArray_named_item(rt: js.Runtime, name: str) -> Handle {
+    let wanted = std.text.ascii_lower_str(name)
+    for i in 0..rt.host.platform.realm.pdf_mimes.len() {
+        let m = rt.host.platform.realm.pdf_mimes[i]
+        if std.text.ascii_lower_str(rt.host.slots.mime_type.at[m.ix].kind.clone()) == wanted { return m }
+    }
+    NO_HANDLE
+}
+pub fn MimeTypeArray_named_keys() -> Vec<str> { [MIME_TYPES[0], MIME_TYPES[1]] }
+pub fn Plugin_name(rt: js.Runtime, this: Handle) -> str { rt.host.slots.plugin.at[this.ix].name.clone() }
+pub fn Plugin_description(rt: js.Runtime, this: Handle) -> str { rt.host.slots.plugin.at[this.ix].description.clone() }
+pub fn Plugin_filename(rt: js.Runtime, this: Handle) -> str { rt.host.slots.plugin.at[this.ix].filename.clone() }
+pub fn Plugin_length(rt: js.Runtime, this: Handle) -> u32 { 2 }
+pub fn Plugin_item(rt: js.Runtime, this: Handle, index: u32) -> Handle { if index < 2 { rt.host.platform.realm.pdf_mimes[index.to_u64()] } else { NO_HANDLE } }
+pub fn Plugin_named_item(rt: js.Runtime, this: Handle, name: str) -> Handle { MimeTypeArray_named_item(rt, name) }
+pub fn MimeType_type(rt: js.Runtime, this: Handle) -> str { rt.host.slots.mime_type.at[this.ix].kind.clone() }
+pub fn MimeType_description(rt: js.Runtime, this: Handle) -> str { rt.host.slots.mime_type.at[this.ix].description.clone() }
+pub fn MimeType_suffixes(rt: js.Runtime, this: Handle) -> str { rt.host.slots.mime_type.at[this.ix].suffixes.clone() }
+/// Every MIME type here belongs to the first plugin, as in Chrome.
+pub fn MimeType_enabled_plugin(rt: js.Runtime, this: Handle) -> Handle { rt.host.platform.realm.pdf_plugins[0] }

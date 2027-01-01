@@ -56,6 +56,9 @@ priv struct WindowState {
     /// What cookieStore last wrote about each cookie besides its value.
     priv cookie_notes: Map<str, str> = Map.new()
     priv battery: Option<js.Root> = .None
+    /// Chrome's PDF viewer: nav_devices.blood.
+    priv pdf_plugins: Vec<Handle> = []
+    priv pdf_mimes: Vec<Handle> = []
     priv now_playing: Option<js.Root> = .None
     priv playback: MediaSessionPlaybackState = .None
     priv identity: Option<TestIdentity> = .None

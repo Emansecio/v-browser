@@ -28,14 +28,15 @@ export function stamp(version) {
   const fields = [
     ['pkg/app/main.blood', 'pub const VERSION: str = "'],
     ['pkg/app/package.blood', '    version: "'],
-    ['pkg/app/mcp.blood', String.raw`priv const MCP_INFO: str = "{\"name\":\"blood-browser\",\"version\":\"`],
+    ['pkg/app/mcp.blood', String.raw`priv const MCP_INFO: str = "{\"name\":\"agent-browser\",\"version\":\"`],
   ];
   for (const [file, prefix] of fields) {
     const source = readFileSync(file, 'utf8');
     const lines = source.split('\n').filter(line => line.startsWith(prefix));
     if (lines.length !== 1) throw new Error('Missing or ambiguous version in ' + file);
     const old = lines[0].slice(prefix.length).split('"')[0].replace(/\\$/, '');
-    check(old);
+    // The development checkout carries -agent. Release tags and stamp targets must stay stable.
+    check(old.replace(/-agent$/, ''));
     writeFileSync(file, source.replace(prefix + old, prefix + version));
   }
 }

@@ -199,6 +199,12 @@ priv fn answer_with(bytes: Vec<u8>, versions: Versions) -> Conn {
     c
 }
 
+test "TLS 1.2 accepts only empty status_request acknowledgements" {
+    let tail: [u8; 8] = [1; 8]
+    assert answer_with(hello(0x0303, tail, 0xc02f, [0, 5, 0, 0]), .Both).state() is .Handshaking
+    assert answer_with(hello(0x0303, tail, 0xc02f, [0, 5, 0, 1, 0]), .Both).state() is .Failed
+}
+
 test "a forced downgrade is refused" {
     let none: [u8; 8] = [1; 8]
     assert answer_with(hello(0x0303, none, 0xc02f, ""), .Both).state() is .Handshaking

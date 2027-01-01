@@ -17,9 +17,12 @@ test "navigation order, fetch metadata, referrer policy and header boundaries" {
         url: dest, req, method: "GET", config: cfg, page: ref, rel: site_rel(page, dest)
         origin: "", cookie: "", h2: true, extra
     })
-    assert headers[0].name == "upgrade-insecure-requests" && headers[1].value == "Chosen"
-    assert headers[2].name == "accept" && headers[2].value.starts_with("text/html")
-    assert header_all(headers, "sec-ch-ua") == "\"blood-browser\";v=\"0\""
+    assert headers[0].name == "sec-ch-ua" && headers[0].value == sec_ch_ua()
+    assert headers[1].name == "sec-ch-ua-mobile" && headers[2].name == "sec-ch-ua-platform"
+    assert headers[3].name == "upgrade-insecure-requests" && headers[4].name == "user-agent" && headers[4].value == "Chosen"
+    assert headers[5].name == "accept" && headers[5].value.starts_with("text/html") && headers[5].value.contains("image/jxl,image/avif")
+    assert sec_ch_ua() == "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\""
+    assert sec_ch_ua_full_version_list() == "\"Google Chrome\";v=\"159.0.8154.113\", \"Not/A)Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"159.0.8154.113\""
     assert header_all(headers, "sec-ch-ua-mobile") == "?0"
     assert header_all(headers, "sec-ch-ua-platform") == DEFAULT_CH_PLATFORM
     assert header_all(headers, "sec-fetch-site") == "same-site"

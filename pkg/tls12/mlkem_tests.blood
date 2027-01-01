@@ -1,0 +1,24 @@
+namespace tls12
+
+test "ML-KEM-768 matches ACVP key generation and OpenSSL encapsulation" {
+    // NIST ACVP ML-KEM-keyGen-FIPS203, tgId 2, tcId 26. Hash the full encoded keys.
+    let d = tls.array32(unhex("662f991d44c84d2580dd89393968ec2ddd33b905195c3596ec5293cd714f78cb"))
+    let z = tls.array32(unhex("c843f5583d31b7593c28859da3a127764d124352b6a7cc5b87d74ffc22894e05"))
+    let key = kem_keygen(d)
+    let h = std.crypto.sha3_256(key.ek)
+    assert std.crypto.ct_eq(h, unhex("fc9cb40f71a8c3d42287012fa224bba234ce4ca619b72a9a5641e610ebb871e5"))
+    let dk: [u8; 2400] = [0; 2400]
+    kem_pack(key.s, 12, mut dk[0..1152])
+    for i in 0u64..1184u64 { dk[1152 + i] = key.ek[i] }
+    for i in 0u64..32u64 { dk[2336 + i] = h[i]; dk[2368 + i] = z[i] }
+    assert std.crypto.ct_eq(std.crypto.sha3_256(dk), unhex("9a9ad7b1d349aebd64272a4a9a7deca30d83b4be65ce0468f87295025bfb4def"))
+
+    // OpenSSL 3.6 pkeyutl -encap with the same ek and 32 zero bytes as ikme.
+    let ct: [u8; 1088] = [0; 1088]
+    let shared = kem_encaps(key, [0; 32], mut ct)
+    assert std.crypto.ct_eq(std.crypto.sha3_256(ct), unhex("95110d72cd082f1c903d8802245c3f05a6ae491cf04af2de895216e4cfc66959"))
+    assert std.crypto.ct_eq(shared, unhex("7b993656d15591851873292a13083bfcf3112938a4583c7d5942f3413978487d"))
+    assert std.crypto.ct_eq(kem_decaps(key, z, ct), shared)
+    ct[0] ^= 1
+    assert std.crypto.ct_eq(kem_decaps(key, z, ct), unhex("5d4603e6f59035e3b0b0511925672dbf381e5780c63eb53fe069964f7b052d19"))
+}

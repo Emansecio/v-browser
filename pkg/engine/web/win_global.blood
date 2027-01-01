@@ -126,12 +126,10 @@ pub fn NavigatorID_user_agent(rt: js.Runtime) -> str {
 pub fn NavigatorID_platform(rt: js.Runtime) -> str {
     ua_text(rt,"platform",if rt.host.tools.platform.is_empty() { net.DEFAULT_PLATFORM } else { rt.host.tools.platform.clone() })
 }
-pub fn NavigatorID_oscpu() -> str { if std.os.target() is .MacOs { "Intel Mac OS X 10.15" } else { net.DEFAULT_PLATFORM } }
 pub fn NavigatorID_product() -> str { "Gecko" }
 pub fn NavigatorID_product_sub() -> str { "20030107" }
-pub fn NavigatorID_vendor() -> str { "" }
+pub fn NavigatorID_vendor() -> str { net.DEFAULT_VENDOR }
 pub fn NavigatorID_vendor_sub() -> str { "" }
-pub fn NavigatorID_taint_enabled() -> bool { false }
 pub fn NavigatorLanguage_language(rt: js.Runtime) -> str { if rt.host.tools.language.is_empty() { "en-US" } else { rt.host.tools.language.clone() } }
 pub fn NavigatorLanguage_languages(rt: js.Runtime) -> Vec<str> {
     if rt.host.tools.language.is_empty() { return ["en-US", "en"] }
@@ -143,11 +141,11 @@ pub fn NavigatorLanguage_languages(rt: js.Runtime) -> Vec<str> {
 pub fn NavigatorOnLine_on_line(rt: js.Runtime) -> bool { !rt.host.tools.offline }
 pub fn NavigatorConcurrentHardware_hardware_concurrency(rt: js.Runtime) -> u64 { rt.host.tools.cores }
 /// Whether a program controls this page: https://w3c.github.io/webdriver/#interface.
-pub fn NavigatorAutomationInformation_webdriver(rt: js.Runtime) -> bool { rt.host.tools.on && rt.host.tools.automated }
+pub fn NavigatorAutomationInformation_webdriver(rt: js.Runtime) -> bool { rt.host.tools.webdriver }
 pub fn Navigator_max_touch_points(rt: js.Runtime) -> i32 { if rt.host.tools.touch { rt.host.tools.max_touch_points } else { 0 } }
 pub fn NavigatorCookies_cookie_enabled(rt: js.Runtime) -> bool { rt.host.io.waker.is_some() }
 pub fn NavigatorPlugins_java_enabled() -> bool { false }
-pub fn NavigatorPlugins_pdf_viewer_enabled() -> bool { false }
+pub fn NavigatorPlugins_pdf_viewer_enabled() -> bool { true }
 
 pub fn Window_screen(mut rt: js.Runtime) -> js.Value { win_object(mut rt, CLS_SCREEN) }
 pub fn Screen_width(rt: js.Runtime) -> i32 { if rt.host.tools.desktop is .Some(size) { size.w.to_i32() } else { rt.host.o.width.to_i32() } }
