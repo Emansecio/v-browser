@@ -1,0 +1,137 @@
+/// Client flights with fixed input, decoded from the actual records.
+namespace tls12
+
+test "ClientHello frames names, versions, GREASE and the final PSK binder" {
+    for resume in [false, true] {
+        let cl = test_client(Options {})
+        if resume {
+            save_ticket(mut cl, Ticket { host: "site.test", v13: true, suite: 0, secret: [7; 48],
+                ticket: [1, 2, 3], issued: T_NOW - 1, until: T_NOW + 10, age_add: 42, not_after: T_NOW + 10 })
+        }
+        let wire = std.bytes.Bytes.new()
+        let c = Conn.new(mut cl, "site.test", ["h2", "http/1.1"], [13; 32], T_NOW, mut wire)
+        let bytes = wire.view_of()
+        let record = Reader_over(bytes, 3)
+        let hs = get_vec(mut record, bytes, 2)?
+        done(record)?
+        assert std.crypto.ct_eq(of(bytes, hs), c.raw.view_of())
+        assert get8(mut hs, bytes)? == HS_CLIENT_HELLO
+        let hello = get_vec(mut hs, bytes, 3)?
+        done(hs)?
+        let _ = take(mut hello, 34)?
+        let _ = get_vec(mut hello, bytes, 1)?
+        let suites = get_vec(mut hello, bytes, 2)?
+        assert get16(mut suites, bytes)? == 0xdada
+        let _ = get_vec(mut hello, bytes, 1)?
+        let exts = get_vec(mut hello, bytes, 2)?
+        done(hello)?
+        let seen: Vec<u16> = []
+        while left(exts) > 0 {
+            let ty = get16(mut exts, bytes)?
+            let b = get_vec(mut exts, bytes, 2)?
+            assert !seen.contains(ty)
+            seen.push(ty)
+            match ty {
+                0 => assert std.crypto.ct_eq(of(bytes, b), unhex("000c000009736974652e74657374"))
+                10 => {
+                    let groups = get_vec(mut b, bytes, 2)?
+                    done(b)?
+                    assert std.crypto.ct_eq(of(bytes, groups), unhex("1a1a11ec001d00170018"))
+                }
+                13 => {
+                    let signatures = get_vec(mut b, bytes, 2)?
+                    assert get16(mut signatures, bytes)? == 0xfafa
+                }
+                18 => done(b)?
+                41 => {
+                    done(exts)?
+                    let ids = get_vec(mut b, bytes, 2)?
+                    assert std.crypto.ct_eq(of(bytes, ids), unhex("000301020300000412"))
+                    let end = b.at
+                    let binders = get_vec(mut b, bytes, 2)?
+                    done(b)?
+                    let binder = get_vec(mut binders, bytes, 1)?
+                    done(binders)?
+                    let mac: [u8; 48] = [0; 48]
+                    if c.offer is .Some(t) { make_binder(t, "", bytes[5..end], mut mac) } else { assert false }
+                    assert std.crypto.ct_eq(of(bytes, binder), mac[0..32])
+                }
+                43 => assert std.crypto.ct_eq(of(bytes, b), unhex("06eaea03040303"))
+                45 => assert std.crypto.ct_eq(of(bytes, b), [1, 1])
+                51 => {
+                    let shares = get_vec(mut b, bytes, 2)?
+                    done(b)?
+                    assert get16(mut shares, bytes)? == 0x1a1a
+                    assert std.crypto.ct_eq(of(bytes, get_vec(mut shares, bytes, 2)?), [0])
+                    assert get16(mut shares, bytes)? == 0x11ec
+                    let hybrid = get_vec(mut shares, bytes, 2)?
+                    assert left(hybrid) == 1216
+                    assert get16(mut shares, bytes)? == 29
+                    let x = get_vec(mut shares, bytes, 2)?
+                    assert left(x) == 32 && !std.crypto.ct_eq(bytes[hybrid.end - 32..hybrid.end], of(bytes, x))
+                    done(shares)?
+                }
+                0x2a2a => done(b)?
+                0x3a3a => assert std.crypto.ct_eq(of(bytes, b), [0])
+                _ => {}
+            }
+        }
+        for ty in [0u16, 10, 13, 18, 43, 45, 51] { assert seen.contains(ty) }
+        assert seen[0] == 0x2a2a
+        assert seen.contains(41) == resume
+        let tail = if resume { 2u64 } else { 1u64 }
+        assert seen[seen.len() - tail] == 0x3a3a
+    }
+}
+
+test "client sends exactly one 30-byte ALPS body before Finished only when negotiated" {
+    for alps in [true, false] {
+        let r = rig(true)
+        r.c.offered.push("h2")
+        let ee = unhex(if alps { "08000015001300100005000302683244cd0006000100001000" } else { "0800000a0008000a00040002001d" })
+        on_extensions(mut r.c, ee)?
+        assert r.c.alps == alps
+        let sum: [u8; 48] = [0; 48]
+        let mac: [u8; 48] = [0; 48]
+        let _ = digest(r.c.transcript, mut sum)
+        finished_mac(.Sha256, r.secret, sum, mut mac)
+        let fin = std.bytes.Bytes.new()
+        fin.push_bytes([20, 0, 0, 32])
+        fin.push_bytes(mac[0..32])
+        on_finished13(mut r.c, fin.view_of(), true, mut r.wire)?
+        assert std.crypto.ct_eq(r.wire.view_range(0, 6), [20, 3, 3, 0, 1, 1])
+        r.wire.consume(6)
+        let reader = half_off()
+        half_from_secret(mut reader, SUITES[r.c.suite], r.secret[0..32])
+        if alps {
+            let (kind, msg) = sent(mut r, mut reader)
+            assert kind == REC_HANDSHAKE
+            assert std.crypto.ct_eq(msg, unhex("0800001e001c44cd0018000100010000000200000000000400600000000600040000"))
+        }
+        let (kind, msg) = sent(mut r, mut reader)
+        assert kind == REC_HANDSHAKE && msg[0] == HS_FINISHED && r.wire.len() == 0
+    }
+}
+
+// Server leaf from REC_EC12_1, framed as a TLS 1.3 Certificate body and Brotli-compressed.
+priv const COMPRESSED_LEAF: str = "1900029f00020002db0002971bda024066100f6d3d01194c9de2d3f3805308336eb5852da0ef80d9c5af74c0831eed6078bcdef021e5d694471e89340842aed3f14ba01039070ae1d57e1481118445385d88e38ec08f099bced339b7d9cfe23c9182df012d4129556a5efa9d1686a9710828283003460275c1a868a85a263263d515b80007cc501a46fd8878007cecb48aca404101b8274095c10490088a8c80fe5514f14aeacad12101a120153010a454a9f9391d042670e9020c124203216cfd94533505f55fc5354b2fdd7a498bd911b74d7de6d8d39d6b8f0b4d6677aa03052aafab32fdfc20e1fbfbf23dfb2f73bb16418567d438430e4db0248a555fd4d709b23f8d2cc1825b1a52e3718656559fc33da81acd3c7b9e381f0ef1ff98f0ebc15041332868003404eac2cb0cc3ff310440804e81be622842e60366598b6234808aa09026601c275118f0c095116305cc858cfb17ad96f4da46025eff0e1dc686b174e2beb2a1294a1fc7dccb877aa77e7e68e7e52f05fc7c9330c601d8f25966f66ccdc8d7844089b74bbea98c0ce7070d5abee4045a68fc2064f4f4c2d1bfd52deebfe6be4ed2bec75f7df7d017f1353a6136e366ff58e2413365d90b5b11c61d3b1e299a30852901a7b51b51b6f8e719dde2e3c35c5657ac9499ba8d31bee483cd31e1c8434e7db2df66dede61cf13f67414f79e2ebbaeee30aab6ba794175d746efd9e330ae4f0f1763cdbec5338acad3ca34443b52c4661c129f0ab822fee3cc62b1a15ede738ef3ab6f77482ff10b0ca91a4d0dcb2ab3b0c183c83c9f2281c903befdde22b7f8335e2b578597255bf2e30da87a3cac5eb5ad4b70399de4f965d170d3f2e17ffea56f6d56a15f265ca379c617a26f7af9beb29699712bac3a63d937a4ea7efab7ee3795bcf8bfe7a20b1ed2bf2723ff88210ebcb3a5d91004"
+
+test "CompressedCertificate authenticates message 25 and checks size and algorithm" {
+    let r = rig(true)
+    r.c.insecure = true
+    let msg = unhex(COMPRESSED_LEAF)
+    on_compressed_certificate(mut r.c, r.cl, msg)?
+    assert r.c.step is .Verify13 && r.c.key.is_some()
+    let sum: [u8; 48] = [0; 48]
+    let n = digest(r.c.transcript, mut sum)
+    assert std.crypto.ct_eq(sum[0..n], std.crypto.sha256(msg))
+    for alert in [AL_DECODE, AL_UNSUPPORTED_CERT] {
+        let bad = unhex(COMPRESSED_LEAF)
+        if alert == AL_DECODE { bad[8] ^= 1 } else { bad[5] = 1 }
+        let answer = try {
+            on_compressed_certificate(mut r.c, r.cl, bad)?
+            0u8
+        } catch { Error { answer, .. } => answer }
+        assert answer == alert
+    }
+}

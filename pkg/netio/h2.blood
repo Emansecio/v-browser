@@ -78,7 +78,7 @@ pub struct H2 {
     /// Part of a frame.
     priv held: std.bytes.Bytes
     priv block: Vec<H2Block> = []
-    priv decoder: http.Hpack
+    priv decoder: ResponseTable = ResponseTable {}
     priv hpack_buf: std.bytes.Bytes
     priv idle: u64 = 0
     priv resets: u64 = 0
@@ -116,7 +116,7 @@ pub fn H2.open(stream_window: u32, conn_window: u32, mut out: std.bytes.Bytes) -
     out.push_str("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
     let s = std.bytes.Bytes.new()
     // Chrome's four, in Chrome's order (measured on 159).
-    let settings: [(u8, u32); 4] = [(1, 65_536), (2, 0), (4, stream_window), (6, H2_LIST.to_u32())]
+    let settings: [(u8, u32); 4] = [(1, H2_TABLE), (2, 0), (4, stream_window), (6, H2_LIST.to_u32())]
     for e in settings {
         s.push_byte(0)
         s.push_byte(e.0)
@@ -124,7 +124,7 @@ pub fn H2.open(stream_window: u32, conn_window: u32, mut out: std.bytes.Bytes) -
     }
     h2_frame(mut out, 4, 0, 0, s)
     if conn_window > H2_FIRST_WINDOW { h2_number(mut out, 8, 0, conn_window - H2_FIRST_WINDOW) }
-    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), decoder: http.Hpack.new(), hpack_buf: std.bytes.Bytes.new() }
+    H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), hpack_buf: std.bytes.Bytes.new() }
 }
 
 /// The server takes no new streams on this connection.
@@ -447,7 +447,7 @@ priv fn H2.head(mut h: H2, mut out: std.bytes.Bytes) -> Option<H2Event> fails { 
     let block = h.block.pop() ?? return .None
     let id = block.stream
     // The table is shared, so a block is read even when nobody waits for it.
-    let read = try h.decoder.decode_limits(block.bytes, H2_FIELDS, H2_LIST)
+    let read = try decode_response(mut h.decoder, block.bytes.view_of())
     let fields: Vec<http.H2Field> = match move read {
         .Ok(f) => f
         .Err(.Compression) => fail h.fault(H2_COMPRESSION, "a header block is malformed", mut out)

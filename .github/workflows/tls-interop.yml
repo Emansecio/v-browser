@@ -1,0 +1,27 @@
+name: Live TLS interoperability
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-hosts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: packaging/ci/provision-compiler-memory.sh
+      - name: Build browser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation
+          export PATH="$HOME/.blood/bin:$PATH"
+          ./install.sh toolchain
+          blood check
+          ./install.sh build
+      - name: Check public hosts and compare Chrome 159 fingerprint
+        run: python3 pkg/tls12/tools/interop.py "$HOME/.local/bin/blood-browser"

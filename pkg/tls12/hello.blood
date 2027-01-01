@@ -26,6 +26,26 @@ priv fn scalar384(seed: [u8; 32]) -> [u8; 48] {
     k
 }
 
+/// Independent scalars for the two X25519 shares. Recreate the KEM key from the
+/// connection seed on acceptance so fallback connections need not retain it.
+priv fn hybrid_key(seed: [u8; 32]) -> KemKey {
+    let d = expand(seed, "mlkem768 d")
+    let key = kem_keygen(d)
+    wipe(mut d)
+    key
+}
+
+priv fn push_hybrid(seed: [u8; 32], mut out: std.bytes.Bytes) {
+    let key = hybrid_key(seed)
+    std.mem.volatile_zero_slice(mut key.s)
+    let k = expand(seed, "hybrid x25519")
+    out.push_u16_be(G_X25519_MLKEM768)
+    out.push_u16_be(1216)
+    out.push_bytes(key.ek)
+    out.push_bytes(std.crypto.x25519_public(k))
+    wipe(mut k)
+}
+
 /// Append our public key for `group`.
 priv fn push_share(seed: [u8; 32], group: u16, mut out: std.bytes.Bytes) {
     if group == G_X25519 {
@@ -146,7 +166,7 @@ priv fn ech_grease(c: Conn) -> std.bytes.Bytes {
 priv fn write_hello(mut c: Conn, cookie: [u8], mut wire: std.bytes.Bytes) {
     let with12 = !(c.versions is .Only13)
     let with13 = !(c.versions is .Only12)
-    let out = std.bytes.Bytes.with_capacity(1536)
+    let out = std.bytes.Bytes.with_capacity(if with13 { 2048 } else { 512 })
     out.push_byte(HS_CLIENT_HELLO)
     let body = open(mut out, 3)
     out.push_u16_be(0x0303)
@@ -234,12 +254,14 @@ priv fn write_hello(mut c: Conn, cookie: [u8], mut wire: std.bytes.Bytes) {
     // Chrome 159): a share for a group that was never offered is an illegal parameter to some servers.
     let grease_group = grease(c, 4)
     if with13 {
-        let b = std.bytes.Bytes.with_capacity(48)
+        let b = std.bytes.Bytes.with_capacity(if c.group == G_X25519 { 1264 } else { 104 })
         let list = open(mut b, 2)
-        b.push_u16_be(grease_group)
-        let one = open(mut b, 2)
-        b.push_byte(0)
-        shut(mut b, one, 2)
+        // A cookie-only retry keeps all shares. A group retry sends only the requested share.
+        if c.group == G_X25519 {
+            b.push_u16_be(grease_group)
+            b.push_bytes([0, 1, 0])
+            push_hybrid(c.seed, mut b)
+        }
         b.push_u16_be(c.group)
         let two = open(mut b, 2)
         push_share(c.seed, c.group, mut b)
@@ -248,9 +270,11 @@ priv fn write_hello(mut c: Conn, cookie: [u8], mut wire: std.bytes.Bytes) {
         push_ext(mut exts, EXT_KEY_SHARE, move b)
     }
     let groups = std.bytes.Bytes.with_capacity(16)
-    groups.push_u16_be(((GROUPS.len + 1) * 2).to_u16())
+    let group_list = open(mut groups, 2)
     groups.push_u16_be(grease_group)
+    if with13 { groups.push_u16_be(G_X25519_MLKEM768) }
     for g in GROUPS { groups.push_u16_be(g) }
+    shut(mut groups, group_list, 2)
     push_ext(mut exts, EXT_GROUPS, move groups)
     let renegotiation = std.bytes.Bytes.new()
     renegotiation.push_bytes([0])

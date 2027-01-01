@@ -42,6 +42,27 @@ priv fn retry13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool, mu
     write_hello(mut c, cookie, mut wire)
 }
 
+/// X25519MLKEM768: the ML-KEM ciphertext and secret both precede the X25519 value.
+priv fn agree_hybrid(seed: [u8; 32], peer: [u8], mut out: [u8; 64]) fails { Error } {
+    if peer.len != 1120 { fail broken(AL_ILLEGAL, "The server sent a hybrid key share of the wrong size.") }
+    let k = expand(seed, "hybrid x25519")
+    let x = try { std.crypto.x25519_shared(k, tls.array32(peer[1088..1120]))? } catch {
+        std.crypto.X25519Error.LowOrderPoint => {
+            wipe(mut k)
+            fail broken(AL_ILLEGAL, "The server sent an invalid X25519 share.")
+        }
+    }
+    wipe(mut k)
+    let key = hybrid_key(seed)
+    let z = expand(seed, "mlkem768 z")
+    let shared = kem_decaps(key, z, peer[0..1088])
+    for i in 0u64..32u64 { out[i] = shared[i]; out[32 + i] = x[i] }
+    wipe(mut shared)
+    wipe(mut x)
+    wipe(mut z)
+    std.mem.volatile_zero_slice(mut key.s)
+}
+
 priv fn accept13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool) fails { Error } {
     at_boundary(last)?
     if c.retried && suite != c.suite { fail broken(AL_ILLEGAL, "The server changed its cipher suite between hellos.") }
@@ -50,7 +71,9 @@ priv fn accept13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool) f
     let group = get16(mut share, msg)?
     let peer = get_vec(mut share, msg, 2)?
     done(share)?
-    if group != c.group { fail broken(AL_ILLEGAL, "The server used a key exchange group nobody offered.") }
+    let hybrid = group == G_X25519_MLKEM768 && c.group == G_X25519
+    if !hybrid && group != c.group { fail broken(AL_ILLEGAL, "The server used a key exchange group nobody offered.") }
+    c.group = group
     c.v13 = true
     c.suite = suite
     let alg = SUITES[suite].hash
@@ -64,14 +87,21 @@ priv fn accept13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool) f
         c.not_after = t.not_after
     }
     c.offer = .None
-    let shared: [u8; 48] = [0; 48]
-    let len = agree(c.seed, group, of(msg, peer), mut shared)?
-    wipe(mut c.seed)
     let zeros: [u8; 48] = [0; 48]
     tls.hkdf_extract(alg, zeros[0..n], psk[0..n], mut c.secret[0..n])
-    next_stage(alg, mut c.secret, shared[0..len])
-    wipe(mut shared)
     wipe(mut psk)
+    if hybrid {
+        let shared: [u8; 64] = [0; 64]
+        agree_hybrid(c.seed, of(msg, peer), mut shared)?
+        next_stage(alg, mut c.secret, shared)
+        wipe(mut shared)
+    } else {
+        let shared: [u8; 48] = [0; 48]
+        let len = agree(c.seed, group, of(msg, peer), mut shared)?
+        next_stage(alg, mut c.secret, shared[0..len])
+        wipe(mut shared)
+    }
+    wipe(mut c.seed)
     c.transcript = transcript_new(alg)
     absorb(mut c.transcript, c.raw.view_of())
     absorb(mut c.transcript, msg)

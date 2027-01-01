@@ -66,6 +66,36 @@ test "answers that break small rules are taken as Chrome takes them" {
     assert answer([(":odd", "1"), (":status", "999"), ("x-a", " b\t")], false) == "1: 999 x-a=b;hello end;"
 }
 
+test "HPACK accepts the Google table update and retains entries beyond 4096 bytes" {
+    let p = joined(2)
+    let b = std.bytes.Bytes.new()
+    let head = std.bytes.Bytes.new()
+    head.push_bytes([0x3f, 0xe1, 0x5f, 0x88, 0x40, 1, 'x', 1, 'a'])
+    for _ in 0..5 {
+        head.push_bytes([0x7e, 0x7f, 0xe9, 0x06])
+        for _ in 0..1000 { head.push_byte('b') }
+    }
+    h2_frame(mut b, 1, 5, 1, head)
+    assert told(mut p, b).starts_with("1: 200 x=a")
+    b.clear()
+    h2_frame(mut b, 1, 5, 3, [0x88, 0xc3])
+    assert told(mut p, b) == "3: 200 x=a end;"
+}
+
+test "HPACK enforces the advertised table limit and evicts after shrinking" {
+    for last in [0xe1u8, 0xe2u8] {
+        let p = joined(2)
+        let b = std.bytes.Bytes.new()
+        h2_frame(mut b, 1, 5, 1, [0x3f, last, 0xff, 0x03, 0x88, 0x40, 1, 'x', 1, 'a'])
+        if last == 0xe2 { assert told(mut p, b) == "fault 9;" } else {
+            assert told(mut p, b) == "1: 200 x=a end;"
+            b.clear()
+            h2_frame(mut b, 1, 5, 3, [0x20, 0x88, 0xbe])
+            assert told(mut p, b) == "fault 9;"
+        }
+    }
+}
+
 test "answers that nobody could trust are refused" {
     assert answer([("x-a", "b"), (":status", "200")], true) == "broken;"
     assert answer([(":status", "200"), (":status", "200")], true) == "broken;"
