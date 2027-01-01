@@ -204,10 +204,11 @@ priv fn write_hello(mut c: Conn, cookie: [u8], mut wire: std.bytes.Bytes) {
     push_ext(mut exts, EXT_POINT_FORMATS, move points)
     // RFC 8446 4.2.1: a one-byte vector length; Chrome's is `06 <grease> 0304 0303`.
     let versions = std.bytes.Bytes.new()
-    versions.push_byte(6)
+    let offered = open(mut versions, 1)
     versions.push_u16_be(grease(c, 1))
-    versions.push_u16_be(0x0304)
-    versions.push_u16_be(0x0303)
+    if with13 { versions.push_u16_be(0x0304) }
+    if with12 { versions.push_u16_be(0x0303) }
+    shut(mut versions, offered, 1)
     push_ext(mut exts, EXT_VERSIONS, move versions)
     // RFC 8446 4.2.9: a one-byte vector length; Chrome offers `psk_dhe_ke` alone.
     let modes = std.bytes.Bytes.new()

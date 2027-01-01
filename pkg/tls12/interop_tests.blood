@@ -2,8 +2,8 @@
 namespace tls12
 
 test "ClientHello frames names, versions, GREASE and the final PSK binder" {
-    for resume in [false, true] {
-        let cl = test_client(Options {})
+    for (versions, resume) in [(Versions.Both, false), (.Both, true), (.Only12, false), (.Only13, false)] {
+        let cl = test_client(Options { versions })
         if resume {
             save_ticket(mut cl, Ticket { host: "site.test", v13: true, suite: 0, secret: [7; 48],
                 ticket: [1, 2, 3], issued: T_NOW - 1, until: T_NOW + 10, age_add: 42, not_after: T_NOW + 10 })
@@ -36,7 +36,8 @@ test "ClientHello frames names, versions, GREASE and the final PSK binder" {
                 10 => {
                     let groups = get_vec(mut b, bytes, 2)?
                     done(b)?
-                    assert std.crypto.ct_eq(of(bytes, groups), unhex("1a1a11ec001d00170018"))
+                    let expected = if versions is .Only12 { "1a1a001d00170018" } else { "1a1a11ec001d00170018" }
+                    assert std.crypto.ct_eq(of(bytes, groups), unhex(expected))
                 }
                 13 => {
                     let signatures = get_vec(mut b, bytes, 2)?
@@ -56,7 +57,14 @@ test "ClientHello frames names, versions, GREASE and the final PSK binder" {
                     if c.offer is .Some(t) { make_binder(t, "", bytes[5..end], mut mac) } else { assert false }
                     assert std.crypto.ct_eq(of(bytes, binder), mac[0..32])
                 }
-                43 => assert std.crypto.ct_eq(of(bytes, b), unhex("06eaea03040303"))
+                43 => {
+                    let expected = match versions {
+                        .Both => "06eaea03040303"
+                        .Only12 => "04eaea0303"
+                        .Only13 => "04eaea0304"
+                    }
+                    assert std.crypto.ct_eq(of(bytes, b), unhex(expected))
+                }
                 45 => assert std.crypto.ct_eq(of(bytes, b), [1, 1])
                 51 => {
                     let shares = get_vec(mut b, bytes, 2)?
@@ -76,7 +84,8 @@ test "ClientHello frames names, versions, GREASE and the final PSK binder" {
                 _ => {}
             }
         }
-        for ty in [0u16, 10, 13, 18, 43, 45, 51] { assert seen.contains(ty) }
+        for ty in [0u16, 10, 13, 18, 43, 45] { assert seen.contains(ty) }
+        assert seen.contains(51) == !(versions is .Only12)
         assert seen[0] == 0x2a2a
         assert seen.contains(41) == resume
         let tail = if resume { 2u64 } else { 1u64 }
