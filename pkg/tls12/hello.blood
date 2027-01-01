@@ -441,6 +441,8 @@ priv fn read_hello_exts(msg: [u8], exts: Reader) -> HelloExts fails { Error } {
                 out.old = true
             }
             10 => { check_pairs(msg, b)?; out.old = true }
+            // TLS 1.2 acknowledges OCSP stapling with an empty extension (RFC 6066 §8).
+            5 => { done(b)?; out.old = true }
             // Offered because Chrome offers them; what they carry is for the handshake, not for us.
             18 => { done(b)?; out.old = true }
             17613 => { done(b)?; out.old = true }
