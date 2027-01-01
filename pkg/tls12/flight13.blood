@@ -102,6 +102,15 @@ priv fn on_extensions(mut c: Conn, msg: [u8]) fails { Error } {
             }
             10 => check_pairs(msg, b)?
             16 => read_alpn(mut c, msg, b)?
+            // SCTs and stapled OCSP are offered because Chrome offers them.
+            18 => done(b)?
+            5 => done(b)?
+            // ALPS: empty in the ServerHello, the server's settings in the EncryptedExtensions. Its presence is the
+            // negotiation: our own settings then go in the client flight (draft-ietf-tls-alps 4).
+            17613 => c.alps = true
+            // Empty when the hello was accepted, an ECHConfigList of retry configs when it was rejected
+            // (RFC 9849 7.2). Ours is a GREASE hello, so a server sends the latter.
+            65037 => {}
             _ => fail broken(AL_UNSUPPORTED_EXT, "The server answered a TLS extension nobody offered.")
         }
     }
@@ -191,6 +200,17 @@ priv fn on_finished13(mut c: Conn, msg: [u8], last: bool, mut wire: std.bytes.By
     tls.derive_secret(alg, c.secret[0..n], "c ap traffic", sum[0..n], mut ours[0..n])
     tls.derive_secret(alg, c.secret[0..n], "s ap traffic", sum[0..n], mut theirs[0..n])
     if !c.retried { push_plain(REC_CCS, 0x0303, [1], mut wire) }
+    // Our side of the settings, when the server acknowledged them: an EncryptedExtensions of our own, before the
+    // certificate and the Finished (draft-ietf-tls-alps 4.2).
+    if c.alps {
+        let own = std.bytes.Bytes.with_capacity(ALPS_H2.len + 10)
+        own.push_bytes([HS_ENCRYPTED_EXTENSIONS, 0, 0, (ALPS_H2.len + 6).to_u8()])
+        own.push_bytes([0, (ALPS_H2.len + 4).to_u8(), 0x44, 0xcd, 0, ALPS_H2.len.to_u8()])
+        own.push_bytes(ALPS_H2)
+        push_message(mut c, own.view_of(), mut wire)
+        absorb(mut c.transcript, own.view_of())
+        let _ = digest(c.transcript, mut sum)
+    }
     if c.asked_cert {
         let none: [u8; 8] = [HS_CERTIFICATE, 0, 0, 4, 0, 0, 0, 0]
         push_message(mut c, none, mut wire)
