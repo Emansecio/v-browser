@@ -27,13 +27,23 @@ done
 test -n "$prefix" || usage
 case "$prefix" in /*) ;; *) prefix=$PWD/$prefix ;; esac
 case "$from" in ''|/*) ;; *) from=$PWD/$from ;; esac
-dest=$prefix/bin/blood-browser
+# Update the executable already used by the CLI and MCP. The macOS
+# installer creates v-browser -> agent-browser, including on Linux.
+link=$prefix/bin/v-browser
+target=$(readlink "$link" 2>/dev/null || :)
+case "$target" in
+    agent-browser) dest=$prefix/bin/agent-browser ;;
+    *) dest=$prefix/bin/blood-browser ;;
+esac
 work=
 stage=
 trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
 
 place() { # FILE: into the prefix, in one step
     mkdir -p "$prefix/bin"
+    if test -e "$link" || test -L "$link"; then
+        test "$target" = "${dest##*/}" || { echo "$link points outside this installation" >&2; exit 1; }
+    fi
     test ! -d "$dest" || { echo "$dest is a directory" >&2; exit 1; }
     stage=$(mktemp "$dest.XXXXXXXX")
     cat "$1" >"$stage"
@@ -41,6 +51,7 @@ place() { # FILE: into the prefix, in one step
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
     mv -f "$stage" "$dest"
     stage=
+    if test -z "$target"; then ln -s "${dest##*/}" "$link"; fi
     echo "Installed $("$dest" version): $dest"
 }
 on_path() { # new terminals find it; this one needs the printed line
@@ -101,9 +112,6 @@ finished() {
         tar -xOzf "$work/$asset" agent-browser >"$work/blood-browser"
     fi
     place "$work/blood-browser"
-    if test ! -e "$prefix/bin/v-browser" && test ! -L "$prefix/bin/v-browser"; then
-        ln -s blood-browser "$prefix/bin/v-browser"
-    fi
     on_path
     if test "$(uname -s)" = Linux && test -z "$(find /usr/share/fonts /usr/local/share/fonts "${HOME:-/nonexistent}/.fonts" "${HOME:-/nonexistent}/.local/share/fonts" \
         -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -print 2>/dev/null | head -1)"; then
@@ -113,9 +121,7 @@ finished() {
 
 case $action in
     uninstall)
-        if test "$(readlink "$prefix/bin/v-browser" 2>/dev/null || :)" = blood-browser; then
-            rm -f "$prefix/bin/v-browser"
-        fi
+        if test "$target" = "${dest##*/}"; then rm -f "$link"; fi
         rm -f "$dest"
         echo "Removed $dest; Blood and user data were not touched."
         exit ;;
