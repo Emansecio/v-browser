@@ -1,5 +1,26 @@
 namespace web
 
+test "sheet edits: createHTMLDocument exposes its own inline sheets" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><div id=box style='height:10px'></div>")
+    assert run(mut rt, """
+        var doc = document.implementation.createHTMLDocument(''), s = doc.createElement('style');
+        doc.head.appendChild(s);
+        var sheet = s.sheet;
+        sheet.insertRule('#box { height: 55px !important }');
+        [sheet.ownerNode === s, sheet.cssRules.length, doc.styleSheets[0] === sheet,
+         document.styleSheets.length, box.offsetHeight].join()
+    """) == "true,1,true,0,10"
+    assert run(mut rt, "s.remove(); [s.sheet === null, sheet.ownerNode === null, doc.styleSheets.length].join()") == "true,true,0"
+    assert run(mut rt, """
+        s.textContent = '#box { height: 22px !important }';
+        doc.head.append(s);
+        [doc.styleSheets.length, s.sheet.cssRules[0].style.height, box.offsetHeight].join()
+    """) == "1,22px,10"
+    assert run(mut rt, "document.head.append(s); [doc.styleSheets.length, document.styleSheets.length, box.offsetHeight].join()") == "0,1,22"
+}
+
 test "sheet edits: rules come and go through the CSSOM" {
     let rt = js.Runtime.new()?
     defer rt.close()
