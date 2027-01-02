@@ -655,7 +655,9 @@ pub fn DocumentOrShadowRoot_style_sheets(mut rt: js.Runtime, this: base.NodeId) 
 /// Documents made by scripts have no page loader. Expose their inline CSS to
 /// CSSOM on demand, without fetching imports or applying it to the page.
 priv fn inactive_style(mut h: Host, n: base.NodeId) {
-    if !h.doc.is_element(n, base.atom.STYLE) || has_sheet(h.view, n) { return }
+    let node = h.doc.at(n)
+    if !(node.kind is .Element) || node.name != base.atom.STYLE || !(node.ns is .Html | .Svg) { return }
+    if has_sheet(h.view, n) { return }
     let t: view str = attr_or_empty(h.doc, n, base.atom.TYPE)
     if !t.is_empty() && !std.text.eq_ignore_ascii_case(t, "text/css") { return }
     let slot = new_slot(n, "", attr_or_empty(h.doc, n, base.atom.MEDIA), 0)
