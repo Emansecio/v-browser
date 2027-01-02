@@ -1,5 +1,23 @@
 namespace web
 
+test "sheet edits: reopening the page preserves another document's CSSOM" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><style id=first>p{color:red}</style>")
+    assert run(mut rt, """
+        var old = first.sheet, doc = document.implementation.createHTMLDocument('');
+        var s = doc.createElement('style');
+        doc.head.append(s);
+        var saved = s.sheet;
+        saved.insertRule('p{}');
+        document.open();
+        document.write('<style>body{color:green}</style>');
+        document.close();
+        [old.ownerNode === null, saved === s.sheet, saved.ownerNode === s,
+         s.sheet.cssRules.length, doc.styleSheets[0] === saved, document.styleSheets.length].join()
+    """) == "true,true,true,1,true,1"
+}
+
 test "sheet edits: createHTMLDocument exposes its own inline sheets" {
     let rt = js.Runtime.new()?
     defer rt.close()

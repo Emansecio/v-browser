@@ -251,17 +251,31 @@ priv fn touch(mut h: Host, id: u32) {
 
 // -- Trees ------------------------------------------------------------------------------------------
 
-/// This document's sheets go. What scripts hold of them stays as it is and belongs to no slot, which the
-/// next sheet will have.
+/// Reopening the page detaches its sheets. Compact the surviving inline
+/// sheets of other documents and keep their CSSOM handles and edits.
 priv fn forget_slots(mut h: Host) {
+    let kept: u32 = 0
     for i in 0..h.view.sheets.len().to_u32() {
         let key = (h.at, i)
+        if !h.view.sheets[i].dead && doc_of(h.doc, h.view.sheets[i].owner) != dom.PAGE {
+            if kept != i {
+                h.view.sheets.swap(kept.to_u64(), i.to_u64())
+                if h.cssom.by_slot.lookup(key) is .Some(id) {
+                    let _ = h.cssom.by_slot.remove(key)
+                    h.cssom.by_slot.insert((h.at, kept), id)
+                    h.cssom.sheets[id].slot = kept
+                }
+            }
+            kept += 1
+            continue
+        }
         let .Some(id) = h.cssom.by_slot.lookup(key) else { continue }
         read_rules(mut h, id)
         h.cssom.sheets[id].slot = NO_SLOT
         h.cssom.sheets[id].stale = false
         let _ = h.cssom.by_slot.remove(key)
     }
+    h.view.sheets.truncate(kept.to_u64())
 }
 
 priv fn sheet_of_slot(mut h: Host, slot: u32) -> u32 {
