@@ -1,5 +1,64 @@
 namespace web
 
+test "sheet edits: inline SVG in a script-created document" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><body></body>")
+    assert run(mut rt, """
+        var doc = document.implementation.createHTMLDocument('');
+        var s = doc.createElementNS('http://www.w3.org/2000/svg', 'style');
+        s.textContent = 'path { fill: red }';
+        doc.body.append(s);
+        [doc.styleSheets.length, s.sheet.ownerNode === s, s.sheet.cssRules.length].join()
+    """) == "1,true,1"
+    assert run(mut rt, """
+        var previous = s.sheet;
+        s.setAttribute('type', 'text/plain');
+        var removed = s.sheet === null && previous.ownerNode === null && doc.styleSheets.length === 0;
+        s.removeAttribute('type');
+        [removed, s.sheet !== previous, s.sheet.cssRules.length].join()
+    """) == "true,true,1"
+}
+
+test "sheet edits: reopening the page preserves another document's CSSOM" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><style id=first>p{color:red}</style>")
+    assert run(mut rt, """
+        var old = first.sheet, doc = document.implementation.createHTMLDocument('');
+        var s = doc.createElement('style');
+        doc.head.append(s);
+        var saved = s.sheet;
+        saved.insertRule('p{}');
+        document.open();
+        document.write('<style>body{color:green}</style>');
+        document.close();
+        [old.ownerNode === null, saved === s.sheet, saved.ownerNode === s,
+         s.sheet.cssRules.length, doc.styleSheets[0] === saved, document.styleSheets.length].join()
+    """) == "true,true,true,1,true,1"
+}
+
+test "sheet edits: createHTMLDocument exposes its own inline sheets" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><div id=box style='height:10px'></div>")
+    assert run(mut rt, """
+        var doc = document.implementation.createHTMLDocument(''), s = doc.createElement('style');
+        doc.head.appendChild(s);
+        var sheet = s.sheet;
+        sheet.insertRule('#box { height: 55px !important }');
+        [sheet.ownerNode === s, sheet.cssRules.length, doc.styleSheets[0] === sheet,
+         document.styleSheets.length, box.offsetHeight].join()
+    """) == "true,1,true,0,10"
+    assert run(mut rt, "s.remove(); [s.sheet === null, sheet.ownerNode === null, doc.styleSheets.length].join()") == "true,true,0"
+    assert run(mut rt, """
+        s.textContent = '#box { height: 22px !important }';
+        doc.head.append(s);
+        [doc.styleSheets.length, s.sheet.cssRules[0].style.height, box.offsetHeight].join()
+    """) == "1,22px,10"
+    assert run(mut rt, "document.head.append(s); [doc.styleSheets.length, document.styleSheets.length, box.offsetHeight].join()") == "0,1,22"
+}
+
 test "sheet edits: rules come and go through the CSSOM" {
     let rt = js.Runtime.new()?
     defer rt.close()

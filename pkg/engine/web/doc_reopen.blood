@@ -32,7 +32,6 @@ priv fn reopen(mut h: Host) {
     }
     dialogs_removed(mut h)
     forget_slots(mut h)
-    h.view.sheets.clear()
     h.view.preferred = ""
     h.view.sheets_dirty = true
     h.view.images = Map.new()

@@ -60,12 +60,12 @@ priv fn sync_owners(mut h: Host) {
     for i in 0..h.view.sheets.len() {
         if h.view.sheets[i].dead || h.view.sheets[i].depth != 0 { continue }
         let n = h.view.sheets[i].owner
-        if !connected(h.doc, n) {
+        if !h.doc.is_connected(n) {
             h.view.sheets[i].dead = true
             h.view.sheets_dirty = true
         } else if edited && h.doc.at(n).name == base.atom.STYLE {
             // While the parser is inside the element its text isn't whole: `scan` comes back to it.
-            if n.ix < h.view.seen && h.doc.text_content(n) != h.view.sheets[i].text { again.push(n) }
+            if (n.ix < h.view.seen || doc_of(h.doc, n) != dom.PAGE) && h.doc.text_content(n) != h.view.sheets[i].text { again.push(n) }
         }
     }
     for n in again {
@@ -104,6 +104,8 @@ pub fn tree_root(d: dom.Document, n: base.NodeId) -> base.NodeId {
 // document until adoption. The adoption trap invalidates the cascade and
 // the next style read will flatten the latest rules, including late edits.
 priv fn in_cascade(h:Host,id:u32) -> bool {
+    let slot = h.cssom.sheets[id].slot
+    if slot != NO_SLOT && doc_of(h.doc, h.view.sheets[slot].owner) != dom.PAGE { return false }
     if !h.view.css.selective_updates() || !h.cssom.sheets[id].made { return true }
     for key in h.cssom.adopted.keys_view() {
         if key.0 != h.cssom.sheets[id].doc { continue }
@@ -164,7 +166,9 @@ priv fn slot_order(h: Host) -> Vec<u32> {
     for s in ordered_slots(h, root) { push_sheet(h, s, mut out) }
     // Each shadow sheet retains its tree scope and owner for matching.
     for i in 0..h.view.sheets.len() {
-        if h.view.sheets[i].depth == 0 && !h.view.sheets[i].dead && tree_root(h.doc, h.view.sheets[i].owner) != root { push_sheet(h, i.to_u32(), mut out) }
+        if h.view.sheets[i].depth != 0 || h.view.sheets[i].dead { continue }
+        let owner = h.view.sheets[i].owner
+        if doc_of(h.doc, owner) == root && tree_root(h.doc, owner) != root { push_sheet(h, i.to_u32(), mut out) }
     }
     out
 }
@@ -247,17 +251,31 @@ priv fn touch(mut h: Host, id: u32) {
 
 // -- Trees ------------------------------------------------------------------------------------------
 
-/// This document's sheets go. What scripts hold of them stays as it is and belongs to no slot, which the
-/// next sheet will have.
+/// Reopening the page detaches its sheets. Compact the surviving inline
+/// sheets of other documents and keep their CSSOM handles and edits.
 priv fn forget_slots(mut h: Host) {
+    let kept: u32 = 0
     for i in 0..h.view.sheets.len().to_u32() {
         let key = (h.at, i)
+        if !h.view.sheets[i].dead && doc_of(h.doc, h.view.sheets[i].owner) != dom.PAGE {
+            if kept != i {
+                h.view.sheets.swap(kept.to_u64(), i.to_u64())
+                if h.cssom.by_slot.lookup(key) is .Some(id) {
+                    let _ = h.cssom.by_slot.remove(key)
+                    h.cssom.by_slot.insert((h.at, kept), id)
+                    h.cssom.sheets[id].slot = kept
+                }
+            }
+            kept += 1
+            continue
+        }
         let .Some(id) = h.cssom.by_slot.lookup(key) else { continue }
         read_rules(mut h, id)
         h.cssom.sheets[id].slot = NO_SLOT
         h.cssom.sheets[id].stale = false
         let _ = h.cssom.by_slot.remove(key)
     }
+    h.view.sheets.truncate(kept.to_u64())
 }
 
 priv fn sheet_of_slot(mut h: Host, slot: u32) -> u32 {
@@ -633,9 +651,33 @@ pub fn MediaList_delete_medium(mut rt: js.Runtime, this: Handle, medium: str) fa
 // -- Document and elements ------------------------------------------------------------------------------
 
 pub fn DocumentOrShadowRoot_style_sheets(mut rt: js.Runtime, this: base.NodeId) -> Handle { add_style_sheet_list(mut rt, StyleSheetList { root: this }) }
+
+/// Documents made by scripts have no page loader. Expose their inline CSS to
+/// CSSOM on demand, without fetching imports or applying it to the page.
+priv fn inactive_style(mut h: Host, n: base.NodeId) {
+    let node = h.doc.at(n)
+    if !(node.kind is .Element) || node.name != base.atom.STYLE || !(node.ns is .Html | .Svg) { return }
+    if has_sheet(h.view, n) { return }
+    let t: view str = attr_or_empty(h.doc, n, base.atom.TYPE)
+    if !t.is_empty() && !std.text.eq_ignore_ascii_case(t, "text/css") { return }
+    let slot = new_slot(n, "", attr_or_empty(h.doc, n, base.atom.MEDIA), 0)
+    slot.text = h.doc.text_content(n)
+    slot.sheet.source = slot.text.clone()
+    slot.sheet.base_url = Node_base_uri(h.doc, n)
+    slot.state = .Done
+    h.view.sheets.push(move slot)
+}
+
 /// Sheets scripts can see: loaded ones at the top.
 priv fn visible_slots(mut h: Host, root: base.NodeId) -> Vec<u32> {
     if h.view.styles.version != h.doc.version || !h.view.styled { sync_owners(mut h) }
+    if doc_of(h.doc, root) != dom.PAGE && h.doc.is_connected(root) {
+        let n = h.doc.next_in(root, root)
+        while n.is_some() {
+            inactive_style(mut h, n)
+            n = h.doc.next_in(n, root)
+        }
+    }
     let out = ordered_slots(h, root)
     out.retain { s => h.view.sheets[s].state is .Done }
     out
@@ -653,6 +695,7 @@ pub fn StyleSheetList_item(mut rt: js.Runtime, this: Handle, index: u32) -> Hand
 }
 pub fn LinkStyle_sheet(mut rt: js.Runtime, this: base.NodeId) -> Handle {
     if rt.host.view.styles.version != rt.host.doc.version || !rt.host.view.styled { sync_owners(mut rt.host) }
+    if doc_of(rt.host.doc, this) != dom.PAGE && rt.host.doc.is_connected(this) { inactive_style(mut rt.host, this) }
     for i in 0..rt.host.view.sheets.len() {
         let s: view SheetSlot = rt.host.view.sheets[i]
         if s.owner == this && !s.dead && s.depth == 0 && s.state is .Done {
