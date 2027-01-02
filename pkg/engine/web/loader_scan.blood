@@ -119,7 +119,14 @@ pub fn Host.attr_changed(mut h: Host, n: base.NodeId, name: base.Atom) {
             name == base.atom.REFERRERPOLICY || name == base.atom.LOADING { image_changed(mut h, n, name) }
         return
     }
-    if !attached { return }
+    if !attached {
+        // A script-created document resolves inline styles lazily. Changing
+        // the MIME type detaches the previous sheet before the next read.
+        if tag == base.atom.STYLE && name == base.atom.TYPE && doc_of(h.doc, n) != dom.PAGE {
+            if own_sheet(h.view, n) is .Some(i) { h.view.sheets[i].dead = true }
+        }
+        return
+    }
     if is_svg { timing_attribute(mut h, n, name) }
     if name == base.atom.HREF && tag == base.atom.BASE && h.doc.at(n).ns is .Html && h.doc.root_of(n) == h.doc.root {
         if h.view.base_node.is_none() { take_base(mut h, n) } else { find_base(mut h) }

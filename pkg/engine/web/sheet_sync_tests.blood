@@ -11,6 +11,13 @@ test "sheet edits: inline SVG in a script-created document" {
         doc.body.append(s);
         [doc.styleSheets.length, s.sheet.ownerNode === s, s.sheet.cssRules.length].join()
     """) == "1,true,1"
+    assert run(mut rt, """
+        var previous = s.sheet;
+        s.setAttribute('type', 'text/plain');
+        var removed = s.sheet === null && previous.ownerNode === null && doc.styleSheets.length === 0;
+        s.removeAttribute('type');
+        [removed, s.sheet !== previous, s.sheet.cssRules.length].join()
+    """) == "true,true,1"
 }
 
 test "sheet edits: reopening the page preserves another document's CSSOM" {
